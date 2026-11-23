@@ -80,6 +80,7 @@ SUITES = {
     "pm":   dict(mods={"0026"}, imports={"rui"}, est=217),   # 0.5.0: the Rytm's own params modulated (ops 04..07)
     "ms":   dict(mods={"0026"}, imports={"sq", "rled"}, est=1100),   # the scene edit on stock pages (morph v2); its declared stock-fact probes print STOCK, not FAIL
     "ram":  dict(mods={"0026", "0029"}, imports={"rui", "sfu"}, est=120),   # the UI-task buffers in the bundle's DDR region (dirty DDR)
+    "pd":   dict(mods={"0021"}, imports={"us"}, est=90),   # params-delta: 56 PARAMS DELTA after the host's 1D caps
 }
 # rled's 24 tests by their dtboot runs (rel0-3-0's job dir): stockupkeys 254, stockup 116, stocktrigup 44, upstock 38,
 # menustock 23 (long runs), upamp 20, the rest 6..18 each. Every rled test is independent (Emu keeps no run state;
