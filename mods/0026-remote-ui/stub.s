@@ -4045,7 +4045,7 @@ pj_push:
 	move.l 20(%sp),%d1
 	move.l 24(%sp),%a1
 #APP
-| 5645 "rui.c" 1
+| 5646 "rui.c" 1
 	tas pj+136
 	smi %d2
 | 0 "" 2
@@ -8209,22 +8209,23 @@ pin_frame:
 	lea (-72,%sp),%sp
 	movem.l #31996,(%sp)
 	move.l pin,%d0
-	move.l #-2147458112,%d7
+	move.l #-2147458112,%d5
 	move.l pin+4,%d4
-	move.l -66650100,%d5
 	move.l %d0,58(%sp)
 	move.l %d4,64(%sp)
-	move.l %d5,68(%sp)
-	cmp.l 76(%sp),%d7
+	cmp.l 76(%sp),%d5
 	jne .L1404
-	move.l pin+16,%d0
+	move.l pin+16,%d7
+	move.l %d7,%d0
+	or.l 58(%sp),%d0
 	move.l pin+12,%d1
 	addq.l #1,pin+32
-	move.l %d0,50(%sp)
-	or.l 58(%sp),%d0
+	move.l %d7,50(%sp)
 	or.l %d1,%d0
 	jeq .L1404
+	move.l -66650100,%d0
 	move.l pin+20,%a1
+	move.l %d0,68(%sp)
 	tst.l %a1
 	jne .L1406
 	move.l 1075766284,%d0
@@ -10079,7 +10080,7 @@ rui_tick:
 	tst.l st
 	jne .L1765
 #APP
-| 2815 "rui.c" 1
+| 2816 "rui.c" 1
 	.if RAM_RUI_SHADOW_SIZE < 1024
 .error "registry buffer RUI_SHADOW is too small"
 .endif
@@ -10090,7 +10091,7 @@ rui_tick:
 	lea ram_zero,%a2
 	jsr (%a2)
 #APP
-| 2815 "rui.c" 1
+| 2816 "rui.c" 1
 	.if RAM_RUI_STAGING_SIZE < 1024
 .error "registry buffer RUI_STAGING is too small"
 .endif
@@ -10100,7 +10101,7 @@ rui_tick:
 	pea staging
 	jsr (%a2)
 #APP
-| 2815 "rui.c" 1
+| 2816 "rui.c" 1
 	.if RAM_RUI_COMP_SIZE < 1024
 .error "registry buffer RUI_COMP is too small"
 .endif
@@ -10110,7 +10111,7 @@ rui_tick:
 	pea comp
 	jsr (%a2)
 #APP
-| 2815 "rui.c" 1
+| 2816 "rui.c" 1
 	.if RAM_RUI_COMP_IN_SIZE < 1024
 .error "registry buffer RUI_COMP_IN is too small"
 .endif
@@ -10120,7 +10121,7 @@ rui_tick:
 	pea comp_in
 	jsr (%a2)
 #APP
-| 2816 "rui.c" 1
+| 2817 "rui.c" 1
 	.if RAM_RUI_TXT_ST_SIZE < 2816
 .error "registry buffer RUI_TXT_ST is too small"
 .endif
@@ -10131,7 +10132,7 @@ rui_tick:
 	pea txt_st
 	jsr (%a2)
 #APP
-| 2816 "rui.c" 1
+| 2817 "rui.c" 1
 	.if RAM_RUI_TXT_SH_SIZE < 2816
 .error "registry buffer RUI_TXT_SH is too small"
 .endif
@@ -10141,7 +10142,7 @@ rui_tick:
 	pea txt_sh
 	jsr (%a2)
 #APP
-| 2816 "rui.c" 1
+| 2817 "rui.c" 1
 	.if RAM_RUI_TXT_TL_SIZE < 2816
 .error "registry buffer RUI_TXT_TL is too small"
 .endif
@@ -10151,7 +10152,7 @@ rui_tick:
 	pea txt_tl
 	jsr (%a2)
 #APP
-| 2816 "rui.c" 1
+| 2817 "rui.c" 1
 	.if RAM_RUI_UX_SIZE < 3968
 .error "registry buffer RUI_UX is too small"
 .endif

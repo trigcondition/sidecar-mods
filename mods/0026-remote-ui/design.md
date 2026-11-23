@@ -3346,3 +3346,12 @@ Every max under 100 us (15 % of the 667 us block). 128 parts (the slots full of 
 much again as 128 plain entries: mean 74.5 us (11 %). The first P3 build (mv5) measured 41.9 us mean for 128 plain
 entries and 117.6 us for the timeout fade: -Os stopped inlining `pmo_step` and the part check sat in the entries' loop;
 mv8 inlines it (`always_inline`) and gives the parts their own pass.
+## hook-throttle: per-block cost
+
+The UI-lag study (12 tracks of 16ths, link up; mods/0025-sendfx-report/design.md "hook-throttle" for the method and the
+0025 change, which is the main one) measured each per-block / per-trig hook by reverting it to stock bytes. 0026's:
+pm's S-pre / S-post 0.12 M instructions a second (idle path already short; unchanged), `rui_render_in` (freeze probe,
+QUICK PERF) 0.08 M (unchanged), `pin_frame` 0.04 M, the UART8 writer 0.03 M, `sq_fire` / `sq_end` / `pmo_vel` < 0.01 M.
+Changed here, behaviour identical: `pin_frame` reads DTCN0 (a peripheral read, slow on the device) only once the frame
+is worked on, after the two early returns that every block of a Rytm without a pinned track takes; `pin`'s timing
+statistic covers the same work.
