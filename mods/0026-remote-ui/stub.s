@@ -927,7 +927,7 @@ sv_word:
 	subq.l #8,%d1
 	cmp.l %d1,%d6
 	jcs .L32
-	lea CSWTCH.529,%a0
+	lea CSWTCH.531,%a0
 	mvs.b (%a0,%d1.l),%d0
 .L28:
 	move.l sv+80,%a0
@@ -1389,12 +1389,14 @@ sq_forget:
 	clr.l ed+372
 	move.b %d0,dk_off
 .L118:
+	clr.b %d0
 	clr.l sq+4
 	clr.l pin
 	clr.l pin+4
 	clr.l sq+8
 	clr.l sq+404
 	clr.l sq+408
+	move.b %d0,dk_arm
 	rts
 	.size	sq_forget, .-sq_forget
 	.align	2
@@ -2160,7 +2162,7 @@ cu_text:
 	mvz.b %d5,%d5
 	cmp.l %d5,%d1
 	jcs .L249
-	lea CSWTCH.604,%a0
+	lea CSWTCH.606,%a0
 	mvs.b (%a0,%d5.l),%d1
 .L238:
 	tst.l %d3
@@ -2309,7 +2311,7 @@ cu_src_setup:
 	clr.l %d3
 	add.l #-43,%d5
 	lea cu_src,%a6
-	lea CSWTCH.602,%a5
+	lea CSWTCH.604,%a5
 	lea cu_knob,%a4
 	move.l #1075575064,%a3
 .L296:
@@ -4052,7 +4054,7 @@ pj_push:
 	move.l 20(%sp),%d1
 	move.l 24(%sp),%a1
 #APP
-| 5664 "rui.c" 1
+| 5672 "rui.c" 1
 	tas pj+136
 	smi %d2
 | 0 "" 2
@@ -4297,14 +4299,14 @@ sq_tick:
 	mvz.b dk_off,%d1
 	cmp.l %d0,%d1
 	jeq .L640
+	mov3q.l #1,%d1
+	eor.l %d0,%d1
 	move.b %d0,dk_off
+	move.b %d1,dk_arm
+	tst.b %d0
 	jne .L640
-	move.l st+8,%d3
-	subq.l #4,%d3
 	clr.l ed+268
 	clr.l ed+372
-	mov3q.l #1,ed+376
-	move.l %d3,ed+380
 .L640:
 	tst.l sq
 	jne .L646
@@ -4316,8 +4318,8 @@ sq_tick:
 .L646:
 	mvz.b %d2,%d2
 	lea sq_grid,%a2
-	moveq #11,%d4
-	cmp.l %d2,%d4
+	moveq #11,%d3
+	cmp.l %d2,%d3
 	jcs .L648
 	move.l sq+4,%d0
 	btst %d2,%d0
@@ -4332,17 +4334,17 @@ sq_tick:
 	cmp.l sq+412.l,%d2
 	jeq .L652
 .L651:
-	mov3q.l #1,%d5
-	or.l %d5,sq+404
+	mov3q.l #1,%d4
+	or.l %d4,sq+404
 	move.l %d0,sq+408
 	move.l %d2,sq+412
 .L652:
 	move.b 1093615249,%d0
 	move.b 1093615250,%d2
-	moveq #127,%d3
+	moveq #127,%d5
 	move.b 1079807236,%d1
-	and.l %d3,%d1
 	move.l sq+360,%d3
+	and.l %d5,%d1
 	btst #8,%d3
 	jeq .L653
 	move.l %d1,%a0
@@ -4358,8 +4360,8 @@ sq_tick:
 	cmp.l sq+424.l,%a0
 	jeq .L657
 .L656:
-	mov3q.l #4,%d5
-	or.l %d5,sq+404
+	mov3q.l #4,%d3
+	or.l %d3,sq+404
 	move.l %d1,sq+420
 	move.l %a0,sq+424
 .L657:
@@ -4377,17 +4379,17 @@ sq_tick:
 	cmp.l sq+432.l,%d0
 	jeq .L659
 .L658:
-	move.l %d0,sq+432
-	moveq #16,%d0
-	or.l %d0,sq+404
+	moveq #16,%d4
+	or.l %d4,sq+404
 	move.l %d2,sq+428
+	move.l %d0,sq+432
 .L659:
 	move.l 1076395164,%d0
 	and.l #2097151,%d0
 	cmp.l sq+436.l,%d0
 	jeq .L660
-	moveq #32,%d1
-	or.l %d1,sq+404
+	moveq #32,%d5
+	or.l %d5,sq+404
 	move.l %d0,sq+436
 .L660:
 	move.b 1081877443,%d0
@@ -4398,9 +4400,9 @@ sq_tick:
 	and.l #8191,%d0
 	cmp.l sq+440.l,%d0
 	jeq .L661
-	moveq #8,%d2
-	or.l %d2,sq+404
 	move.l %d0,sq+440
+	moveq #8,%d0
+	or.l %d0,sq+404
 .L661:
 	move.b 1081877445,%d0
 	mvz.b 1081877446,%d1
@@ -4410,21 +4412,21 @@ sq_tick:
 	and.l #8191,%d0
 	cmp.l sq+552.l,%d0
 	jeq .L662
-	mvz.w #128,%d3
+	mvz.w #128,%d1
 	move.l %d0,sq+552
-	or.l %d3,sq+404
+	or.l %d1,sq+404
 .L662:
-	mov3q.l #1,%d4
+	mov3q.l #1,%d3
 	move.l 1079807120,%d2
-	cmp.l %d2,%d4
+	cmp.l %d2,%d3
 	jne .L663
 	move.l st+8,%d0
-	moveq #19,%d5
+	moveq #19,%d4
 	sub.l sq+444,%d0
-	cmp.l %d0,%d5
+	cmp.l %d0,%d4
 	jcc .L663
-	moveq #64,%d0
-	or.l %d0,sq+404
+	moveq #64,%d5
+	or.l %d5,sq+404
 .L663:
 	move.l sq+404,%d0
 	btst #0,%d0
@@ -4449,8 +4451,8 @@ sq_tick:
 .L664:
 	btst #1,%d0
 	jeq .L666
-	mov3q.l #2,%d1
-	cmp.l %d2,%d1
+	mov3q.l #2,%d0
+	cmp.l %d2,%d0
 	jcc .L701
 	clr.l %d0
 .L667:
@@ -4755,6 +4757,16 @@ sq_tick:
 	clr.l %d3
 .L689:
 	move.l %d3,ed+268
+	tst.b dk_arm.l
+	jeq .L684
+	tst.l %d3
+	jne .L684
+	clr.b %d2
+	mov3q.l #1,ed+376
+	move.l st+8,%d3
+	subq.l #4,%d3
+	move.l %d3,ed+380
+	move.b %d2,dk_arm
 .L684:
 	move.l %fp,%d3
 	clr.l %d2
@@ -4832,6 +4844,8 @@ sq_tick:
 .L697:
 	tst.l ed+376
 	jeq .L639
+	tst.b dk_arm.l
+	jne .L639
 	move.l st+8,%d0
 	sub.l ed+380,%d0
 	lsr.l #2,%d0
@@ -4859,10 +4873,10 @@ sq_tick:
 	mvz.b %d0,%d0
 	mvz.b %d2,%d2
 	move.w #127,%a0
-	moveq #127,%d4
 	lsl.l #8,%d0
 	or.l %d2,%d0
-	cmp.l %d0,%d4
+	moveq #127,%d2
+	cmp.l %d0,%d2
 	jlt .L655
 	move.l %d0,%a0
 	jra .L654
@@ -7331,7 +7345,7 @@ cu_setup:
 	moveq #9,%d0
 	cmp.l %d4,%d0
 	jcs .L1234
-	lea CSWTCH.602,%a0
+	lea CSWTCH.604,%a0
 	move.l (%a0,%d4.l*4),%d0
 .L1231:
 	cmp.l %d0,%d1
@@ -7339,7 +7353,7 @@ cu_setup:
 .L1230:
 	lea cu_p2,%a3
 	clr.l %d3
-	lea CSWTCH.602,%a5
+	lea CSWTCH.604,%a5
 	lea cu_knob,%a4
 .L1233:
 	moveq #9,%d0
@@ -10104,7 +10118,7 @@ rui_tick:
 	tst.l st
 	jne .L1767
 #APP
-| 2834 "rui.c" 1
+| 2842 "rui.c" 1
 	.if RAM_RUI_SHADOW_SIZE < 1024
 .error "registry buffer RUI_SHADOW is too small"
 .endif
@@ -10115,7 +10129,7 @@ rui_tick:
 	lea ram_zero,%a2
 	jsr (%a2)
 #APP
-| 2834 "rui.c" 1
+| 2842 "rui.c" 1
 	.if RAM_RUI_STAGING_SIZE < 1024
 .error "registry buffer RUI_STAGING is too small"
 .endif
@@ -10125,7 +10139,7 @@ rui_tick:
 	pea staging
 	jsr (%a2)
 #APP
-| 2834 "rui.c" 1
+| 2842 "rui.c" 1
 	.if RAM_RUI_COMP_SIZE < 1024
 .error "registry buffer RUI_COMP is too small"
 .endif
@@ -10135,7 +10149,7 @@ rui_tick:
 	pea comp
 	jsr (%a2)
 #APP
-| 2834 "rui.c" 1
+| 2842 "rui.c" 1
 	.if RAM_RUI_COMP_IN_SIZE < 1024
 .error "registry buffer RUI_COMP_IN is too small"
 .endif
@@ -10145,7 +10159,7 @@ rui_tick:
 	pea comp_in
 	jsr (%a2)
 #APP
-| 2835 "rui.c" 1
+| 2843 "rui.c" 1
 	.if RAM_RUI_TXT_ST_SIZE < 2816
 .error "registry buffer RUI_TXT_ST is too small"
 .endif
@@ -10156,7 +10170,7 @@ rui_tick:
 	pea txt_st
 	jsr (%a2)
 #APP
-| 2835 "rui.c" 1
+| 2843 "rui.c" 1
 	.if RAM_RUI_TXT_SH_SIZE < 2816
 .error "registry buffer RUI_TXT_SH is too small"
 .endif
@@ -10166,7 +10180,7 @@ rui_tick:
 	pea txt_sh
 	jsr (%a2)
 #APP
-| 2835 "rui.c" 1
+| 2843 "rui.c" 1
 	.if RAM_RUI_TXT_TL_SIZE < 2816
 .error "registry buffer RUI_TXT_TL is too small"
 .endif
@@ -10176,7 +10190,7 @@ rui_tick:
 	pea txt_tl
 	jsr (%a2)
 #APP
-| 2835 "rui.c" 1
+| 2843 "rui.c" 1
 	.if RAM_RUI_UX_SIZE < 3968
 .error "registry buffer RUI_UX is too small"
 .endif
@@ -15662,9 +15676,9 @@ kt_reloaded:
 	rts
 	.size	kt_reloaded, .-kt_reloaded
 	.text
-	.type	CSWTCH.604, @object
-	.size	CSWTCH.604, 7
-CSWTCH.604:
+	.type	CSWTCH.606, @object
+	.size	CSWTCH.606, 7
+CSWTCH.606:
 	.byte	1
 	.byte	0
 	.byte	-1
@@ -15675,9 +15689,9 @@ CSWTCH.604:
 	.zero	1
 	.text
 	.align	2
-	.type	CSWTCH.602, @object
-	.size	CSWTCH.602, 40
-CSWTCH.602:
+	.type	CSWTCH.604, @object
+	.size	CSWTCH.604, 40
+CSWTCH.604:
 	.long	cu_sa_short
 	.long	cu_fm_short
 	.long	cu_fm_short
@@ -15689,9 +15703,9 @@ CSWTCH.602:
 	.long	cu_fm_short
 	.long	cu_ms_short
 	.text
-	.type	CSWTCH.529, @object
-	.size	CSWTCH.529, 6
-CSWTCH.529:
+	.type	CSWTCH.531, @object
+	.size	CSWTCH.531, 6
+CSWTCH.531:
 	.byte	4
 	.byte	5
 	.byte	0
@@ -17254,6 +17268,8 @@ pm_text:
 	.size	ls, 142
 ls:
 	.zero	142
+	.local	dk_arm
+	.comm	dk_arm,1,1
 	.local	dk_off
 	.comm	dk_off,1,1
 	.align	4
