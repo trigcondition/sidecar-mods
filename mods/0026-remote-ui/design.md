@@ -3346,3 +3346,56 @@ Every max under 100 us (15 % of the 667 us block). 128 parts (the slots full of 
 much again as 128 plain entries: mean 74.5 us (11 %). The first P3 build (mv5) measured 41.9 us mean for 128 plain
 entries and 117.6 us for the timeout fade: -Os stopped inlining `pmo_step` and the part check sat in the entries' loop;
 mv8 inlines it (`always_inline`) and gives the parts their own pass.
+
+## 0.5.3 quiet: nothing sent until a Sidecar speaks (emulator only)
+
+**Problem.** A Rytm with the mods on a computer's USB (OVERBRIDGE mode, a DAW, no Sidecar) got 15-17 messages a second for
+as long as the cable was in: 0025's SENDFX round robin (13/s) and 0021's `19 ASK` retries (2.2/s), plus on-change reports
+(49, 4B ACTIVE, 10, 23, 25, 50). Every sender tested only that the port is configured (0x413db254 == 1), which a computer's
+host is too. And 0025's per-block compare ran in the audio interrupt with or without a host: +1.8 M instr/s of the
++2.48 M/s the 0.5.2 set costs over stock 1.74 (busy 12-track project).
+
+**How "a Sidecar is there" is decided.** The UI tick: a valid host message on this link (0026's `rx`, which every valid
+30..3F, 28, 2E, 2F, 45..48, 4A, 4F, 5A counts) since the port last dropped (`st.q_rx`) sets `st.q_host`. The Pi always
+speaks to 0026 first: it answers the port-up hello with 3C (or its splash, 38 / 39 / 36), and a host that missed the hellos
+asks with 3C 01 (re-hello). A port drop clears it. A link is judged by the port only, not by a timeout: the Pi sends no
+idle keepalive (its 3C every 250 ms is only for an open page, the SRC view or a popup).
+
+**`rui_quiet`** (a global word in 0026's .bss; the UI tick is its only writer): 1 while the port is down, and once
+QUIET_TICKS (200 ticks, 10 s) have passed since the port came up with no host message on this link; 0 otherwise. So the
+first 10 s of every link are exactly 0.5.2 (the three hellos at 0.5 / 1.5 / 2.5 s, the link-up burst), and a host that
+answers any hello is never quiet. While it is 1:
+
+- 0026 `send()` and `isr_send()`: "not now", as with the port down (callers keep what they owe and try again); `qp_isr`
+  returns before its compare (qp.last kept, so a change made in the quiet is reported at the wake).
+  The one exception is the freeze report (4E, `fp_check`, `isr_send_any`): it tests the port only, since a stuck UI task
+  never ticks and `rui_quiet` keeps whatever it last was (the port-down 1 when the task stuck before the port came up).
+  It goes at most every 5 s and only while the UI task is stuck (`sq_emu.py freezeprobe`, failing on qn2).
+- 0025 `sfx_block`: after the active-kit test (kept, so `km` is what 0.5.2 would have), `pend = 0x1fff` and return: no
+  compare, no send. The first blocks after the wake send every track (4 a block), from the trig array or the live kit as
+  usual, so the host's first values are complete and current.
+- 0021 `ext_ui_lock()` (every UI-task send: 19 ASK, write-backs, names, the slot menu) "not now"; `ext_try_send()` (the
+  audio interrupt's trig / 11 / 45 / 10) drops the message as the sender does with the port down (no stale trig at the
+  wake; the wake's hello owes the 45s again, the next trig carries every word). Both only with EXT_SLOTS (area builds).
+- 0029 and 0030 `try_send()`: "not now".
+- Not gated: 0023 (a cave mod; it sends only on the user's file-browser actions on the Sidecar drive) and 0022's looper
+  reports (looper mode, keys=1 only, never in a 0026 build).
+
+**The wake.** When a host speaks after the quiet began (`st.q_host` set while `rui_quiet` is 1), the tick clears
+`rui_quiet` and queues what a re-hello queues (the hello, `mr.all`, `mr.kit_owed`, `ar.owed`, `sq_forget()`,
+`ls_host_p13 = 0`; `hello_n = 3`, no fade of param modulation). A re-hello request in the same tick collapses into it.
+The Pi (firmware 0.5.3, core/ui/remote.cpp `remote_link_state`) now also asks for a re-hello when the Rytm's link comes
+up and no hello was heard, since a quiet Rytm no longer produces the traffic that used to start its asking. An older Pi
+(0.5.2) that missed the port-up hellos stays unanswered until the next port-up (a replug): the hellos themselves still go.
+
+**Fields** at the end of `st`: `q_rx`, `q_host`, `quiets` (quiet periods begun), `q_wakes` (ended by a host).
+
+**Tests** (`sfx_emu.py quiet quietwake quietback`, the research's busy 12-track project, cold booted, PLAY, a host that
+reads and does not answer; all fail on the 0.5.2 bytes, tag qn0, and pass on qn1):
+- `quiet`: the three hellos in the window; 15 .. 45 s after the link came up no sysex at all (0.5.2: 558 in 30 s with a
+  player's pads and turns), and the mods' executed instructions in that span at most 0.8 M/s above stock's
+  (0.5.2 +2.48, qn1 +0.69).
+- `quietwake`: silent to 20 s (BD's SFX1 turned at 17 s), then one plain 3C 1: the hello within 1 s, SENDFX of all 13 tracks
+  within 2 s with their current values (BD the turned one), 19 ASK, 45 and 2D after it, the round robin to 40 s.
+- `quietback`: a Sidecar speaks at 1 s (reports as 0.5.2), VBUS off 20 .. 22 s, back silent: the port-up hellos, quiet
+  35 .. 45 s, a 3C at 45 s wakes everything as above.

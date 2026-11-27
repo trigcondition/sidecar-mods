@@ -135,6 +135,8 @@ typedef void (*bmctor_fn)(void *bmp, int32_t w, int32_t h, void *pixels, void *m
 #define TIMEOUT_TICKS 20                            /* 1 s of the 20 Hz tick without a host message */
 #define HELLO_TICKS 10                              /* 35 this long after the port came up (the host reads by then) */
 #define HELLO_UP    60                              /* 0.4.4: and not before the UI loop has run 3 s (the host's splash rule) */
+#define QUIET_TICKS 200                             /* 0.5.3 quiet: no host message this long after the port came up (10 s,
+                                                       past the hellos and their burst): the mods send nothing */
 #define K_NAV0 0x40       /* LEFT RIGHT UP DOWN YES NO 0x40..0x45 */
 #define K_NAV1 0x45
 #define K_PAD0 0x90       /* the 12 pads 0x90..0x9b */
@@ -173,6 +175,10 @@ static volatile uint32_t commits __attribute__((aligned(4)));     /* frames comm
 static volatile uint32_t rx __attribute__((aligned(4)));        /* valid host messages */
 static volatile uint32_t rx_bad __attribute__((aligned(4)));      /* malformed / out of range */
 static volatile uint8_t host_open, host_close;
+/* 0.5.3 quiet (design.md "quiet"): 1 while no Sidecar host has spoken on this link and QUIET_TICKS have passed since the
+   port came up, and while the port is down: every sender of the mods (0021, 0025, 0026, 0029, 0030) then sends nothing
+   and 0025's per-block loop stops. The UI task's tick is its only writer; the audio interrupt and the other mods read it. */
+volatile uint32_t rui_quiet __attribute__((aligned(4)));
 static volatile uint32_t host_rehello;   /* 0.5.2 re-hello: 3C with flags bit 0 counted (the MIDI task is the only writer; the UI task's tick compares it with st.rh_seen: a request is never lost) */
 #define REHELLO_TICKS 20   /* at most one answer a second (50 ms ticks) */
 static volatile uint32_t t_commit __attribute__((aligned(4)));    /* TIMER at the last commit */
@@ -249,6 +255,8 @@ struct rui {
   /* 0.5.2 re-hello (after every field the tests read by offset) */
   uint32_t rehellos, rh_t;                         /* re-hellos answered; the tick of the last answer (0: none yet) */
   uint32_t rh_seen, pm_hello;                      /* host_rehello as the tick last saw it; a port-up hello is to fade param modulation (a re-hello's is not) */
+  /* 0.5.3 quiet (after every field the tests read by offset) */
+  uint32_t q_rx, q_host, quiets, q_wakes;          /* rx at the port's last drop; a host spoke on this link; quiet begun; ended by a host */
 };
 static struct rui st __attribute__((aligned(4)));
 /* 1037b: TRK + TRIG / TRK + LFO used this TRK hold (cleared at TRK's release); YES on the page they opened is the page's
@@ -565,7 +573,7 @@ static int32_t txsx_wait(void) {
   return 0;
 }
 static int32_t send(const uint8_t *m, int32_t n) {
-  if (PORT_STATE != 1) return 0;   /* the sender returns at once on its own tests (this, 0xfc0b01c4) */
+  if (PORT_STATE != 1 || rui_quiet) return 0;   /* the sender returns at once on its own tests (this, 0xfc0b01c4); quiet: as a port that is down (the caller tries again) */
   if (txsx_wait()) { st.tx_busy++; return 0; }
   if (!MUTEX_TRY(MIDI_MUTEX)) { st.tx_busy++; return 0; }
   if (txsx_wait() || TX_LEVEL + 64 > 4091 || !usb_free(4)) {
@@ -1976,8 +1984,9 @@ void sq_fire(int32_t t, int32_t p, int32_t step) {
   sq_push(t, (int32_t)pv, sq_len(p, t), SQ_SPEED(t));
 }
 
-/* 1: sent (the sequencer interrupt, level 2: 0021's rules, at IPL 5) */
-static int32_t isr_send(const uint8_t *m, int32_t n) {
+/* 1: sent (the sequencer interrupt, level 2: 0021's rules, at IPL 5). isr_send_any: also while quiet (the freeze
+   report: a stuck UI task never ticks, so rui_quiet keeps the value it had) */
+static int32_t isr_send_any(const uint8_t *m, int32_t n) {
   uint32_t sr;
   int32_t ok = 0;
   if (PORT_STATE != 1) return 0;
@@ -1989,6 +1998,9 @@ static int32_t isr_send(const uint8_t *m, int32_t n) {
   ipl_restore(sr);
   if (!ok) sq.busy++;
   return ok;
+}
+static int32_t isr_send(const uint8_t *m, int32_t n) {
+  return rui_quiet ? 0 : isr_send_any(m, n);
 }
 
 static void fp_word(uint8_t *o, uint32_t v) {
@@ -2010,7 +2022,7 @@ static void fp_check(void) {   /* the audio interrupt: the UI task has not ticke
   m[6] = (uint8_t)run; m[7] = (uint8_t)(s > 127 ? 127 : s);
   for (i = 0; i < 9; ++i) fp_word(m + 8 + 5 * i, w[i]);
   m[53] = 0xf7;
-  if (isr_send(m, 54)) { fp.sent_blk = fp.blocks ? fp.blocks : 1; fp.probes++; }
+  if (isr_send_any(m, 54)) { fp.sent_blk = fp.blocks ? fp.blocks : 1; fp.probes++; }
 }
 
 static void sq_event(uint8_t kind, uint8_t a, uint8_t b, int32_t nargs, uint32_t blk) {
@@ -2855,9 +2867,23 @@ static void tick_body(void *ctrl) {
         ls_host_p13 = 0;                /* TBLB: the host announces again after this hello (not after the port-up repeats: they would race it) */
       }
     }
+    if (r != st.q_rx) st.q_host = 1;    /* 0.5.3 quiet: a valid host message on this link: a Sidecar */
+    if ((uint32_t)(!st.q_host && st.port_ticks >= QUIET_TICKS) != rui_quiet) {
+      rui_quiet = !rui_quiet;
+      if (rui_quiet) st.quiets++;
+      else if (st.q_host && st.port_ticks >= QUIET_TICKS) {   /* the host spoke after this link's quiet began: the hello and
+                                           the owed reports, as a re-hello (not at a port-up: its own hellos follow) */
+        st.q_wakes++;
+        st.hello_n = 3;
+        st.pend_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; sq_forget();
+        ls_host_p13 = 0;
+      }
+    }
     if (st.pend_hello && sv.on) { sv.pend29 = 1; sv.p_track = sv.track; sv.p_on = 1; sv.vals_all = 1; }   /* 1027 */
   } else {
     if (st.port_ticks) pmo.lost_n++;   /* pm: the port dropped: the modulation fades out (once a drop) */
+    st.q_rx = r; st.q_host = 0;        /* 0.5.3 quiet: the next link starts without a host, quiet until its port-up */
+    rui_quiet = 1;
     st.port_ticks = 0;
     st.hello_n = 0;
     st.pend_hello = 0;
@@ -4336,7 +4362,7 @@ static void qp_isr(void) {
   uint8_t m[13];
   if (!qp.init) { qp.init = 1; qp.pos0 = pos; qp.stamp0 = QP_STAMP; qp.moved = pos != 0; qp.last = 0xffffffffu; }
   if (!qp.moved && (pos != qp.pos0 || QP_STAMP != qp.stamp0)) qp.moved = 1;
-  if (!qp.live) return;
+  if (!qp.live || rui_quiet) return;     /* quiet: compared again at the wake (qp.last kept) */
   pos &= 0xffu;
   v = pos << 16 | mk << 4 | (QP_MUTED ? 4u : 0u) | (qp.moved ? 2u : 0u) | (QP_FUNC ? 1u : 0u);
   if ((v == qp.last && o == qp.owes) || fp.blocks - qp.blk < QP_GAP) return;

@@ -989,8 +989,9 @@ static int32_t usb_free(int32_t n) {
 }
 
 /* 1 sent; 0 not now (the port, the mutex, the ring or the request pool): the caller tries again next tick */
+extern volatile uint32_t rui_quiet;   /* 0.5.3: 0026's (design.md "quiet"): no Sidecar host spoke: as a port that is down */
 static int32_t try_send(const uint8_t *m, int32_t n) {
-  if (PORT_STATE != 1) return 0;
+  if (PORT_STATE != 1 || rui_quiet) return 0;
   if (!MUTEX_TRY(MIDI_MUTEX)) { X.tx_busy++; return 0; }
   if (TX_LEVEL + 64 > 4091 || !usb_free(4)) {
     MUTEX_GIVE(MIDI_MUTEX);

@@ -93,9 +93,7 @@ try_send:
 	mov3q.l #1,%d0
 	cmp.l 1094562388.l,%d0
 	jne .L23
-	lea txsx_wait,%a2
-	jsr (%a2)
-	tst.l %d0
+	tst.l rui_quiet
 	jeq .L10
 .L23:
 	clr.l %d0
@@ -104,6 +102,10 @@ try_send:
 	move.l (%sp)+,%a2
 	rts
 .L10:
+	lea txsx_wait,%a2
+	jsr (%a2)
+	tst.l %d0
+	jne .L23
 	move.l #1123449384,-(%sp)
 	jsr 1073746332
 	addq.l #4,%sp

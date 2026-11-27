@@ -38,3 +38,5 @@ maxb = 4     # at most maxb messages an audio block, 1..8
 [requires]
 shared = false
 symbols = ["trig_sound_array"]
+# 0.5.3: 0026's rui_quiet (no Sidecar host: the loop stops; 0026 design.md "0.5.3 quiet")
+mods = ["0026-remote-ui"]

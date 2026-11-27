@@ -124,10 +124,11 @@ static int32_t txsx_wait(void) {
   return 0;
 }
 
+extern volatile uint32_t rui_quiet;   /* 0.5.3: 0026's (design.md "quiet"): no Sidecar host spoke: as a port that is down */
 static int32_t try_send(const uint8_t *m, int32_t n) {
   const volatile uint32_t *h;
   int32_t k;
-  if (PORT_STATE != 1 || txsx_wait()) return 0;
+  if (PORT_STATE != 1 || rui_quiet || txsx_wait()) return 0;
   if (!MUTEX_TRY(MIDI_MUTEX)) return 0;
   h = USB_POOL;
   for (k = 0; k < 4 && h; ++k) h = (const volatile uint32_t *)h[13];

@@ -1185,3 +1185,9 @@ and words 14/15 at 0x4010edc6, 1.74). In smpall no word differs from ss0. In smp
 words between ss0 and ss1/ss2: probably timing (the build changes how many instructions the interrupt runs), not
 proven. smpref compares words 0..7 (the 8 voice columns) only; smpall checks words 0..7 and reports a difference in any word (none). (An earlier
 note here said no CPU touches words 8..15: that `--watch-read` probe could not see SRAM reads, so it proved nothing.)
+
+## 0.5.3 quiet
+
+While 0026's `rui_quiet` is 1 (no Sidecar host has spoken on the USB link: the port down, or 10 s after the port came up
+with no host message; mods/0026-remote-ui/design.md "0.5.3 quiet") this mod's sends are held: see that section for which
+helper does what. Tests: `sfx_emu.py quiet quietwake quietback`.

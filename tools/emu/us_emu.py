@@ -26,6 +26,8 @@ EMU = os.environ.get("RYTM_EMU", "../rytm-emu")
 TEENSY = os.environ.get("RYTM_TEENSY", "../rytm-teensy")
 sys.path.insert(0, os.path.join(TEENSY, "sim"))
 import protocol as P   # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sidecar_host as SH   # noqa: E402
 
 UI = json.load(open(os.path.join(ROOT, "tools", "emu", "us_ui.json")))
 fails = []
@@ -100,10 +102,11 @@ class Emu:
         self.params = json.load(open(man))["params"]
 
     def run(self, name, length, events=(), count=(), save=False, snap=None, start=None, extra=(), env=None, card=None, fw=None,
-            cold=False):
+            cold=False, host=True):
         """length M instructions from the base (or from snap, whose clock is start); returns the saved
         snapshot (save) else None. After it: self.sent the Rytm's USB MIDI messages, self.counts the
-        visits of each `count` address, build/emu/<tag>/<name>.png the screen."""
+        visits of each `count` address, build/emu/<tag>/<name>.png the screen. host: the host is a Sidecar that
+        speaks (sidecar_host.py); False: a host that never speaks unless the events say so."""
         start = (0 if cold else self.clock) if start is None else start
         cmd = [os.path.join(EMU, "target", "release", "dtboot"), fw or self.fw] + ([] if cold else ["--load", snap or self.snap]) + \
               ["--card", card or self.card, "--instr", f"{length}M", "--every", f"{length}M", "--usb-host", "--usb-midi-real"]
@@ -120,6 +123,8 @@ class Emu:
                 with open(f, "wb") as fh:
                     fh.write(val)
                 cmd += ["--usb-midi-file", f"{f}@{t}M"]
+        if host:
+            cmd += SH.args(start, length)
         for a in count:
             cmd += ["--count", f"{a:x}"]
         out_snap = os.path.join(self.tmp, f"{name}.snap") if save else None

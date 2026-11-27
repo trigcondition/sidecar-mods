@@ -172,13 +172,18 @@ __attribute__((section(".exto"), noinline)) int usb_free(int n) {
    MIDI_LOCK pends while another task owns the mutex 0x42f67a28 and the sender spins while its ring is full; so the
    port configured (0x413db254 == 1), the ring's room (+64 <= 4091), 4 free requests, then a try-lock (0x4000119c:
    takes it only when free, never pends [code, 1.73]); 1: held (give it with MIDI_UNLOCK), 0: not now. */
+extern volatile uint32_t rui_quiet;   /* 0.5.3: 0026's (design.md "quiet"): no Sidecar host spoke: send nothing */
 __attribute__((section(".us2"), noinline)) int ext_ui_lock(void) {   /* .us2: cave12 is full */
-  if (*(volatile uint32_t *)0x413db254u != 1 || RING_FILL + 64 > 4091 || !usb_free(4)) return 0;
+  if (*(volatile uint32_t *)0x413db254u != 1 || rui_quiet || RING_FILL + 64 > 4091 || !usb_free(4)) return 0;
   return ((int (*)(void *))0x4000119cu)((void *)0x42f67a28u);
 }
 #endif
 
 __attribute__((section(".ext9"), noinline)) static int ext_try_send(const uint8_t *msg, int len) {
+#if EXT_SLOTS   /* 0.5.3 quiet: area builds only (0026 is in them). Dropped as the sender drops it while the port is down: no
+                    stale trig at the wake; the wake's hello sends the 45s again (0026's ar.owed) and the next trig all words */
+  if (rui_quiet) return 1;
+#endif
   if (SENDER_MUTEX != 0 || SYSEX_STATE != 0 || RING_FILL > 3800 || !usb_free(2)) return 0;
   USB_MIDI_SEND(len, msg);
   return 1;

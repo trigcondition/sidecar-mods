@@ -19,6 +19,8 @@ import os
 import re
 import subprocess
 import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sidecar_host as SH   # noqa: E402  (0.5.3: the host speaks)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EMU = os.environ.get("RYTM_EMU", os.path.join(os.path.dirname(ROOT), "rytm-emu"))
@@ -70,7 +72,8 @@ class Emu:
         save = os.path.join(self.out, f"sq_{name}.snap")
         cmd = [os.path.join(EMU, "target/release/dtboot"), self.fw, *(["--load", snap] if snap else []),
                "--card", card or self.card,
-               "--instr", f"{length}M", "--every", "100000M", "--save", save, "--usb-host", "--usb-midi-real"]
+               "--instr", f"{length}M", "--every", "100000M", "--save", save, "--usb-host", "--usb-midi-real",
+               *SH.args(start, length)]
         for e in events:
             if e[1] == "press":
                 cmd += ["--press", f"{e[2]}@{at(e[0])}" + (f":{e[3]}M" if len(e) > 3 else "")]

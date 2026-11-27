@@ -64,6 +64,10 @@ static struct { uint8_t sh[24 + 12]; uint32_t pend, km; int32_t kit; uint8_t rr_
 
 static const uint8_t fxw[6] = {0, 29, 38, 39, 40, 41};
 
+/* 0.5.3 (0026 design.md "quiet"): 1 while no Sidecar host has spoken on the USB link (0026's UI tick writes it): the
+   loop below stops and every track is marked to send, so the first report after a host speaks is complete. */
+extern volatile uint32_t rui_quiet;
+
 static int can_send(void) {
   const volatile uint32_t *h;
   int n = 2;
@@ -105,6 +109,10 @@ void sfx_block(void) {
   if (kit != st.kit) {
     st.kit = kit;
     st.km = 0x1fff;                           /* every track reads the new kit until its trig */
+  }
+  if (rui_quiet) {                            /* no Sidecar host: nothing compared, nothing sent; all owed for the wake */
+    st.pend = 0x1fff;
+    return;
   }
   __asm__("moveq #P_RR,%0" : "=d"(k));       /* build params, range-checked in stub */
   if (k && !--rr_div) {

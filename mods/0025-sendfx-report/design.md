@@ -202,3 +202,13 @@ pool sound, 0x401205e2 stores -1 in trig_kit_copied [code, not run].
 `sfx_emu.py kitswitch` also covers (tag `sfxr2`, DTEMU_STRICT=1, `sfx_emu.py all`: 39 checks pass): A01 -> A02 -> A01 stopped
 (kit 0's values again), a switch while playing (A02 queued), BD's trigs after PLAY on A02 (lock 7700, then kit 1's
 4400) and UI edits of FX 38 / 40 (SEND FX 1 knob 3, SEND FX 2 knob 4) after a switch, reported with no revert.
+
+## 0.5.3 quiet: no loop without a Sidecar host
+
+`sfx_block` returns right after its active-kit test while 0026's `rui_quiet` is 1 (the port down, or no host message on
+this link 10 s after the port came up: mods/0026-remote-ui/design.md "0.5.3 quiet"), and marks every track to send
+(`pend = 0x1fff`), so the first reports after a host speaks are complete. With no Sidecar this saves the per-block compare
+(~1.8 M instr/s of the audio interrupt, busy project) and the 13 SENDFX a second a computer's host used to get. The kit
+test stays before the return, so `km` (the tracks still reading the live kit) is what it would have been. 0025 now needs
+0026 in the image (the release and build_rui sets have both; a cave build of 0025 alone no longer links).
+Tests: `sfx_emu.py quiet quietwake quietback`.
