@@ -754,6 +754,22 @@ kt_all_orig:
   .short 0x4fef,0xffe4,0x48d7,0x3c1c
   jmp 0x400b1322
 
+	  .text
+  .align 2
+  .globl usbq_link, usbq_link_null
+usbq_link:
+  movea.l 0x402d7390,%a1
+  tst.l %a1
+  beq.s usbq_link_null
+  move.l %a0,0x402d7390
+  move.l %a0,52(%a1)
+  jmp 0x40005aba
+usbq_link_null:
+  clr.l 52(%a0)
+  move.l %a0,0x402d7394
+  move.l %a0,0x402d7390
+  jmp 0x40005aba
+
 #NO_APP
 	.align	2
 	.type	copy32, @function

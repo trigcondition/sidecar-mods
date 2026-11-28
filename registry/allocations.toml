@@ -6685,6 +6685,19 @@ size    = 8
 section = ".ruim"
 note    = "cave23's free tail after 0029's mailbox: the 8 B mailbox 0022's router (rui=1) calls with the remote UI's 0x30..0x3F; written at run time, nothing at build. 0x401b9e64..0x401b9e6a (6 B): 0030-fx-in's switch."
 
+# Stock's USB request-queue add (0x40005a00), its append: `movea.l 0x402d7390,%a1` (the tail; 6 B), then
+# `move.l %a0,0x402d7390; move.l %a0,52(%a1)`. After stock's port reset (0x40005c3c: head 0x402d7394 and tail
+# 0x402d7390 both 0) an append finds the tail 0 and writes 52(0) (host brown-out, frz gone). usbq_link appends as stock,
+# starts the list when the tail is 0, and rejoins 0x40005aba (past the link store). Not the audio interrupt.
+[[detour]]
+owner     = "0026-remote-ui"
+addr      = 0x40005aaa
+size      = 6
+expect_len = 6
+expect_sha256 = "d840a6ed2f3ac90cf70a4310131c6a7919b1a286293f0b37348e1508c1caed37"
+entry     = "usbq_link"
+rejoin    = 0x40005aba
+
 # 1026: the trig keys' LEDs (34). The UART8 (panel) writer's entry, `lea %sp@(-12),%sp; movem.l %d2-%d4,%sp@`: every
 # byte for the panel MCU passes it (tiles and selectors a byte or a few at a time [code]). rui_uart_det follows the
 # stream and, while the host owns the trig LEDs, rewrites the colour bytes of their slot messages; it re-emits the two

@@ -5923,3 +5923,30 @@ __asm__(
     "  .short 0x4fef,0xffe4,0x48d7,0x3c1c\n"
     "  jmp 0x400b1322\n"
     );
+
+/* Stock's USB request-queue add (0x40005a00), its append: `movea.l tail,%a1; move.l %a0,tail; move.l %a0,52(%a1)`.
+   Stock's port reset (0x40005c3c) clears the queue's head (0x402d7394) and tail (0x402d7390) to 0, and a request the
+   USB code appends after that reset, before the next list start (type 2), finds the tail 0 and writes 52(0): the
+   strict fault "pc 40005ab6 write page 00000000 first 00000034" of a host brown-out (frz gone). usbq_link appends as
+   stock does; with the tail 0 it clears the request's +52 (its ring successor) and starts the list as a type 2 add
+   does (head, then tail = the request), then rejoins stock at 0x40005aba. The transfer loop that appended (0x400060d8)
+   then walks its old list into the request, ends at the cleared +52 and stores head 0 (0x40006110): the queue idle
+   until the host's next list start, as stock's reset leaves it (frz gone-outage). Not in the audio
+   interrupt: the USB task's and the USB interrupt's queue only. */
+__asm__(
+    "  .text\n"
+    "  .align 2\n"
+    "  .globl usbq_link, usbq_link_null\n"
+    "usbq_link:\n"
+    "  movea.l 0x402d7390,%a1\n"
+    "  tst.l %a1\n"
+    "  beq.s usbq_link_null\n"
+    "  move.l %a0,0x402d7390\n"
+    "  move.l %a0,52(%a1)\n"
+    "  jmp 0x40005aba\n"
+    "usbq_link_null:\n"
+    "  clr.l 52(%a0)\n"
+    "  move.l %a0,0x402d7394\n"
+    "  move.l %a0,0x402d7390\n"
+    "  jmp 0x40005aba\n"
+    );

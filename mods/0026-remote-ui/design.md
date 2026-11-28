@@ -3428,3 +3428,39 @@ reads and does not answer; all fail on the 0.5.2 bytes, tag qn0, and pass on qn1
   within 2 s with their current values (BD the turned one), 19 ASK, 45 and 2D after it, the round robin to 40 s.
 - `quietback`: a Sidecar speaks at 1 s (reports as 0.5.2), VBUS off 20 .. 22 s, back silent: the port-up hellos, quiet
   35 .. 45 s, a 3C at 45 s wakes everything as above.
+
+## Stock's USB request queue after a port reset (usbq_link)
+
+Stock keeps the USB requests in a ring of 16 slots (64 B apart; once the ring has been used, each slot's +52 holds its
+successor, the last pointing back to the first; stock's add never initialises it) with a list on it: head 0x402d7394,
+tail 0x402d7390. The add at 0x40005a00 either starts the list (type 2: head = tail = the request) or appends
+(`movea.l tail,%a1; move.l %a0,tail; move.l %a0,52(%a1)`). The transfer loop (0x40005e9c) walks from the head,
+re-queues each finished request with an append (0x400060d8), steps to `+52` and at its end stores the slot it
+stopped at as the new head (0x40006110). The port reset at 0x40005c3c clears 0x402d73c4, then head and tail to 0:
+after it, until the host's next list start, **head and tail are 0** and the loop is idle. A transfer loop that was
+already walking when the reset came appends in that window, finds the tail 0 and writes its address to 52(0): the
+strict fault `pc 40005ab6 write page 00000000 first 00000034` on a host brown-out or re-plug. On hardware that write
+lands in low memory instead.
+
+Whether the append falls in that window depends on timing, and the timing moves with the layout of the mods' code: the
+same code with about 2.8 KB more before 0025 hits it at most brown-out offsets, whether or not the area's end crosses
+a 4 KB page, and the release layout does not hit it at the offsets scanned. It is a stock race that layout exposes,
+not a fault of the shifted code, so the test forces it (below).
+
+usbq_link (detour at 0x40005aaa, the 6-byte `movea.l 0x402d7390,%a1`) does the append as stock when the tail is set.
+When the tail is 0 (usbq_link_null) it clears the request's +52, sets head then tail to the request (a type 2
+start's order) and rejoins stock at 0x40005aba (`tst.l %d1`, the type test, then the hardware prime 0x40003d24 as
+before). The loop that appended then walks its old list into the request, stops at its cleared +52 and stores the
+slot it stopped at as the head: head 0 (the request already completed) or the request (still in flight, a one-element
+list the next completion walks). During the outage the loop is idle or has that one request, and the tail is the
+request; the host's next list start sets head and tail again. Without the clear the loop stops one slot further and
+leaves head on a ring slot no add queued (measured: head = tail + 64, tail+52 = head), which it would take as
+pending. Only %a0 and %a1 are used, as stock does. It runs on the USB path only, never in the audio interrupt.
+
+Tests (frz): `usbq` forces the race on any layout: a first run lets the host enumerate and the stream run, the next
+runs load its snapshot and poke the tail to 0 (the state the reset leaves for an append of a loop already walking).
+Strict, no fault at pc 40005ab6; usbq_link_null runs; the tail is a request afterwards; then a brown-out: after the host
+is back the UI renders, play steps, a key reaches the UI, transfers complete at stock's rate, the port-up hello comes
+again and head is the tail or the tail's +52. It fails on a build without the guard. `gone` (six brown-outs at
+2000..2350 ms, strict) keeps the race (pc 40005ab6) apart from other strict accesses; where the race shows on the
+layout it also checks, at 2500 ms after the guarded append, head 0 or the request, tail the request, its +52 0.
