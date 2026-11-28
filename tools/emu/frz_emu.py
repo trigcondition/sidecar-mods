@@ -13,10 +13,23 @@ stopped]), and that keys pressed late still reach the UI (0x400a02ca, the key di
              fresh enumeration), in the middle of the 0x20 report stream (SysEx) and of 0029's ASK cycle
     stall    the host stops reading MIDI IN for 3 s (--usb-host-noread), then sleeps 2 s (--usb-host-sleep)
     partial  the host sends half a SysEx (21 without F7) and vanishes; back 0.5 s later
+    gone     one brown-out each, from 2000..2350 ms to 3000 ms, PLAY on, AMP at 4000 ms: a request the USB code
+             appends after stock's port reset (0x40005c3c clears the queue's head and tail) must not write through
+             the null tail (stock 0x40005ab6 `move.l %a0,52(%a1)`: the strict fault "write page 00000000 first
+             00000034", reported as the race; any other strict access separately). Where the race shows on the layout (the
+             release layout does not show it) 0026's usbq_link_null runs and the queue is checked during the outage;
+             after the host is back: renders, steps, the key, USB transfers completing (0x400060dc), and the queue as
+             stock leaves it (head and tail set; head the tail or the tail's +52)
+    usbq     the race forced on any layout: the tail 0x402d7390 poked to 0 at the start of a run (the state stock's
+             port reset leaves for the append of a transfer loop already walking), no brown-out: the next append must
+             take 0026's usbq_link_null with no strict fault, and leave the tail set (the request); then the same
+             with a brown-out 2.25..3 s: after the host is back the UI renders, play steps, a key reaches the UI,
+             transfers complete at stock's rate (> 1000 in 0.5 s), the port-up hello comes again
     mutex    injected: the MIDI mutex 0x42f67a28 owned by a task that never gives it (--poke owner = 1; the state a
              task stuck in the sender's ring spin leaves): every UI-task MIDI_LOCK (0x40002914) waits forever
 Firmware-derived output (logs) stays in build/emu/TAG (git-ignored).
 """
+import json
 import os
 import re
 import subprocess
@@ -96,12 +109,191 @@ def t_partial(tag):
     judge("partial", run(tag, "partial", 3500, ev), 2400)
 
 
+def t_gone(tag):
+    out = os.path.join(os.environ.get("RYTM_OUT_ROOT") or os.path.join(ROOT, "build", "emu"), tag)
+    syms = (json.load(open(os.path.join(out, "manifest.json"))).get("elek") or {}).get("symbols", {})
+    null = syms.get("rytm-0026-remote-ui:usbq_link_null")
+    done = 0x400060dc            # stock's transfer loop, right after its append: one per completed transfer
+    hits = 0
+    for t in (2000, 2100, 2200, 2250, 2300, 2350):
+        name = f"gone{t}"
+        snap = os.path.join(out, f"frz-{name}.snap")
+        cmd = [os.path.join(EMU, "target/release/dtboot"), f"fw/AR173_us_{tag}.syx", "--load", f"sections/us_{tag}.snap",
+               "--card", f"sections/us_{tag}.img", "--instr", "900M", "--every", "100M", "--usb-host", "--usb-midi-real",
+               "--press", f"PLAY@{at(200)}", "--usb-host-gone", f"{at(t)}:{at(3000)}", "--press", f"AMP@{at(4000)}",
+               "--save", snap]
+        for a in [RENDER, STEP, KEYS, done] + ([null] if null else []):
+            cmd += ["--count", f"{a:x}"]
+        r = subprocess.run(cmd, cwd=EMU, env=dict(os.environ, DTEMU_STRICT="1"), capture_output=True, text=True)
+        txt = r.stdout + r.stderr
+        open(os.path.join(out, f"frz-{name}.txt"), "w").write(txt)
+        strict = [x for x in txt.splitlines() if x.startswith("strict:")]
+        race = [x for x in strict if "pc 40005ab6 " in x]
+        check(f"{name}: no write through the null tail (the race, pc 40005ab6)", not race, "; ".join(race))
+        check(f"{name}: no other strict access, no fault", r.returncode == 0 and "FAULT" not in txt and
+              len(strict) == len(race), "; ".join(x for x in strict if x not in race) or f"rc {r.returncode}")
+        rows = {}
+        for m in re.finditer(r"^\s*(\d+)M pc=\S+ .*$", txt, re.M):
+            rows[(int(m.group(1)) - BASE) * 5] = dict((int(a, 16), int(n)) for a, n in
+                                                       re.findall(r"([0-9a-f]{8}):(\d+)", m.group(0)))
+        g = lambda ms, a: rows.get(ms, {}).get(a, 0)   # noqa: E731
+        n = g(4500, null) if null else 0
+        hits += n
+        rend = [g(ms + 500, RENDER) - g(ms, RENDER) for ms in (3500, 4000)]
+        check(f"{name}: after the host is back: UI renders, play steps, the key reaches the UI, transfers complete",
+              min(rend) >= 9 and g(4500, STEP) - g(3500, STEP) >= 6 and g(4500, KEYS) > g(3500, KEYS) and
+              g(4500, done) - g(3500, done) > 1000,
+              f"renders/0.5 s {rend}, steps {g(4500, STEP) - g(3500, STEP)}, keys {g(3500, KEYS)}->{g(4500, KEYS)}, "
+              f"transfers {g(4500, done) - g(3500, done)}, null branch {n}")
+        if os.path.exists(snap):
+            pk = lambda a: int.from_bytes(peek(tag, snap, a), "big")   # noqa: E731
+            head, tail = pk(0x402d7394), pk(0x402d7390)
+            nxt = pk(tail + 52) if tail else 0
+            check(f"{name}: the queue as stock leaves it (head the tail or the tail's +52)",
+                  head and tail and head in (tail, nxt), f"head {head:08x} tail {tail:08x} tail+52 {nxt:08x}")
+            os.remove(snap)
+        else:
+            check(f"{name}: snapshot saved", False)
+    # during the outage, right after the guarded append: as stock's reset leaves it (head 0: the transfer loop idle
+    # until the host's next list start), the request's +52 cleared so the loop's walk ends at it
+    snap = os.path.join(out, "frz-gone-outage.snap")
+    cmd = [os.path.join(EMU, "target/release/dtboot"), f"fw/AR173_us_{tag}.syx", "--load", f"sections/us_{tag}.snap",
+           "--card", f"sections/us_{tag}.img", "--instr", "500M", "--every", "100M", "--usb-host", "--usb-midi-real",
+           "--press", f"PLAY@{at(200)}", "--usb-host-gone", f"{at(2250)}:{at(3000)}", "--save", snap]
+    cmd += ["--count", f"{null:x}"] if null else []
+    r = subprocess.run(cmd, cwd=EMU, env=dict(os.environ, DTEMU_STRICT="1"), capture_output=True, text=True)
+    n = int((re.findall(rf"{null:08x}:(\d+)", r.stdout + r.stderr) or ["0"])[-1]) if null else 0
+    if os.path.exists(snap):
+        pk = lambda a: int.from_bytes(peek(tag, snap, a), "big")   # noqa: E731
+        head, tail = pk(0x402d7394), pk(0x402d7390)
+        nxt = pk(tail + 52) if tail else 0
+        os.remove(snap)
+        if n > 0:
+            check("gone-outage: at 2500 ms, after the guarded append: head 0 or the request (the loop idle, as after "
+                  "stock's reset, or the request in flight), tail the request, its +52 0",
+                  head in (0, tail) and tail != 0 and nxt == 0,
+                  f"null branch {n}, head {head:08x} tail {tail:08x} tail+52 {nxt:08x}")
+        else:
+            print("    gone-outage: the race does not show on this layout (no null branch); the queue state is "
+                  "checked by usbq")
+    else:
+        check("gone-outage: snapshot saved", False, (r.stdout + r.stderr)[-300:])
+    # the race shows on some layouts only (the release layout never hits it): the null branch is counted where it
+    # does; every layout's null branch is driven by `usbq`
+    print(f"    gone: the null branch ran {hits} times in six brown-outs"
+          + ("" if hits else " (the race does not show on this layout; see usbq)"))
+
+
+def t_usbq(tag):
+    out = os.path.join(os.environ.get("RYTM_OUT_ROOT") or os.path.join(ROOT, "build", "emu"), tag)
+    syms = (json.load(open(os.path.join(out, "manifest.json"))).get("elek") or {}).get("symbols", {})
+    null = syms.get("rytm-0026-remote-ui:usbq_link_null")
+    done = 0x400060dc
+    check("usbq: the build has 0026's usbq_link_null", null is not None, "" if null else "no such symbol")
+
+    def go(name, instr, extra, env=None, load=None, poke=("402d7390",)):
+        snap = os.path.join(out, f"frz-{name}.snap")
+        cmd = [os.path.join(EMU, "target/release/dtboot"), f"fw/AR173_us_{tag}.syx", "--load",
+               load or f"sections/us_{tag}.snap", "--card", f"sections/us_{tag}.img", "--instr", instr, "--every", "100M",
+               "--usb-host", "--usb-midi-real", *[x for a in poke for x in ("--poke", f"{a}=00000000")], *extra,
+               "--save", snap]
+        for a in [RENDER, STEP, KEYS, done] + ([null] if null else []):
+            cmd += ["--count", f"{a:x}"]
+        r = subprocess.run(cmd, cwd=EMU, env=dict(os.environ, DTEMU_STRICT="1", **(env or {})), capture_output=True,
+                           text=True)
+        txt = r.stdout + r.stderr
+        open(os.path.join(out, f"frz-{name}.txt"), "w").write(txt)
+        strict = [x for x in txt.splitlines() if x.startswith("strict:")]
+        race = [x for x in strict if "pc 40005ab6 " in x]
+        check(f"{name}: no write through the null tail (the race, pc 40005ab6)", not race, "; ".join(race))
+        check(f"{name}: no other strict access, no fault", r.returncode == 0 and "FAULT" not in txt and
+              len(strict) == len(race), "; ".join(x for x in strict if x not in race) or f"rc {r.returncode}")
+        rows = {}
+        for m in re.finditer(r"^\s*(\d+)M pc=\S+ .*$", txt, re.M):
+            rows[(int(m.group(1)) - BASE) * 5] = dict((int(a, 16), int(n)) for a, n in
+                                                       re.findall(r"([0-9a-f]{8}):(\d+)", m.group(0)))
+        n = int((re.findall(rf"{null:08x}:(\d+)", txt) or ["0"])[-1]) if null else 0
+        return txt, rows, n, snap
+
+    # a first run lets the host enumerate and the stream run (a fresh attach resets the port and the queue, which
+    # would undo a poke at the start); the next runs load its snapshot (the link goes on) and poke the tail to 0
+    base = os.path.join(out, "frz-usbq-base.snap")
+    go("usbq-base", "200M", ["--press", f"PLAY@{at(200)}"], poke=())
+    # 1. no brown-out: the very next append finds the tail 0 and takes the null branch
+    txt, rows, n, snap = go("usbq-poke", "20M", [], load=base)
+    check("usbq-poke: the append took 0026's usbq_link_null", n > 0, f"null branch {n}")
+    if os.path.exists(snap):
+        pk = lambda a: int.from_bytes(peek(tag, snap, a), "big")   # noqa: E731
+        tail = pk(0x402d7390)
+        check("usbq-poke: the tail is a request again (not 0)", tail != 0, f"tail {tail:08x}")
+        os.remove(snap)
+    else:
+        check("usbq-poke: snapshot saved", False)
+    # 1b. stopped at stock's rejoin (0x40005aba) on the first append: the null branch's own stores
+    txt, rows, n, snap = go("usbq-stop", "20M", ["--break", "40005aba"], load=base)
+    if os.path.exists(snap):
+        pk = lambda a: int.from_bytes(peek(tag, snap, a), "big")   # noqa: E731
+        head, tail = pk(0x402d7394), pk(0x402d7390)
+        nxt = pk(tail + 52) if tail else -1
+        check("usbq-stop: at the rejoin, head and tail are the request and its +52 is 0",
+              n == 1 and head == tail != 0 and nxt == 0, f"null branch {n}, head {head:08x} tail {tail:08x} +52 {nxt:08x}")
+        os.remove(snap)
+    else:
+        check("usbq-stop: snapshot saved", False)
+    # 1c. the loop that appended stores its head (0x40006110; stopped right after it): head 0 (the request already
+    # completed) or the request (in flight), the tail the request, its +52 0
+    txt, rows, n, snap = go("usbq-walk", "20M", ["--break", "40006116"], load=base)
+    if os.path.exists(snap):
+        pk = lambda a: int.from_bytes(peek(tag, snap, a), "big")   # noqa: E731
+        head, tail = pk(0x402d7394), pk(0x402d7390)
+        nxt = pk(tail + 52) if tail else -1
+        check("usbq-walk: after the loop's head store: head 0 or the request, tail the request, its +52 0",
+              n == 1 and head in (0, tail) and tail != 0 and nxt == 0,
+              f"null branch {n}, head {head:08x} tail {tail:08x} +52 {nxt:08x}")
+        os.remove(snap)
+    else:
+        check("usbq-walk: snapshot saved", False)
+    # 2. then a brown-out: full recovery, the hello again
+    uo = os.path.join(out, "frz-usbq.usb")
+    if os.path.exists(uo):
+        os.remove(uo)
+    ex = ["--usb-host-gone", f"{at(2250)}:{at(3000)}", "--press", f"AMP@{at(4000)}"]
+    txt, rows, n, snap = go("usbq", "700M", ex, env=dict(DTBOOT_USB_OUT=uo), load=base)
+    g = lambda ms, a: rows.get(ms, {}).get(a, 0)   # noqa: E731
+    rend = [g(ms + 500, RENDER) - g(ms, RENDER) for ms in (3500, 4000)]
+    check("usbq: the append took 0026's usbq_link_null", n > 0, f"null branch {n}")
+    check("usbq: after the host is back: UI renders, play steps, the key reaches the UI, transfers at stock's rate",
+          min(rend) >= 9 and g(4500, STEP) - g(3500, STEP) >= 6 and g(4500, KEYS) > g(3500, KEYS) and
+          g(4500, done) - g(3500, done) > 1000,
+          f"renders/0.5 s {rend}, steps {g(4500, STEP) - g(3500, STEP)}, keys {g(3500, KEYS)}->{g(4500, KEYS)}, "
+          f"transfers {g(4500, done) - g(3500, done)}")
+    b = open(uo, "rb").read() if os.path.exists(uo) else b""
+    hellos = len(re.findall(rb"\xf0\x7d\x52\x54\x35", b))
+    check("usbq: the host link says hello again after the brown-out (the port-up hello)", hellos >= 1, f"{hellos} hellos")
+    if os.path.exists(snap):
+        pk = lambda a: int.from_bytes(peek(tag, snap, a), "big")   # noqa: E731
+        head, tail = pk(0x402d7394), pk(0x402d7390)
+        nxt = pk(tail + 52) if tail else 0
+        check("usbq: the queue as stock leaves it (head and tail set, head the tail or the tail's +52)",
+              head and tail and head in (tail, nxt), f"head {head:08x} tail {tail:08x} tail+52 {nxt:08x}")
+        os.remove(snap)
+    else:
+        check("usbq: snapshot saved", False)
+    os.remove(base)
+
+
+def peek(tag, snap, addr):
+    r = subprocess.run([os.path.join(EMU, "target/release/dtpeek"), snap, "mem", f"{addr:x}", "4"], cwd=EMU,
+                       env=dict(os.environ, DTEMU_FW=f"fw/AR173_us_{tag}.syx"), capture_output=True, text=True, check=True)
+    return bytes(int(x, 16) for line in r.stdout.splitlines() for x in line.split(":", 1)[1].split())
+
+
 def t_mutex(tag):
     ev = ["--poke", "42f67a28=00000001", "--press", f"AMP@{at(4000)}", "--press", f"FLTR@{at(4300)}"]
     judge("mutex", run(tag, "mutex", 5000, ev), 3900)
 
 
-TESTS = dict(restart=t_restart, stall=t_stall, partial=t_partial, mutex=t_mutex)
+TESTS = dict(restart=t_restart, stall=t_stall, partial=t_partial, gone=t_gone, usbq=t_usbq, mutex=t_mutex)
 
 
 def main():
