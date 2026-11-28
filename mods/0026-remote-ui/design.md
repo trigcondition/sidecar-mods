@@ -3371,6 +3371,7 @@ answers any hello is never quiet. While it is 1:
   The one exception is the freeze report (4E, `fp_check`, `isr_send_any`): it tests the port only, since a stuck UI task
   never ticks and `rui_quiet` keeps whatever it last was (the port-down 1 when the task stuck before the port came up).
   It goes at most every 5 s and only while the UI task is stuck (`sq_emu.py freezeprobe`, failing on qn2).
+  The beacon hello (fix round 1, below) is the other one: `send_any`.
 - 0025 `sfx_block`: after the active-kit test (kept, so `km` is what 0.5.2 would have), `pend = 0x1fff` and return: no
   compare, no send. The first blocks after the wake send every track (4 a block), from the trig array or the live kit as
   usual, so the host's first values are complete and current.
@@ -3388,7 +3389,35 @@ The Pi (firmware 0.5.3, core/ui/remote.cpp `remote_link_state`) now also asks fo
 up and no hello was heard, since a quiet Rytm no longer produces the traffic that used to start its asking. An older Pi
 (0.5.2) that missed the port-up hellos stays unanswered until the next port-up (a replug): the hellos themselves still go.
 
-**Fields** at the end of `st`: `q_rx`, `q_host`, `quiets` (quiet periods begun), `q_wakes` (ended by a host).
+**Fields** at the end of `st`: `q_rx`, `q_host`, `q_beacon` (the tick of the last beacon, or the quiet's start),
+`q_beacons` (beacons sent). The global `rui_qn[2]`: quiet periods begun, ended by a host (fix round 1: moved out of
+`st`, so the tests read them by symbol).
+
+**Fix round 1 (review 2026-11-27).**
+- The beacon (MED-1): while quiet, one hello (35, the hello's bytes only, through `send_any`, which tests the port but
+  not the quiet) every BEACON_TICKS (600 ticks, 30 s) from the quiet's start. Any Pi that is alive answers a hello
+  (3C or its splash), including a 0.5.2 Pi whose engine missed the window, and the answer wakes the link as above (its
+  own hello, the owed reports). It costs a computer's host 2 x 11 B a minute. `sfx_emu.py quietlate`.
+- `rui_quiet` is 2 (not 1) while the port is down; every sender tests "not 0". 0021's slot-prints scan takes only 1
+  as "no Sidecar" (LOW-3). At a port-up the flag is stale for up to one tick, and with 1 there the first scan after a
+  link-up waited a second (sp_emu `prints`: 230M, limit 210M).
+- The host-only ticks (LOW-4): `dp_tick`, `pj_tick`, `kd_tick`, `qp_tick` and `pmo_tick` also need `!rui_quiet`, so
+  `pj_drain` runs while quiet. The 4B ring keeps nothing stale for the wake: one LOST, then the hello's LIST.
+- A host must speak to 0026 first (LOW-9): only what 0022's LP_RUI routes to 0026 counts (30..3F, 28, 2E, 2F, 45..48,
+  4A, 4F, 5A). A host that spoke only to 0021 (1A-1D), 0029 (21/22/24/51) or 0030 (26) would not wake the Rytm. Every
+  Sidecar answers the hello through its remote UI, so this holds.
+- Order at the wake (LOW-7, accepted): `rui_quiet` clears before the UI task's flush sends the hello, so 0025's 13
+  SENDFX (and 0021's, the 2D) can reach the host before the 35, as at a 0.5.2 port-up. A merely slow Pi that answers a
+  window hello after 10 s gets a second 35 from the wake. Harmless.
+- Tests (fix round 1): `quietlate` (the beacons at 40 and 70 s, nothing else in 15..75 s; a 3C 100 ms after the first
+  one wakes everything); `quietwake`, `quietback` and `quietlate` require all 13 tracks' SENDFX within 40 ms of the first
+  one after the wake (MED-2: without 0025's `pend = 0x1fff` 2 of 13 come); `quiet` counts 0021's scans (at most 35 in
+  30 s; 153 before). Every saved host=True run of us_emu's harness asserts `rui_qn` == {0, 0} (LOW-6). It found sfu
+  `xreset-load`: after a project load the stand-in's single keepalive was spent and the link went quiet and woke, so the
+  stand-in (tools/emu/sidecar_host.py) now speaks every 8 s of a run, as a Sidecar would within any link's window.
+- A host that never reads (LOW-8, accepted): the window's burst stays queued (about 436 B, 16 of 30 requests) while
+  it never drains. It does not grow; the senders need 2-4 free requests, so they still work. A class-compliant host polls
+  the endpoint whether or not an application has the port open.
 
 **Tests** (`sfx_emu.py quiet quietwake quietback`, the research's busy 12-track project, cold booted, PLAY, a host that
 reads and does not answer; all fail on the 0.5.2 bytes, tag qn0, and pass on qn1):

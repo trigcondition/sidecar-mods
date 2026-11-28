@@ -137,6 +137,8 @@ typedef void (*bmctor_fn)(void *bmp, int32_t w, int32_t h, void *pixels, void *m
 #define HELLO_UP    60                              /* 0.4.4: and not before the UI loop has run 3 s (the host's splash rule) */
 #define QUIET_TICKS 200                             /* 0.5.3 quiet: no host message this long after the port came up (10 s,
                                                        past the hellos and their burst): the mods send nothing */
+#define BEACON_TICKS 600                            /* 0.5.3 quiet: one hello every 30 s while quiet, so a host that missed the
+                                                       window (any Pi version) answers it and wakes the link: 2 x 11 B a minute */
 #define K_NAV0 0x40       /* LEFT RIGHT UP DOWN YES NO 0x40..0x45 */
 #define K_NAV1 0x45
 #define K_PAD0 0x90       /* the 12 pads 0x90..0x9b */
@@ -177,8 +179,11 @@ static volatile uint32_t rx_bad __attribute__((aligned(4)));      /* malformed /
 static volatile uint8_t host_open, host_close;
 /* 0.5.3 quiet (design.md "quiet"): 1 while no Sidecar host has spoken on this link and QUIET_TICKS have passed since the
    port came up, and while the port is down: every sender of the mods (0021, 0025, 0026, 0029, 0030) then sends nothing
-   and 0025's per-block loop stops. The UI task's tick is its only writer; the audio interrupt and the other mods read it. */
+   and 0025's per-block loop stops. The UI task's tick is its only writer; the audio interrupt and the other mods read it.
+   1: quiet on a link that is up; 2: the port down (stale for up to one tick after the port comes up: 0021's slot prints
+   take only 1 as "no Sidecar", so a port-up's first scan retries as soon as with a host). */
 volatile uint32_t rui_quiet __attribute__((aligned(4)));
+uint32_t rui_qn[2] __attribute__((aligned(4)));   /* quiet periods begun, ended by a host (global: the tests read them by symbol) */
 static volatile uint32_t host_rehello;   /* 0.5.2 re-hello: 3C with flags bit 0 counted (the MIDI task is the only writer; the UI task's tick compares it with st.rh_seen: a request is never lost) */
 #define REHELLO_TICKS 20   /* at most one answer a second (50 ms ticks) */
 static volatile uint32_t t_commit __attribute__((aligned(4)));    /* TIMER at the last commit */
@@ -256,7 +261,8 @@ struct rui {
   uint32_t rehellos, rh_t;                         /* re-hellos answered; the tick of the last answer (0: none yet) */
   uint32_t rh_seen, pm_hello;                      /* host_rehello as the tick last saw it; a port-up hello is to fade param modulation (a re-hello's is not) */
   /* 0.5.3 quiet (after every field the tests read by offset) */
-  uint32_t q_rx, q_host, quiets, q_wakes;          /* rx at the port's last drop; a host spoke on this link; quiet begun; ended by a host */
+  uint32_t q_rx, q_host;                           /* rx at the port's last drop; a host spoke on this link */
+  uint32_t q_beacon, q_beacons;                    /* the tick of the last beacon hello (or the quiet's start); beacons sent */
 };
 static struct rui st __attribute__((aligned(4)));
 /* 1037b: TRK + TRIG / TRK + LFO used this TRK hold (cleared at TRK's release); YES on the page they opened is the page's
@@ -572,8 +578,8 @@ static int32_t txsx_wait(void) {
   txsx_over++;
   return 0;
 }
-static int32_t send(const uint8_t *m, int32_t n) {
-  if (PORT_STATE != 1 || rui_quiet) return 0;   /* the sender returns at once on its own tests (this, 0xfc0b01c4); quiet: as a port that is down (the caller tries again) */
+static int32_t send_any(const uint8_t *m, int32_t n) {   /* also while quiet: the beacon hello */
+  if (PORT_STATE != 1) return 0;   /* the sender returns at once on its own tests (this, 0xfc0b01c4) */
   if (txsx_wait()) { st.tx_busy++; return 0; }
   if (!MUTEX_TRY(MIDI_MUTEX)) { st.tx_busy++; return 0; }
   if (txsx_wait() || TX_LEVEL + 64 > 4091 || !usb_free(4)) {
@@ -585,6 +591,14 @@ static int32_t send(const uint8_t *m, int32_t n) {
   MUTEX_GIVE(MIDI_MUTEX);
   st.tx_ok++;
   return 1;
+}
+static int32_t send(const uint8_t *m, int32_t n) {
+  return rui_quiet ? 0 : send_any(m, n);   /* quiet: as a port that is down (the caller tries again) */
+}
+static void hello_bytes(uint8_t *h) {   /* 35 1 <uptime 14 bits> <caps> <caps2> */
+  uint32_t up = st.ticks < 16383 ? st.ticks : 16383;
+  h[0] = 0xf0; h[1] = 0x7d; h[2] = 0x52; h[3] = 0x54; h[4] = 0x35; h[5] = 0x01;
+  h[6] = (uint8_t)(up >> 7); h[7] = (uint8_t)(up & 0x7f); h[8] = 127; h[9] = 63; h[10] = 0xf7;
 }
 
 static int32_t send3(uint8_t cmd, uint8_t a, uint8_t b, uint8_t c) {
@@ -598,8 +612,8 @@ static void kq_owed_in(void);
 static void flush(void) {
   uint32_t i, k;
   if (st.pend_hello) {
-    uint32_t up = st.ticks < 16383 ? st.ticks : 16383;
-    uint8_t h[11] = {0xf0, 0x7d, 0x52, 0x54, 0x35, 0x01, (uint8_t)(up >> 7), (uint8_t)(up & 0x7f), 127, 63, 0xf7};
+    uint8_t h[11];
+    hello_bytes(h);
     ms.on = 0;                         /* ms (morph v2): every hello clears the arm, a re-hello too: the host arms again after each hello (an older host that does not leaves PAGE + T15 / T16 stock's, not swallowed) */
     if (st.pm_hello) {                 /* a port-up hello (a new link) also clears the owed reports and a held gesture, before it goes */
       ms.qn = 0;
@@ -2870,20 +2884,26 @@ static void tick_body(void *ctrl) {
     if (r != st.q_rx) st.q_host = 1;    /* 0.5.3 quiet: a valid host message on this link: a Sidecar */
     if ((uint32_t)(!st.q_host && st.port_ticks >= QUIET_TICKS) != rui_quiet) {
       rui_quiet = !rui_quiet;
-      if (rui_quiet) st.quiets++;
+      if (rui_quiet) { rui_qn[0]++; st.q_beacon = st.ticks; }
       else if (st.q_host && st.port_ticks >= QUIET_TICKS) {   /* the host spoke after this link's quiet began: the hello and
                                            the owed reports, as a re-hello (not at a port-up: its own hellos follow) */
-        st.q_wakes++;
+        rui_qn[1]++;
         st.hello_n = 3;
         st.pend_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; sq_forget();
         ls_host_p13 = 0;
       }
     }
+    if (rui_quiet && st.ticks - st.q_beacon >= BEACON_TICKS) {   /* the beacon: only the hello's bytes (a host that answers
+                                           wakes the link, and the wake's own hello does the hello's work) */
+      uint8_t h[11];
+      hello_bytes(h);
+      if (send_any(h, 11)) { st.q_beacon = st.ticks; st.q_beacons++; }
+    }
     if (st.pend_hello && sv.on) { sv.pend29 = 1; sv.p_track = sv.track; sv.p_on = 1; sv.vals_all = 1; }   /* 1027 */
   } else {
     if (st.port_ticks) pmo.lost_n++;   /* pm: the port dropped: the modulation fades out (once a drop) */
     st.q_rx = r; st.q_host = 0;        /* 0.5.3 quiet: the next link starts without a host, quiet until its port-up */
-    rui_quiet = 1;
+    rui_quiet = 2;
     st.port_ticks = 0;
     st.hello_n = 0;
     st.pend_hello = 0;
@@ -5043,12 +5063,12 @@ void rui_tick(void *ctrl) {
   tick_body(ctrl);
   if (st.init) wr_tick();     /* 1036 */
   cu_defs_tick();             /* 1051 */
-  if (st.init && PORT_STATE == 1 && st.hellos) dp_tick();   /* 1036b: after the first hello went out */
-  if (st.init && PORT_STATE == 1 && st.hellos) pj_tick();   /* 1052: the project slot reports, after the first hello */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) dp_tick();   /* 1036b: after the first hello went out */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) pj_tick();   /* 1052: the project slot reports, after the first hello */
   else pj_drain();                                          /* 1052b: no host: nothing stale kept for one later */
-  if (st.init && PORT_STATE == 1 && st.hellos) kd_tick();   /* round 6: keys dropped / dump waits run out */
-  if (st.init && PORT_STATE == 1 && st.hellos) qp_tick();   /* 0.5.0: the scene, the knob's macros, the answers */
-  if (st.init && PORT_STATE == 1 && st.hellos) pmo_tick();  /* pm: 07's answer, the "full" notice */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) kd_tick();   /* round 6: keys dropped / dump waits run out */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) qp_tick();   /* 0.5.0: the scene, the knob's macros, the answers */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) pmo_tick();  /* pm: 07's answer, the "full" notice */
   dt = TIMER - t0;
   st.ui_sum += dt; st.ui_calls++;
   if (dt > st.ui_max) st.ui_max = dt;

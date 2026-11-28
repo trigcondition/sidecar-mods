@@ -1191,3 +1191,6 @@ note here said no CPU touches words 8..15: that `--watch-read` probe could not s
 While 0026's `rui_quiet` is 1 (no Sidecar host has spoken on the USB link: the port down, or 10 s after the port came up
 with no host message; mods/0026-remote-ui/design.md "0.5.3 quiet") this mod's sends are held: see that section for which
 helper does what. Tests: `sfx_emu.py quiet quietwake quietback`.
+Fix round 1 (review LOW-3): the slot-prints scan (`sp_tick`) treats quiet (`rui_quiet == 1`; 2 is the port down) as no host. A refused `ext_ui_lock` while
+quiet waits for the next scan (20 ticks), not 4, so the 128-kit scan runs once a second in the quiet, as with no host,
+not 5 times.

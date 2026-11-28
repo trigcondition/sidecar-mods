@@ -65,6 +65,17 @@ def sym(name, mod="0021-ext"):
     raise KeyError(name)
 
 
+_QUIET = []
+
+
+def quiet_fields():
+    """(quiets, wakes) addresses: 0026's rui_qn[0], rui_qn[1] (rui.c, "0.5.3 quiet"), or None for a build without 0026."""
+    if not _QUIET:
+        a = json.load(open(os.path.join(OBJ, "manifest.json"))).get("elek", {}).get("symbols", {}).get("rytm-0026-remote-ui:rui_qn")
+        _QUIET.append((a, a + 4) if a is not None else None)
+    return _QUIET[0]
+
+
 def ret_of_call(fn, target, mod="0021-ext"):
     """The return address of fn's call to target (the instruction after its jsr): a --count there counts the calls."""
     a = sym(fn, mod)
@@ -124,7 +135,7 @@ class Emu:
                     fh.write(val)
                 cmd += ["--usb-midi-file", f"{f}@{t}M"]
         if host:
-            cmd += SH.args(start, length)
+            cmd += SH.args(start, length, self.clock)
         for a in count:
             cmd += ["--count", f"{a:x}"]
         out_snap = os.path.join(self.tmp, f"{name}.snap") if save else None
@@ -144,6 +155,11 @@ class Emu:
             check(f"{name}: no strict access (DTEMU_STRICT=1)", not bad, "; ".join(bad[:3]))
         self.sent = sysex(open(usb, "rb").read()) if os.path.exists(usb) else []
         self.counts = {int(a, 16): int(n) for a, n in re.findall(r"\b([0-9a-f]{8}):(\d+)\b", self.log)}
+        qf = quiet_fields() if host and save and fw in (None, self.fw) and os.path.exists(out_snap) else None
+        if qf:   # (review LOW-6) the stand-in Sidecar is one throughout: never quiet, so no wake resync hides a lost report
+            q, w = (int.from_bytes(self.peek(out_snap, a, 4), "big") for a in qf)
+            check(f"{name}: a Sidecar host throughout (0026 quiet never began: rui_qn 0, 0)", q == 0 and w == 0,
+                  f"quiets {q}, wakes {w}")
         return out_snap
 
     def peek(self, snap, addr, n, fw=None):

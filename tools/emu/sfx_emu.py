@@ -798,9 +798,9 @@ def cmds(msgs):
     return " ".join(f"{k:02x}:{v}" for k, v in sorted(out.items())) or "none"
 
 
-def qrun(e, name, length, s, clock, card, events=(), fw=None, extra=()):
-    e.run(name, length, events, snap=s, start=clock, card=card, fw=fw, env={"DTBOOT_PEEK": f"{PORT_ST:x}"},
-          extra=["--every", "200M"] + list(extra), host=False)   # (a host that speaks only in the events)
+def qrun(e, name, length, s, clock, card, events=(), fw=None, extra=(), every=200, count=()):
+    e.run(name, length, events, snap=s, start=clock, card=card, fw=fw, env={"DTBOOT_PEEK": f"{PORT_ST:x}"}, count=count,
+          extra=["--every", f"{every}M"] + list(extra), host=False)   # (a host that speaks only in the events)
     return timed(e, name)
 
 
@@ -822,16 +822,24 @@ def t_quiet(e):
     ss, sclock, sc = busy(e, fw=STOCK)
     ev = inputs(1000, 40)
     ex = {}
+    spa = U.sym("sp_sounds")   # 0021's slot-prints scan: 129 calls a scan (128 kits and the pool)
     for fw, (a, k, cc) in ((None, (s, clock, c)), (STOCK, (ss, sclock, sc))):
         tag = "stock" if fw else "mods"
-        qrun(e, f"quiet-{tag}15", 3000, a, k, cc, ev, fw=fw)
-        x15 = executed(e)
-        rows = qrun(e, f"quiet-{tag}45", 9000, a, k, cc, ev, fw=fw)
+        cnt = () if fw else (spa,)
+        qrun(e, f"quiet-{tag}15", 3000, a, k, cc, ev, fw=fw, count=cnt)
+        x15, sp15 = executed(e), e.counts.get(spa, 0)
+        rows = qrun(e, f"quiet-{tag}45", 9000, a, k, cc, ev, fw=fw, count=cnt)
         ex[tag] = (executed(e) - x15) / 30e6
+        if fw is None:
+            scans = (e.counts.get(spa, 0) - sp15) / 129
         if fw is None:
             late, early = ours(rows, k + 3000), ours(rows, 0, k + 3000)
     U.check("quiet: the link-up window has the hellos (35 x 3)", sum(1 for m in early if m[4] == 0x35) == 3, cmds(early))
-    U.check("quiet: 15 .. 45 s after the link came up: no sysex from the mods", not late, f"{len(late)}: {cmds(late)}")
+    beacon = [m for m in late if m[4] == 0x35]
+    U.check("quiet: 15 .. 45 s after the link came up: no sysex from the mods but the beacon hello (35, at most 1)",
+            len(late) == len(beacon) <= 1, f"{len(late)}: {cmds(late)}")
+    U.check("quiet: 0021's slot-prints scan as with no host in the quiet: once a second (15 .. 45 s: at most 35 scans)",
+            scans <= 35, f"{scans:.0f} scans")
     d = ex["mods"] - ex["stock"]
     U.check("quiet: the mods' executed instructions 15 .. 45 s at most 0.8 M/s above stock's", d <= 0.8,
             f"mods {ex['mods']:.3f} M/s, stock {ex['stock']:.3f} M/s, delta {d:+.3f}")
@@ -847,12 +855,19 @@ def sendfx_by_track(msgs):
     return out
 
 
-def woke(name, rows, at, to):
+def woke(name, rows, at, to, every=None):
     """The checks after a host spoke at `at` (quiet before): a hello within 1 s, then SENDFX for all 13 tracks within
     2 s (each first report equal to the track's last of the run: complete and current, nothing stale from the quiet),
-    19 ASK, 45 and 2D."""
+    19 ASK, 45 and 2D. every (the run's status-line spacing, M; small): all 13 tracks within two lines (<= 40 ms at 4M)
+    of the first SENDFX after it: owed at the wake (0025 pend = all), 4 a block, not the round robin's 13 a second."""
     at += 1   # (a status line's clock counts what came before it: at's own line is still the quiet's)
     after = ours(rows, at, to)
+    if every:
+        fx = [(w, m) for w, m in rows if at <= w < to and m[:4] == b"\xf0\x7d\x52\x54" and sendfx_by_track([m])]
+        t0 = fx[0][0] if fx else None
+        burst = {sendfx_by_track([m])[0][0] for w, m in fx if w <= t0 + 2 * every} if fx else set()
+        U.check(f"{name}: all 13 tracks' SENDFX within {2 * every * 5} ms of the first after the wake (all owed at once)",
+                len(burst) == 13, f"first at {t0}M: {len(burst)} tracks {sorted(burst)}")
     first, last = {}, {}
     for tr, w in sendfx_by_track(ours(rows, at, at + 400)):
         first.setdefault(tr, w)
@@ -875,11 +890,11 @@ def t_quietwake(e):
     s, clock, c = busy(e)
     ev = [(3400, "press", "BD"), (3450, "press", "AMP"), (3600, "turn", ("0:+20", 5, 20)),
           (4000, "usb", KEEPALIVE)]   # busy() left AMPLITUDE 1 up: AMP once is page 2, knob A SFX1 (BD's sound index 0)
-    rows = qrun(e, "quietwake", 8000, s, clock, c, ev)
+    rows = qrun(e, "quietwake", 8000, s, clock, c, ev, every=4)
     quiet = ours(rows, clock + 3000, clock + 4000)
     U.check("quietwake: 15 .. 20 s, before the host speaks: no sysex", not quiet, f"{len(quiet)}: {cmds(quiet)}")
     bd_before = [w for tr, w in sendfx_by_track(ours(rows, 0, clock + 3000)) if tr == 0]
-    first = woke("quietwake", rows, clock + 4000, clock + 8000)
+    first = woke("quietwake", rows, clock + 4000, clock + 8000, every=4)
     U.check("quietwake: BD's first report after it is the value turned in the quiet (not the last one sent before)",
             0 in first and bool(bd_before) and first[0] != bd_before[-1],
             f"before {fmt(bd_before[-1]) if bd_before else '-'}, after {fmt(first[0]) if 0 in first else '-'}")
@@ -894,7 +909,7 @@ def t_quietback(e):
     every report as in quietwake, to 60 s."""
     s, clock, c = busy(e)
     ev = [(200, "usb", KEEPALIVE), (9000, "usb", KEEPALIVE)]
-    rows = qrun(e, "quietback", 12000, s, clock, c, ev, extra=["--usb-host-gone", f"{clock + 4000}M:{clock + 4400}M"])
+    rows = qrun(e, "quietback", 12000, s, clock, c, ev, extra=["--usb-host-gone", f"{clock + 4000}M:{clock + 4400}M"], every=4)
     up = sendfx_by_track(ours(rows, clock + 3000, clock + 4000))
     U.check("quietback: a Sidecar host (spoke at 1 s): 15 .. 20 s every track's SENDFX (the round robin, as 0.5.2)",
             len({t for t, _ in up}) == 13, str(sorted({t for t, _ in up})))
@@ -903,12 +918,33 @@ def t_quietback(e):
             cmds(back))
     quiet = ours(rows, clock + 7000, clock + 9000)
     U.check("quietback: back and silent, 35 .. 45 s: no sysex", not quiet, f"{len(quiet)}: {cmds(quiet)}")
-    woke("quietback", rows, clock + 9000, clock + 12000)
+    woke("quietback", rows, clock + 9000, clock + 12000, every=4)
+
+
+def t_quietlate(e):
+    """(0.5.3 fix round 1) A Sidecar that missed the link-up window (a 0.5.2 Pi whose engine came up late: it says
+    nothing in the first 10 s and only answers hellos, with 3C 1): while quiet the Rytm sends one hello every 30 s (the
+    beacon) and nothing else, 2 x 11 B a minute to a computer; the Pi answers the first beacon (100 ms later, as a Pi
+    does) and everything wakes as in quietwake. Run a: silent 75 s (the beacons); run b: the answer, to 10 s after it."""
+    s, clock, c = busy(e)
+    rows = qrun(e, "quietlate-a", 15000, s, clock, c, every=4)
+    late = ours(rows, clock + 3000, clock + 15000)
+    beacons = [w for w, m in rows if clock + 3000 <= w < clock + 15000 and m[:5] == b"\xf0\x7d\x52\x54\x35"]
+    U.check("quietlate: 15 .. 75 s silent: only beacon hellos (35), 2 (one every 30 s: the first within 31 s of the quiet's start)",
+            len(late) == len(beacons) == 2 and beacons[0] <= clock + 2000 + 6200 and 5800 <= beacons[1] - beacons[0] <= 6200,
+            f"{len(late)}: {cmds(late)}; beacons at {[round((w - clock) / 200, 2) for w in beacons]} s")
+    if not beacons:
+        U.check("quietlate: the Pi answers the first beacon: everything wakes", False, "no beacon")
+        return
+    at = beacons[0] + 20 - clock
+    rows = qrun(e, "quietlate-b", at + 2000, s, clock, c, [(at, "usb", KEEPALIVE)], every=4)
+    woke("quietlate", rows, clock + at, clock + at + 2000, every=4)
 
 
 TESTS = {"report": t_report, "migrate": t_migrate, "sendlock": t_sendlock, "fx38": t_fx38, "stock": t_stock,
          "reload": t_reload, "kitswitch": t_kitswitch, "nokit": t_nokit, "quiet": t_quiet, "quietwake": t_quietwake,
-         "quietback": t_quietback}
+         "quietback": t_quietback,
+         "quietlate": t_quietlate}
 
 # named only, never in "all" (a probe of stock's cap, not a regression test; it also runs on TAG stock = no mods)
 NAMED = {"fxfull": t_fxfull}

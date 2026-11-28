@@ -378,9 +378,12 @@ sp_tick:
 	tst.l	%d0
 	bne.s	12f
 	moveq	#1,%d0
+	cmp.l	rui_quiet,%d0
+	beq.s	13f
+	moveq	#1,%d0
 	cmp.l	0x413db254,%d0
 	beq.s	9f
-	moveq	#20,%d0
+13:	moveq	#20,%d0
 	move.b	%d0,8(%a2)
 	bra.s	9f
 12:
@@ -3858,7 +3861,7 @@ md_store.constprop.0:
 	addq.l #1,%d0
 	move.b %d0,md_wr
 #APP
-| 3024 "ext.c" 1
+| 3027 "ext.c" 1
 	move.w %sr,%d0
 	move.l %d0,%d1
 	ori.l #0x0700,%d1
@@ -3878,7 +3881,7 @@ md_store.constprop.0:
 	jne .L634
 	move.l %a2,%d1
 #APP
-| 3032 "ext.c" 1
+| 3035 "ext.c" 1
 	move.w %d1,%sr
 | 0 "" 2
 #NO_APP
@@ -3929,7 +3932,7 @@ md_store.constprop.0:
 	addq.l #1,%a0
 	move.b #77,(%a0)
 #APP
-| 3032 "ext.c" 1
+| 3035 "ext.c" 1
 	move.w %d1,%sr
 | 0 "" 2
 #NO_APP
@@ -3980,7 +3983,7 @@ md_store.constprop.0:
 	cmp.l %a2,%d0
 	jne .L642
 #APP
-| 3036 "ext.c" 1
+| 3039 "ext.c" 1
 	move.w %sr,%d0
 	move.l %d0,%d1
 	ori.l #0x0700,%d1
@@ -4002,7 +4005,7 @@ md_store.constprop.0:
 .L643:
 	move.l %a2,%d0
 #APP
-| 3038 "ext.c" 1
+| 3041 "ext.c" 1
 	move.w %d0,%sr
 | 0 "" 2
 #NO_APP
@@ -4146,7 +4149,7 @@ md_tick.constprop.0:
 	cmp.l %d0,%d7
 	jne .L667
 #APP
-| 3086 "ext.c" 1
+| 3089 "ext.c" 1
 	move.w %sr,%d7
 	move.l %d7,%d1
 	ori.l #0x0700,%d1
@@ -4178,7 +4181,7 @@ md_tick.constprop.0:
 	move.w %d0,(%a0,%d6.l*2)
 .L669:
 #APP
-| 3091 "ext.c" 1
+| 3094 "ext.c" 1
 	move.w %d7,%sr
 | 0 "" 2
 #NO_APP

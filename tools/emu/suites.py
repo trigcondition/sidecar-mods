@@ -127,7 +127,7 @@ SPLITS = {
     "sfx": [
         (["fx38", "stock"], 619),   # stock reads fx38's result: same shard (fx38 alone is ~470 s)
         (["nokit", "report", "migrate", "sendlock", "reload", "kitswitch"], 394),
-        (["quiet", "quietwake", "quietback"], 420),   # 0.5.3 quiet: they share busy()'s cold-booted project
+        (["quiet", "quietwake", "quietback", "quietlate"], 700),   # 0.5.3 quiet: they share busy()'s cold-booted project
     ],
     "md": [
         (["fresh", "nohost", "kitload", "convert", "hold", "dspold"], 503),

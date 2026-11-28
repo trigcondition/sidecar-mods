@@ -2760,8 +2760,8 @@ _Static_assert(__builtin_offsetof(struct us_ram, lgen) == 64 && __builtin_offset
  *     if (h != sp.sum) { sp.sum = h; sp.seq = (sp.seq + 1) & 0x7f; sp.rep = SP_REPEAT; }   // RAM starts 0: the first scan too
  *     if (sp.rep < SP_REPEAT && ++sp.rep < SP_REPEAT) return;   // unchanged: every SP_REPEAT scans
  *     sp.left = 4;                                                 // not sent: again in 4 ticks
- *     if (!ext_ui_lock()) { if (*(volatile uint32_t *)0x413db254 != 1) sp.left = SP_SCAN; return; }   // try-lock;
- *                                                                  // no host (port not configured): at the next scan
+ *     if (!ext_ui_lock()) { if (rui_quiet == 1 || *(volatile uint32_t *)0x413db254 != 1) sp.left = SP_SCAN; return; }   // try-lock;
+ *                                                                  // no host (port not configured, or 0026 quiet): at the next scan
  *     if (RING_FILL > 4091 - 200 || !usb_free(8)) { MIDI_UNLOCK(); return; }
  *     // 21 + 73 bytes: room in the ring (the sender spins on a full one, and when it wraps a message over 47 bytes
  *     // while the ring holds wpos - 63 or more, 0x40002a0c) and requests; else not now
@@ -2925,9 +2925,12 @@ __asm__(
 "	tst.l	%d0\n"
 "	bne.s	12f\n"
 "	moveq	#1,%d0\n"
+"	cmp.l	rui_quiet,%d0\n"         /* 0.5.3 quiet (0026: 1, the link up and no Sidecar spoke): as no host */
+"	beq.s	13f\n"
+"	moveq	#1,%d0\n"
 "	cmp.l	0x413db254,%d0\n"         /* the port configured (a host): busy, retry soon */
 "	beq.s	9f\n"
-"	moveq	#20,%d0\n"                /* no host: at the next scan */
+"13:	moveq	#20,%d0\n"                /* no host: at the next scan */
 "	move.b	%d0,8(%a2)\n"
 "	bra.s	9f\n"
 "12:\n"
