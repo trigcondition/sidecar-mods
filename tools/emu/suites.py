@@ -181,7 +181,7 @@ NONE_PATHS = ("docs/", "re/subsystems/", "re/ghidra/", "tools/comp/", "tools/tes
 # measurement scripts (F4 / machine-list lag), not suites; no suite imports them
 NONE_PATHS += ("tools/emu/lag_emu.py", "tools/emu/lag_base.sh", "tools/emu/mll_emu.py", "tools/emu/soak_emu.py",
                "tools/emu/keytime_emu.py", "tools/emu/hostcost_emu.py", "tools/emu/modcost_emu.py",
-               "tools/emu/boot_emu.py")
+               "tools/emu/boot_emu.py", "tools/emu/knoblag.py")
 PATH_SUITES = {"tools/build_rui.sh": set(SUITES), "tools/looper_base.sh": set(SUITES),
                "tools/emu/sfu_pretick.s": {"sfu"}}   # sfu_emu pretick's stub
 # the mods every image carries (enabled by default, stock sites) that no suite is about: the quick suites that boot
