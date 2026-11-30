@@ -3384,8 +3384,12 @@ follow-up, the 250 ms timeout plus the 32-block fade, 410 blocks.
 
 **The audio-entry handler (`rui_render_in`, G_RIN).** core's ev_render_in subscriber is now a stub: the gate byte, then
 the low byte of the OS block counter (0: a **look**, every 256th block, 0.17 s); neither: `rts`. Else `rin_slow`:
-- clears the byte, then: a wake by the panel (byte 2) arms `rin.linger` = 150 blocks (100 ms);
-- the stock SysEx flag's gap (`txsx_gap`), as before; `rin.txsx` (set to 150 by `txsx_wait` each time it finds the flag
+- clears the byte, then: a panel message (its own byte, `G_PAN` = `hook_gate + 4`, which the receiver's exit writes
+  before the gate byte and only this handler clears) arms `rin.linger` = 450 blocks (300 ms). The panel's mark is not in
+  the gate byte's value: a task's wake (`rin_wake`, one store of 1) and the handler's own clear could wipe it there. 300 ms,
+  not 100: a UI tick on a loaded unit is 66 to 84 ms apart [measured on a unit] and a key's effect can land two ticks
+  after the key;
+- the stock SysEx flag's gap (`txsx_gap`), as before; `rin.txsx` (set to 450 by `txsx_wait` each time it finds the flag
   set, with a wake) keeps the handler running while 0026's sender waits for a gap in a stock dump, so the 2 s bound and
   its restart at a gap work as before;
 - at a look: the freeze probe. `fp.looks` counts the looks since the UI task last ticked (the tick clears it); more than
@@ -3401,7 +3405,7 @@ What wakes it for the QUICK PERF report, input by input:
 |---|---|---|---|
 | the pot's position | the panel receiver's kind-4 store (0x40082184; the panel UART's interrupt) | `rin_panel_det` at the receiver's exit | none: the audio block after the store, as before [measured] |
 | FUNC | the button driver's key state, same receiver | the same exit | none [measured] |
-| the macros' mute (0x8000ed74) | the UI task, after a key | the 100 ms linger after that key's panel message (per block, as before); else `qp_tick` | none after a panel gesture; up to a UI tick (50 ms) when it changes with no panel message (a kit load) |
+| the macros' mute (0x8000ed74) | the UI task, after a key | the 300 ms linger after that key's panel message (per block, as before); else `qp_tick` | none after a panel gesture; up to a UI tick (50 ms) when it changes with no panel message (a kit load) |
 | the macros on the pot (`qp.mask`) | `qp_tick` reads it, 20 Hz, as before | `qp_tick` | none (it was a tick's value before too) |
 | the hello's owed report, `qp.live` | the UI task | `qp_tick`, same tick | none |
 

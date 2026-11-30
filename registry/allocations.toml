@@ -7239,7 +7239,7 @@ rejoin    = 0x4003a602
 # message case branches to its first byte, a header byte leaves by 0x400824c4 and passes it by; nothing branches into
 # 0x400824be..0x400824c3 [code, 1.73 and 1.74]). By then the message's data is stored (the QUICK PERF pot's position
 # by the kind-4 case at 0x40082184, a key's state by the button driver), so rin_panel_det re-emits the pair, sets
-# rui_render_in's gate byte (hook_gate + 2 = 2) and rejoins the epilogue at 0x400824c4, which restores d6: the audio
+# its panel byte and rui_render_in's gate byte (hook_gate + 4, + 2) and rejoins the epilogue at 0x400824c4, which restores d6: the audio
 # block that follows reports the pot or FUNC as before the gate. 0031's panel_rx (the receiver's entry) is 8 B at
 # 0x40082084: no overlap.
 [[detour]]

@@ -148,8 +148,8 @@ __attribute__((section(".exts"))) struct ext_voice ext_state[8];
 #if EXT_SLOTS
 /* The per-block hooks' gate line (design.md "Per-block gates"): 16 bytes on a 16-byte boundary (one cache line of the
    V4e), every byte "this hook has work this block"; 0 = the hook's stub runs the stock code only. Byte 0 is ext_smute
-   (the voices whose sample layer (S) ext_mix_det zeroes before this block's mix); bytes 1..3 are 0026's (its stubs
-   read them: PMO, RIN, PIN); the rest is free. In .usr: zero at every boot. */
+   (the voices whose sample layer (S) ext_mix_det zeroes before this block's mix); bytes 1..4 are 0026's (its stubs
+   read 1..3: PMO, RIN, PIN; 4 is its panel-message byte); the rest is free. In .usr: zero at every boot. */
 extern volatile uint8_t hook_gate[16];
 #define ext_smute hook_gate[0]
 #endif

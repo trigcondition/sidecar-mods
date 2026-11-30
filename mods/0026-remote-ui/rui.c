@@ -400,8 +400,8 @@ static int32_t usb_free(int32_t n) {
 /* round 5 (M2) / round 6 (N1, N2): the wait is bounded by the sender's progress - the flag seen set at every look for
    TXSX_TICKS (a dump cut by a cable pull or a port reset could leave it set) and 0026 sends anyway, so its output
    never stops for good (txsx_over counts those). The flag is set and cleared per stock message [measured, --watch]; the
-   audio interrupt's entry (rui_render_in, 1500 times a second) notes any moment it is clear (txsx_gap), which restarts
-   the count: back-to-back stock messages (a C6 transfer) are waited out whole, only a flag that stays set runs it out.
+   audio interrupt's entry handler (rin_slow: every block while txsx_wait waits and RIN_TXSX blocks after its last look,
+   see "Per-block gates") notes any moment it is clear (txsx_gap), which restarts the count: back-to-back stock messages (a C6 transfer) are waited out whole, only a flag that stays set runs it out.
    txsx_on: the count running (its own flag: t0 may be any tick, N1). txsx_test (tests, --poke): the flag held this many
    ticks from the next key queued, with no gap (the key queue's overflow and the bound can be driven in rytm-emu). */
 #define TXSX_TICKS 40                 /* 2 s of the 20 Hz tick with the flag never seen clear */
@@ -418,14 +418,16 @@ static uint32_t txsx_test_end, txsx_test_on;
    4E 01 <running 0/1> <stalled s> {<word: 5 x 7 bits>} x 9 (rytm-teensy host_link logs it). fp.test (tests, --poke):
    1 the UI task spins in rui_tick, 2 it sleeps there in a loop (blocked). */
 /* Per-block gates (design.md "Per-block gates"). 0021's hook_gate is one cache line (16 bytes on a 16-byte boundary,
-   zero at boot); byte 0 is 0021's ext_smute, bytes 1..3 are this mod's, one per hook that runs every audio block. A
+   zero at boot); byte 0 is 0021's ext_smute, bytes 1..3 are this mod's, one per hook that runs every audio block (4: G_PAN). A
    byte not 0: the hook has work this block; 0: its stub runs the stock code alone (one test, no call). Who sets one
    writes its state first and the byte after; the audio interrupt, the only one that clears, writes the byte 0 first
    and looks at the state after, setting it again when something is there: a wake is never lost. */
 extern volatile uint8_t hook_gate[16];
 #define G_PMO hook_gate[1]           /* pmo_lfo_det: pmo_pre / pmo_post (pm) */
-#define G_RIN hook_gate[2]           /* rui_render_in: rin_slow (the QUICK PERF report, the stock SysEx flag's gaps);
-                                        2: set by the panel receiver's exit (rin_panel_det), 1: by anything else */
+#define G_RIN hook_gate[2]           /* rui_render_in: rin_slow (the QUICK PERF report, the stock SysEx flag's gaps) */
+#define G_PAN hook_gate[4]           /* a panel message came (the panel receiver's exit, rin_panel_det, writes it before
+                                        G_RIN): rin_slow takes it after clearing G_RIN and lingers. Its own byte: a
+                                        task's wake (rin_wake) writes G_RIN only and cannot wipe it */
 #define G_PIN hook_gate[3]           /* pin_det: pin_frame (the analog pin): a track pinned, a voice pinned last block
                                         or closing */
 #define SQ_BLK (*(const volatile uint32_t *)0x419ca2acu)   /* the OS's audio block counter: +1 a block in the audio
@@ -440,11 +442,13 @@ extern volatile uint8_t hook_gate[16];
 #define FP_AGAIN 29u
 static struct { volatile uint32_t looks, spare, ui_tcb, sent_look, probes, test; } fp __attribute__((aligned(4)));
 /* rui_render_in's own state (the audio interrupt's, but txsx: the UI task writes it, the interrupt counts it down) */
-#define RIN_LINGER 150u              /* blocks (100 ms) the handler keeps running after a panel message: what the key
-                                        or knob leads to in the UI task (the QUICK PERF mute) is seen per block */
-#define RIN_TXSX   150u              /* blocks it watches the stock SysEx flag after txsx_wait last found it set */
+#define RIN_LINGER 450u              /* blocks (300 ms) the handler keeps running after a panel message: what the key
+                                        or knob leads to in the UI task (the QUICK PERF mute) is seen per block. A UI
+                                        tick on a loaded unit is 66..84 ms apart and a key's effect can take two */
+#define RIN_TXSX   450u              /* blocks it watches the stock SysEx flag after txsx_wait last found it set (the
+                                        same margin: txsx_wait looks once a UI tick) */
 static struct { uint32_t linger, runs, looks; volatile uint32_t txsx; } rin __attribute__((aligned(4)));
-static void rin_wake(void) { if (!G_RIN) G_RIN = 1; }   /* (a task's: after the state it wants looked at) */
+static void rin_wake(void) { G_RIN = 1; }   /* (a task's: after the state it wants looked at; one store) */
 static void fp_check(void);
 /* 0.5.0 (design.md "0.5.0"): the QUICK PERF knob (2D 01 0E, from the audio interrupt), the Rytm's scene (0F, the UI
    task), the host command (5A, the MIDI task; its 10 answers sent by the UI task). owe_n: the UI task's count of
@@ -582,11 +586,12 @@ static int32_t qp_isr(void);
    state before the byte, so the compare below sees it. */
 void rin_slow(void);
 void rin_slow(void) {
-  uint32_t g = G_RIN, keep = 0;
+  uint32_t keep = 0;
   G_RIN = 0;
   __asm__ volatile("" ::: "memory");
   rin.runs++;
-  if (g & 2) rin.linger = RIN_LINGER;
+  if (G_PAN) { G_PAN = 0; rin.linger = RIN_LINGER; }   /* (a message between the test and the clear set G_RIN again
+                                                          after G_PAN: the next block lingers from there) */
   if (!TX_SYSEX) txsx_gap = 1;
   if (rin.txsx) { rin.txsx--; keep = 1; }
   if (!(SQ_BLK & 0xffu)) {             /* a look */
@@ -595,7 +600,7 @@ void rin_slow(void) {
   }
   if (qp_isr()) keep = 1;
   if (rin.linger) { rin.linger--; keep = 1; }
-  if (keep && !G_RIN) G_RIN = 1;
+  if (keep) G_RIN = 1;
 }
 /* The three gated stubs back to back, from a 16-byte boundary: with every gate 0 a block runs 58 bytes of them, in four
    code lines (apart they were seven), and reads one data line (hook_gate; the OS counter's line is the OS's own later
@@ -648,14 +653,15 @@ __asm__(
     /* the panel receiver's exit for a finished message (0x400824bc, registry: `moveq #1,%d6; move.b %d6,<its idle
        flag>`, 8 B; a header byte leaves by 0x400824c4 and never comes here): every key, knob, pad and QUICK PERF pot
        message has been stored by now (the pot's position by the kind-4 case, a key's state by the button driver), so
-       the gate is set after the state, and the audio block that follows reports it as it did before the gate. d6 is
+       the panel byte (G_PAN) and then the gate are set after the state, and the audio block that follows reports it as
+       it did before the gate. d6 is
        the receiver's own (restored by its epilogue at 0x400824c4); the flags leave as the displaced pair left them
        (a positive byte moved). */
     "  .globl rin_panel_det\n"
     "rin_panel_det:\n"
     "  moveq #1,%d6\n"
     "  move.b %d6,0x40285600\n"
-    "  moveq #2,%d6\n"
+    "  move.b %d6,hook_gate+4\n"
     "  move.b %d6,hook_gate+2\n"
     "  jmp 0x400824c4\n");
 static int32_t txsx_wait(void) {
