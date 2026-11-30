@@ -114,6 +114,7 @@ SPLITS = {
           "tagkit1", "freshtrig"], 486),
         (["smplpage_u1", "smplayer", "smpvoices", "smpnoise", "smpswitch", "smpseq", "smplong", "smpcpu", "smpref",
           "smpshared", "smpall", "mixgate"], 580),   # the sample-layer tests (0.5.2): the table missed them, so us ran as one process (2,661 s)
+        (["smpidle", "smpstate", "smpaudit"], 300),   # the idle sample skip (smpaudit: an audit build, US_AUDIT; else it only says so)
     ],
     "sfu": [
         (["labels", "locks", "pretick", "save", "stock"], 560),   # stock reads save's (and locks') result: same shard

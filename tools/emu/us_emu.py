@@ -1728,6 +1728,16 @@ SR_VOICE, SR_MAC, SR_FILT, SR_MIX = 0x4011c70e, 0x4011cc10, 0x4011cd42, 0x4010ea
 SMP_ACTIVE = 0x80005b58   # voice 0's player record (0x80005b30 + 92 v) +40: the voice plays a sample
 
 
+def idle_off(on=True):
+    """--poke args: the idle sample skip off (ext_idle + 9, 0021 "The idle skip"), so the player's loops run for every
+    voice the Sidecar skip leaves, as on 0.5.2; nothing on a build without the idle skip"""
+    try:
+        a = sym("ext_idle")
+    except KeyError:
+        return []
+    return ["--poke", f"{a + 8:x}=00010000"] if on else []   # (+8: this block's skipped voices, set anew every block)
+
+
 def player_rate(e, name, snap, start, events=(), length=40, extra=()):
     """Runs length M from snap with the player's loops counted: (blocks, voices, resampler and filter iterations a
     block)"""
@@ -1757,7 +1767,8 @@ def t_smpcpu(e):
         trig = SMPL_KNOBS + [(240, "press", k) for k in (("BD", "SD") if nm == "bdsd" else ("BD",))]
         e.run(f"smpc-{nm}-pre", 242, trig, save=True, snap=snap, start=st, extra=smp_pokes())
         pre = os.path.join(e.tmp, f"smpc-{nm}-pre.snap")
-        nb, vo, mac, flt = player_rate(e, f"smpc-{nm}", pre, (st or e.clock) + 242)
+        # (the idle skip off: this test counts the voices the Sidecar skip takes; smpidle counts the idle ones)
+        nb, vo, mac, flt = player_rate(e, f"smpc-{nm}", pre, (st or e.clock) + 242, extra=idle_off())
         mach = [e.peek(pre, 0x8000ea00 + k, 1)[0] for k in (0, 1)]
         print(f"    {nm}: BD/SD machines {mach}, {nb} blocks: voices {vo:.2f}, resampler {mac:.2f} ({mac / 64:.2f} voices), "
               f"filter {flt:.2f} ({flt / 16:.2f} voices) a block")
@@ -1910,7 +1921,7 @@ def t_smpshared(e):
     ck("smpshared: CY on PLAITS, CB stock, voice 6 owned by CB with CY's engine (ext_render)",
        mach[0] == 44 and mach[1] != 44 and own == 11 and eng == elek_sym(e, "rytm-0021-ext:ext_render"), (mach, own, hex(eng)))
     ck("smpshared: CB's sample-only trig plays its sample (S of voice 6 not zero)", lv > 0x1000, hex(lv))
-    nb, vo, mac, flt = player_rate(e, "smpsh-cpu", s, e.clock + end, length=4)
+    nb, vo, mac, flt = player_rate(e, "smpsh-cpu", s, e.clock + end, length=4, extra=idle_off())
     # (totals over the window, a whole-block tolerance (512 resampler iterations): the mix counter can visit one block more
     # than the resampler at a window edge [measured: sf0's smpcpu stock is 153,600 for 301 counted blocks; sf1 514.03 a block])
     ck("smpshared: the player runs for all 8 voices (voice 6 not skipped)", abs(mac * nb - 512 * nb) <= 512,
@@ -1940,6 +1951,211 @@ def t_smplong(e):
        e.peek(c, SMP_ACTIVE, 1).hex())
 
 
+# ---- the idle sample skip (0021 design.md "The idle sample skip"): a stock voice that plays nothing skips the player's
+# loops; what stock would compute is kept
+REC0, BLK_COUNT, AUDIO_ISR = 0x80005b30, 0x419ca2ac, 0x4011fafa   # the player's 8 records (92 B a voice); the OS block
+#                                             counter; the audio interrupt's entry (a snapshot there is between blocks)
+PADS12 = ["BD", "SD", "RS", "CP", "BT", "LT", "MT", "HT", "CH", "OH", "CY", "CB"]
+
+
+def idle_line(e, snap):
+    """ext_idle: ([the 8 voices' counts], the voices skipped in the last block, the off switch, the voice-blocks skipped
+    since boot); None without it"""
+    try:
+        b = e.peek(snap, sym("ext_idle"), 16)
+    except KeyError:
+        return None
+    return list(b[:8]), b[8], b[9], int.from_bytes(b[12:16], "big")
+
+
+def t_smpidle(e):
+    """The idle skip: with every slot OFF (the base: stopped) the resampler and the filter run for no voice (512 and
+    128 iterations a block before), all 8 voices counted idle and skipped; its switch (ext_idle + 9, a poke) gives
+    0.5.2's loops back. A trig with a filled slot: the sample plays (S not zero), the loops run for that one voice
+    while it does and stop again after its tail. A looped sample keeps its voice's loops for as long as it plays."""
+    nb, vo, mac, flt = player_rate(e, "smpi-off", None, e.clock)
+    il = idle_line(e, os.path.join(e.tmp, "smpi-off.snap"))
+    print(f"    slots OFF, stopped: {nb} blocks, resampler {mac:.2f}, filter {flt:.2f} a block; ext_idle {il}")
+    ck("smpidle: slots OFF: the player's voice loop still visits 8 voices a block", abs(vo - 8) < 0.05, vo)
+    ck("smpidle: slots OFF: the resampler and the filter run for no voice (0 iterations; 512 and 128 a block before)",
+       mac * nb <= 64 and flt * nb <= 16, (mac * nb, flt * nb))
+    ck("smpidle: all 8 voices held idle (count 4) and skipped in the last block", il and il[0] == [4] * 8 and il[1] == 0xff, il)
+    nb, vo, mac, flt = player_rate(e, "smpi-sw", None, e.clock, extra=idle_off())
+    ck("smpidle: the switch (ext_idle + 9) off: the loops run for all 8 voices again", abs(mac * nb - 512 * nb) <= 512 and
+       abs(flt * nb - 128 * nb) <= 128, (mac * nb, flt * nb, nb))
+    # BD's slot filled, a trig: 1M (7 blocks) of the 512-frame sample, then well after its end
+    e.run("smpi-pre", 240.2, SMPL_KNOBS + [(240, "press", "BD")], save=True, extra=smp_pokes())
+    pre = os.path.join(e.tmp, "smpi-pre.snap")
+    nb, vo, mac, flt = player_rate(e, "smpi-play", pre, e.clock + 240.2, length=1)
+    s = os.path.join(e.tmp, "smpi-play.snap")
+    lv = s_level(e, s)
+    print(f"    BD trigged: {nb} blocks, resampler {mac:.2f} a block, S {lv:#x}, voice 0 +40 {e.peek(s, SMP_ACTIVE, 1)[0]}")
+    ck("smpidle: a trig with a filled slot plays (S of voice 0 not zero)", lv > 0x1000, hex(lv))
+    ck("smpidle: while it plays the loops run for that voice alone (64 and 16 a block, +- a block at the edges)",
+       abs(mac * nb - 64 * nb) <= 128 and abs(flt * nb - 16 * nb) <= 32, (mac * nb, flt * nb, nb))
+    nb, vo, mac, flt = player_rate(e, "smpi-after", s, e.clock + 241.2, length=40)
+    s2 = os.path.join(e.tmp, "smpi-after.snap")
+    il = idle_line(e, s2)
+    # (the tail: the sample's last blocks and the filter's decay run stock's loops, then 4 more blocks; 300 blocks here)
+    print(f"    after it: {nb} blocks, resampler {mac * nb:.0f} iterations in all, S {s_level(e, s2):#x}, ext_idle {il}")
+    ck("smpidle: after the sample and its tail the voice is idle again (under 40 blocks of its loops in 300, S zero, "
+       "all 8 skipped)", mac * nb <= 64 * 40 and s_level(e, s2) == 0 and il and il[1] == 0xff, (mac * nb, il))
+    e.run("smpi-loop-pre", 340, SMPL_LOOP + [(240, "press", "BD")], save=True, extra=smp_pokes())
+    lp = os.path.join(e.tmp, "smpi-loop-pre.snap")
+    nb, vo, mac, flt = player_rate(e, "smpi-loop", lp, e.clock + 340, length=40)
+    s3 = os.path.join(e.tmp, "smpi-loop.snap")
+    il = idle_line(e, s3)
+    ck("smpidle: a looped sample: its voice's loops run every block (64 a block), S not zero, the voice not skipped",
+       abs(mac * nb - 64 * nb) <= 128 and s_level(e, s3) > 0x1000 and il and not il[1] & 1 and il[0][0] == 0,
+       (mac * nb, nb, hex(s_level(e, s3)), il))
+
+
+def audio_state(e, snap):
+    """what the next audio block starts from: the 8 player records, S, the mixer's ring, the block counter"""
+    return dict(rec=e.peek(snap, REC0, 92 * 8), s=e.peek(snap, S_BUF, 128 * 8), mix=e.peek(snap, MIX_RING, 4 * 2048),
+                blk=e.u32(snap, BLK_COUNT))
+
+
+def t_smpstate(e):
+    """The idle skip changes no state: from one snapshot (a sample trigged or a knob set in it, nothing after it), the
+    same stretch with the skip on and with it off (ext_idle + 9 poked), both stopped at the audio interrupt's entry of
+    the same block: the 8 player records (position, fraction, advance, gain, filter state, flags), S, and the mixer's
+    ring are byte for byte the same. Cases: every slot OFF; a one-shot's tail into idle; a looped sample; TUN turned
+    on idle voices (their rate is not 1.0: the fraction and the position move every block); a mute."""
+    try:
+        sym("ext_idle")
+    except KeyError:
+        ck("smpstate: the build has the idle skip (ext_idle)", False, "no ext_idle")
+        return
+    tun = [(10, "press", "SMPL"), (30, "turn", ("0:+8", 9, 6)), (120, "press", "SD"), (220, "press", "SMPL"),
+           (240, "turn", ("0:-8", 14, 6))]
+    cases = (("off", [], 2, []),
+             ("oneshot", SMPL_KNOBS + [(240, "press", "BD")], 240.5, smp_pokes()),
+             ("loop", SMPL_LOOP + [(240, "press", "BD")], 300, smp_pokes()),
+             ("tun", tun, 400, []),
+             ("tunshot", tun + [(360, "press", "BD"), (360.1, "press", "SD")], 361, smp_pokes()),
+             ("mute", SMPL_LOOP + [(240, "press", "BD"), (300, "press", "MUTE:12"), (302, "press", "BD:4")], 340, smp_pokes()))
+    for nm, ev, t, pk in cases:
+        pre = e.run(f"smpst-{nm}-pre", t, ev, save=True, extra=pk)
+        st = {}
+        for mode in ("on", "off"):   # 60M = 450 blocks, then to the next audio interrupt's entry
+            s = e.run(f"smpst-{nm}-{mode}", 62, [], save=True, snap=pre, start=e.clock + t,
+                      extra=idle_off(mode == "off") + ["--break", f"{AUDIO_ISR:x}", "--break-after", f"{e.clock + t + 60}M"])
+            st[mode] = audio_state(e, s)
+            st[mode]["idle"] = idle_line(e, s)
+        a, b = st["on"], st["off"]
+        bad = [k for k in ("rec", "s", "mix") if a[k] != b[k]]
+        dv = [v for v in range(8) if a["rec"][92 * v:92 * v + 92] != b["rec"][92 * v:92 * v + 92]]
+        print(f"    {nm}: block {a['blk']} / {b['blk']}; skipped at the end {a['idle'][1]:#04x} (off: {b['idle'][1]:#04x}); "
+              f"+40 {[a['rec'][92 * v + 40] for v in range(8)]}; rates {sorted({a['rec'][92 * v + 12:92 * v + 16].hex() for v in range(8)})}; "
+              f"differ: {bad} voices {dv}")
+        ck(f"smpstate {nm}: both runs stopped at the same audio block", a["blk"] == b["blk"] and a["blk"] > 0, (a["blk"], b["blk"]))
+        ck(f"smpstate {nm}: the skip took voices in the one run and none in the other", a["idle"][1] != 0 and b["idle"][1] == 0,
+           (a["idle"], b["idle"]))
+        ck(f"smpstate {nm}: the 8 player records, S and the mixer's ring byte for byte the same with the skip on and off",
+           not bad, (bad, dv))
+
+
+def aud(e, snap):
+    return tuple(e.u32(snap, sym(k)) for k in ("ext_aud_n", "ext_aud_bad_n", "ext_aud_bad"))
+
+
+def t_smpaudit(e):
+    """The audit build (build param idleaudit=1; US_AUDIT=<its tag>, or the tag under test when it is one): nothing is
+    skipped; every block the idle skip would have taken runs stock's loops and the firmware compares the result with
+    what the skip would have left (S zero, the gain, the resampler's fraction / advance / position, the filter state).
+    Over each case: audited voice-blocks above a floor, not one failed check. The cases: every slot OFF with a
+    pattern playing; samples on four tracks; TUN at both ends and LOP; a slot locked on one trig of a track whose slot
+    is OFF; the slot turned to OFF while a loop rings; the machine changed while it rings; RELOAD KIT while it rings;
+    mute and unmute while playing; STOP / PLAY; a pattern on another kit."""
+    global OBJ
+    tag, own = os.environ.get("US_AUDIT"), OBJ
+    if tag:
+        e = Emu(tag)   # (sym() reads the audit build's objects from here on; put back at the end)
+    try:
+        sym("ext_aud_n")
+    except KeyError:
+        OBJ = own
+        print("    (skipped: not an audit build; build one with --param 0021-ext:idleaudit=1 and set US_AUDIT=<tag>)")
+        return
+    base = aud(e, e.snap)
+
+    def pattern(t, tracks=range(12)):
+        ev = [(t, "press", "RECORD")]
+        t += 40
+        for i in tracks:
+            ev.append((t, "press", PADS12[i]))
+            t += 40
+            for n in sorted({1 + (i % 4), 5 + (i % 3), 9, 13 - (i % 2) * 2}):
+                ev.append((t, "press", f"T{n}"))
+                t += 30
+            t += 20
+        return ev + [(t, "press", "RECORD")], t + 40
+
+    def smpl(t, i, lop=False, tun=0, steps=12):
+        """track i's SMPL page: LOP first, TUN, then the slot (SMPL_LOOP's order)"""
+        ev = [(t, "press", PADS12[i]), (t + 95, "press", "SMPL")]
+        t += 115
+        if lop:
+            ev.append((t, "turn", ("6:+8", 4, 8)))
+            t += 70
+        if tun:
+            ev.append((t, "turn", (f"0:{'+' if tun > 0 else '-'}8", abs(tun), 6)))
+            t += 10 + 6 * abs(tun)
+        if steps:
+            ev.append((t, "turn", ("3:+8", steps, 6)))
+            t += 10 + 6 * steps
+        return ev, t + 20
+
+    def case(nm, ev, length, floor, pk=True):
+        s = e.run(f"smpa-{nm}", length, ev, save=True, extra=smp_pokes() if pk else [])
+        n, bn, bits = aud(e, s)
+        act = [e.peek(s, REC0 + 92 * v + 40, 1)[0] for v in range(8)]
+        print(f"    {nm}: audited voice-blocks {n - base[0]} of {int(length * 7.5) * 8}, failed checks {bn - base[1]} "
+              f"(bits {bits:#x}); +40 at the end {act}")
+        ck(f"smpaudit {nm}: at least {floor} voice-blocks audited", n - base[0] >= floor, n - base[0])
+        ck(f"smpaudit {nm}: not one block where stock's result differs from the skip's", bn == base[1] and bits == base[2],
+           (bn - base[1], hex(bits)))
+
+    ck("smpaudit: the base ran audited blocks since boot, none failed", base[0] > 10000 and base[1] == 0, base)
+    pat, t = pattern(20)
+    case("off", pat + [(t, "press", "PLAY")], t + 800, 30000, pk=False)
+    ev, t = pattern(20)
+    for i in (0, 1, 4, 10):
+        x, t = smpl(t, i)
+        ev += x
+    case("smp", ev + [(t, "press", "PLAY")], t + 800, 20000)
+    ev, t = pattern(20)
+    for i, (lop, tun) in ((0, (False, 9)), (1, (False, -14)), (4, (True, 3)), (10, (False, -9)), (7, (True, 14))):
+        x, t = smpl(t, i, lop, tun)
+        ev += x
+    case("tun", ev + [(t, "press", "PLAY")], t + 800, 15000)
+    # BD's slot OFF; GRID REC, T1 placed, T5 held with the SMPL knob turned (the slot's lock on that trig), PLAY
+    ev = [(20, "press", "BD"), (115, "press", "SMPL"), (160, "press", "RECORD"), (200, "press", "T1"), (240, "press", "T9"),
+          (300, "press", "T5:120"), (320, "turn", ("3:+8", 12, 6)), (460, "press", "RECORD"), (520, "press", "PLAY")]
+    case("lock", ev, 520 + 800, 30000)
+    x, t = smpl(20, 0, lop=True)
+    ring = x + [(t, "press", "BD")]
+    case("slotoff", ring + [(t + 200, "turn", ("3:-8", 16, 6))], t + 700, 15000)
+    walk, tw = walk_list(t + 300, UI["downs"]["plaits"])
+    case("machine", ring + [(t + 200, "press", "SRC")] + walk, tw + 400, 10000)
+    km, tk = kit_menu(t + 200, 0)
+    case("reload", ring + km + [(tk + 100, "press", "YES")], tk + 500, 10000)
+    ev, t2 = pattern(20, (0, 1, 4))
+    for i in (0, 1):
+        x, t2 = smpl(t2, i, lop=(i == 1))
+        ev += x
+    ev += [(t2, "press", "PLAY")]
+    mute = [(t2 + 200, "press", "MUTE:12"), (t2 + 202, "press", "BD:4"), (t2 + 400, "press", "MUTE:12"), (t2 + 402, "press", "SD:4"),
+            (t2 + 600, "press", "MUTE:12"), (t2 + 602, "press", "BD:4"), (t2 + 603, "press", "SD:4")]
+    case("mute", ev + mute, t2 + 900, 15000)
+    case("stopstart", ev + [(t2 + 200, "press", "STOP"), (t2 + 300, "press", "PLAY"), (t2 + 500, "press", "STOP"),
+                            (t2 + 560, "press", "PLAY")], t2 + 900, 15000)
+    case("kit", ev + [(t2 + 300, "press", "BANK_A:200M"), (t2 + 350, "press", "T2")], t2 + 900, 15000)
+    OBJ = own
+
+
+
 TESTS = {"smplpage_u1": t_smplpage_u1, "base": t_base,"exciter": t_exciter, "variants": t_variants, "takeover": t_takeover, "enum": t_enum, "enum36": t_enum36, "old16": t_old16,
          "names": t_names, "labels": t_labels, "unused": t_unused, "dspmod": t_dspmod, "junopat": t_junopat, "writeback": t_writeback, "texts": t_texts,
          "page2": t_page2, "poweroff": t_poweroff, "stock": t_stock, "strict": t_strict, "menu": t_menu,
@@ -1950,7 +2166,8 @@ TESTS = {"smplpage_u1": t_smplpage_u1, "base": t_base,"exciter": t_exciter, "var
          "freshtrig": t_freshtrig, "smplayer": t_smplayer, "installfail": t_installfail, "shortpart": t_shortpart, "kitguard": t_kitguard,
          "smpvoices": t_smpvoices, "smpnoise": t_smpnoise, "smpswitch": t_smpswitch, "smpseq": t_smpseq, "smplong": t_smplong,
          "smpcpu": t_smpcpu, "smpref": t_smpref,
-         "smpshared": t_smpshared, "smpall": t_smpall, "mixgate": t_mixgate}
+         "smpshared": t_smpshared, "smpall": t_smpall, "mixgate": t_mixgate, "smpidle": t_smpidle, "smpstate": t_smpstate,
+         "smpaudit": t_smpaudit}
 
 
 def main():
