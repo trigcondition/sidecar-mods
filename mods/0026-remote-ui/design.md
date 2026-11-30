@@ -3452,6 +3452,7 @@ runs once a block (it charges a refill for nearly every line of it): expect abou
 the hello; one OFFSET: the word changes within a block of the record, 410 runs, then the gate 0; 07 with nothing
 modulated answers with bit 1), `rui qpgate` (4 s with a host: the body 25 times; eight pot moves at odd phases: every
 report in the first block after its store, the counter's steps 0 for all eight as on 0.5.2; FUNC down and up the same;
-the gate 0 a second after the last message), `sq pingate` (no pin: 2 calls in 4 s; pinned: every block; unpinned and
+the gate 0 a second after the last message), `rui qplinger` (one pot move: the body runs 320 to 520 times, the 300 ms
+linger, then both bytes 0; the build before ran it 169 times), `sq pingate` (no pin: 2 calls in 4 s; pinned: every block; unpinned and
 stock's start: the gate 0 again), and 0021's `us mixgate`. `sq freezeprobe` and `fetchrace` cover the look and the
 dump wait.
