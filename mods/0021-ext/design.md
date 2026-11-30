@@ -1185,3 +1185,17 @@ and words 14/15 at 0x4010edc6, 1.74). In smpall no word differs from ss0. In smp
 words between ss0 and ss1/ss2: probably timing (the build changes how many instructions the interrupt runs), not
 proven. smpref compares words 0..7 (the 8 voice columns) only; smpall checks words 0..7 and reports a difference in any word (none). (An earlier
 note here said no CPU touches words 8..15: that `--watch-read` probe could not see SRAM reads, so it proved nothing.)
+
+## Per-block gates: the gate line, and ext_mix_det tests it (slots=1 only, emulator only)
+
+`ext_smute` is now byte 0 of `hook_gate`: 16 bytes on a 16-byte boundary in `.usr` (zero at every boot), one cache line
+of the V4e. Bytes 1..3 belong to 0026 (its three per-block stubs test them: pm, the audio-entry handler, the analog
+pin; 0026's design.md "Per-block gates"); the rest is free. The sample player's two detours (`ext_sr_mac`,
+`ext_sr_filt`) read byte 0 sixteen times a block anyway, so the line is in the cache when the other stubs test theirs:
+four hooks share one data line.
+
+`ext_mix_det` (the mixer call's detour) now tests byte 0 and calls `ext_smute_apply` only when a voice is marked this
+block; with no Sidecar machine playing it runs the displaced mixer call alone. Before, `ext_smute_apply` was entered
+every block (1500 a second) to find the mask 0. Cycle model, OS 1.74: 8 instructions and 135 to 204 cycles a block
+less (0.08 to 0.12 points). Test `us mixgate`: stock machines only, a pad trigged: 1800 blocks, 0 calls (0.5.2: 1800);
+BD on PLAITS and trigged: a call every block and S zero, as before; `hook_gate` on a 16-byte boundary.

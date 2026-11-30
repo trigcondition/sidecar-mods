@@ -3346,3 +3346,108 @@ Every max under 100 us (15 % of the 667 us block). 128 parts (the slots full of 
 much again as 128 plain entries: mean 74.5 us (11 %). The first P3 build (mv5) measured 41.9 us mean for 128 plain
 entries and 117.6 us for the timeout fade: -Os stopped inlining `pmo_step` and the part check sat in the entries' loop;
 mv8 inlines it (`always_inline`) and gives the parts their own pass.
+
+## Per-block gates: pm, the audio-entry handler and the analog pin run only when they have work (emulator only)
+
+**Problem.** Three of this mod's hooks ran their whole body in every audio block (1500 a second) whether or not there was
+anything to do: `pmo_pre` / `pmo_post` around the LFO call (pm), `rui_render_in` at the interrupt's entry (the QUICK PERF
+compare, the stock SysEx flag's gaps, the freeze probe's count) and `pin_frame` at the voice frame's sender (the analog
+pin). Few instructions (82 + 57 + 26 a block), but each touches its own code and data lines, and with a busy stock block
+those are refilled every time: under the emulator's cycle model the three cost about 2.5 points of the CPU in a 12-track
+project.
+
+**Design: one byte a hook, in one cache line, tested in the stub before any call.** 0021's `hook_gate` is 16 bytes on a
+16-byte boundary (one cache line of the V4e), zero at every boot (0021's `.usr`): byte 0 is 0021's own `ext_smute`,
+bytes 1..3 are this mod's: `G_PMO` (+1), `G_RIN` (+2), `G_PIN` (+3). A byte not 0 means "this hook has work this
+block"; 0: the stub runs the stock code alone. The three stubs sit back to back from a 16-byte boundary
+(`rui_render_in`, `pmo_lfo_det`, `pin_det`: 58 bytes, four code lines; the paths with work are out of line behind them).
+
+The rule that keeps a wake from being lost, the same for all three: **who sets a byte writes its state first and the byte
+after; the audio interrupt, the only one that clears, writes the byte 0 first and looks at the state after**, setting it
+again when something is there. Whichever way a setter (a task, or the panel UART's interrupt) and the audio interrupt
+interleave, the byte ends set while work waits. Every setter is a single byte store.
+
+**pm (`pmo_lfo_det`, G_PMO).** Gate 0: `pea <the site's next instruction>; jmp lfo_block`, the stock call with its
+argument where it was. Set by: the MIDI task after it queued a message's records (`pmo_cmd`, once after the last record)
+and for an 07 STATUS; the UI task where it bumps `hello_n` (a new link), `lost_n` (the port dropped) or `reload_n` (a kit
+reload). Cleared at the end of `pmo_post` when no entry is in use and the fader is at rest; set again at once when the
+ring is not empty or one of the three counters is not taken yet. So the hook runs from the block after a record arrives
+(as before: the record waited for the next block then too) until the last entry is freed: for one OFFSET with no
+follow-up, the 250 ms timeout plus the 32-block fade, 410 blocks.
+- pm's block clock (`last_blk`, `scn_blk`, `ran`, the timeout) is the OS's audio block counter (0x419ca2ac, `SQ_BLK`), no
+  longer 0026's own count: nothing of 0026 counts blocks any more.
+- 07's flags bit 1 ("the hook ran in the last block") would read 0 with nothing modulated. The request wakes the hook for
+  one block; `pmo_pre` notes the request it saw (`stat_ran`), and the answer's bit is set when the hook ran in the last
+  block **or** for this request. If the request's audio block has not come when the UI tick wants to answer, the answer
+  waits one tick (50 ms), once.
+- A kit change with no entry needs nothing: `pmo.kit` is brought up to date by the next run, before it drains the ring.
+
+**The audio-entry handler (`rui_render_in`, G_RIN).** core's ev_render_in subscriber is now a stub: the gate byte, then
+the low byte of the OS block counter (0: a **look**, every 256th block, 0.17 s); neither: `rts`. Else `rin_slow`:
+- clears the byte, then: a wake by the panel (byte 2) arms `rin.linger` = 150 blocks (100 ms);
+- the stock SysEx flag's gap (`txsx_gap`), as before; `rin.txsx` (set to 150 by `txsx_wait` each time it finds the flag
+  set, with a wake) keeps the handler running while 0026's sender waits for a gap in a stock dump, so the 2 s bound and
+  its restart at a gap work as before;
+- at a look: the freeze probe. `fp.looks` counts the looks since the UI task last ticked (the tick clears it); more than
+  12 (2.05 s) is "stuck", so the first 4E leaves **2.05 to 2.22 s** after the last tick (it was 2.0 s), and again every 29
+  looks (4.95 s). The seconds in the 4E are `looks * 256 / 1500`. Counting looks, not the counter's difference, keeps a
+  test's poke of the OS counter from reading as a stall;
+- `qp_isr`, which now says whether a change is still waiting (its 8 ms gap, or the sender busy);
+- sets the byte again while the linger runs, `rin.txsx` runs or `qp_isr` waits.
+
+What wakes it for the QUICK PERF report, input by input:
+
+| Input of the 0E report | Changes where | Wake | Report delay against 0.5.2 |
+|---|---|---|---|
+| the pot's position | the panel receiver's kind-4 store (0x40082184; the panel UART's interrupt) | `rin_panel_det` at the receiver's exit | none: the audio block after the store, as before [measured] |
+| FUNC | the button driver's key state, same receiver | the same exit | none [measured] |
+| the macros' mute (0x8000ed74) | the UI task, after a key | the 100 ms linger after that key's panel message (per block, as before); else `qp_tick` | none after a panel gesture; up to a UI tick (50 ms) when it changes with no panel message (a kit load) |
+| the macros on the pot (`qp.mask`) | `qp_tick` reads it, 20 Hz, as before | `qp_tick` | none (it was a tick's value before too) |
+| the hello's owed report, `qp.live` | the UI task | `qp_tick`, same tick | none |
+
+`qp_tick` compares the report's word (`qp_word`, the interrupt's own compare) with the last one sent and wakes the
+handler when they differ: the net under every row.
+
+**The new detour, `rin_panel_det`.** The panel receiver (fn.panel_receiver 0x40082084, 1.74 0x400820f0: the panel UART's
+byte parser, in that UART's interrupt) leaves a finished message through `moveq #1,%d6; move.b %d6,<panel_rx_idle>`
+at 0x400824bc (1.74 0x40082528; 8 B, registry), then its epilogue at 0x400824c4. Every message case branches to
+0x400824bc after it stored its data; a header byte goes to 0x400824c4 and passes it by; nothing branches into the 8
+bytes [code, both images]. The stub re-emits the pair, stores 2 in `hook_gate + 2` through d6 (the epilogue restores
+d6; the flags are those of a positive byte moved, as the displaced pair left them) and jumps to 0x400824c4. One visit a
+pot message, a key press and a key release [measured, `--count`]. Where the pot is stored was already known (0.5.0's
+table above: 0x40082184 / 1.74 0x400821f0) and was confirmed with a write watch on 0x42f9210c (one writer, that store).
+0031's `panel_rx` detours the receiver's entry (8 B at 0x40082084): no overlap, and keys it injects pass the exit too.
+On hardware the panel MCU's message rate at rest is not known from the emulator (it sends on change there): if it
+streams (pad pressure, a noisy pot), the handler runs as often as before and the gate saves nothing, but costs nothing.
+
+**The analog pin (`pin_det`, G_PIN).** Gate 0: the two displaced instructions and back. Set by the UI task after it
+wrote `pin.mask` (the 2E handler; the hello's `sq_forget`). `pin_frame` clears the byte before it reads the mask and
+sets it again while a track is pinned, a voice was pinned in this block or a voice is closing. A closing voice keeps
+the gate until stock starts it (its decay record is written every block until then, as before). `pin.calls` now counts
+the frames seen with the gate set; the timer is read after the early return.
+
+**Not gated here:** `sq_end_det` (the sequencer clock's exit, 203 a second), the UI tick's jobs, 0025's `sfx_block`.
+
+**Cost (the cycle model, OS 1.74, cycles a block; 1 point = 1 % of the CPU).** Each build against the one before, the
+12-track test project stopped / playing, the 4-track one stopped / playing:
+
+| Step | Instructions a block | Cycles a block | Points |
+|---|---|---|---|
+| 0021 `ext_mix_det` | -8 | -204 / -135 / -150 / -145 | 0.12 / 0.08 / 0.09 / 0.08 |
+| `pmo_lfo_det` | -78 | -2319 / -2626 / -2152 / -2363 | 1.32 / 1.49 / 1.22 / 1.34 |
+| `pin_det` | -22 | -432 / -539 / -304 / -368 | 0.25 / 0.31 / 0.17 / 0.21 |
+| `rui_render_in` | -52 | -1635 / -1659 / -1919 / -1674 | 0.93 / 0.94 / 1.09 / 0.95 |
+| the three stubs back to back | 0 | -291 / -274 / -253 / -288 | 0.17 / 0.16 / 0.14 / 0.16 |
+| **all** | **-160** | **-4881 / -5234 / -4778 / -4837** | **2.77 / 2.97 / 2.71 / 2.75** |
+
+Busy, 12 tracks stopped: 97.20 % before, 94.43 % after; playing 99.53 % to 96.56 %. The model is high for code that
+runs once a block (it charges a refill for nearly every line of it): expect about half of these points on the unit.
+`modcost_emu` (instructions only, a stock pattern playing): the mods' total 2.554 M to 2.313 M instructions a second.
+
+**Tests** (each fails on 0.5.2: the hook's body ran 6000 times in 4 s): `pm gate` (a silent host: `pmo_pre` once, for
+the hello; one OFFSET: the word changes within a block of the record, 410 runs, then the gate 0; 07 with nothing
+modulated answers with bit 1), `rui qpgate` (4 s with a host: the body 25 times; eight pot moves at odd phases: every
+report in the first block after its store, the counter's steps 0 for all eight as on 0.5.2; FUNC down and up the same;
+the gate 0 a second after the last message), `sq pingate` (no pin: 2 calls in 4 s; pinned: every block; unpinned and
+stock's start: the gate 0 again), and 0021's `us mixgate`. `sq freezeprobe` and `fetchrace` cover the look and the
+dump wait.
