@@ -417,6 +417,15 @@ static uint32_t txsx_test_end, txsx_test_on;
    task: a loop in it) - and sends them to the host from the interrupt, every 5 s while it stays so:
    4E 01 <running 0/1> <stalled s> {<word: 5 x 7 bits>} x 9 (rytm-teensy host_link logs it). fp.test (tests, --poke):
    1 the UI task spins in rui_tick, 2 it sleeps there in a loop (blocked). */
+/* Per-block gates (design.md "Per-block gates"). 0021's hook_gate is one cache line (16 bytes on a 16-byte boundary,
+   zero at boot); byte 0 is 0021's ext_smute, bytes 1..3 are this mod's, one per hook that runs every audio block. A
+   byte not 0: the hook has work this block; 0: its stub runs the stock code alone (one test, no call). Who sets one
+   writes its state first and the byte after; the audio interrupt, the only one that clears, writes the byte 0 first
+   and looks at the state after, setting it again when something is there: a wake is never lost. */
+extern volatile uint8_t hook_gate[16];
+#define G_PMO hook_gate[1]           /* pmo_lfo_det: pmo_pre / pmo_post (pm) */
+#define SQ_BLK (*(const volatile uint32_t *)0x419ca2acu)   /* the OS's audio block counter: +1 a block in the audio
+                                        interrupt, after every hook of this mod in that block (so one value a block) */
 #define FP_TCB (*(volatile uint32_t *)0x42f67924u)   /* the running task's TCB [code, 0x40000418 / 0x4000044a] */
 #define FP_SLEEP ((void (*)(uint32_t))0x40098c18u)  /* task sleep (0021's US_SLEEP) */
 static struct { volatile uint32_t blocks, tick_blk, ui_tcb, sent_blk, probes, test; } fp __attribute__((aligned(4)));
@@ -538,6 +547,8 @@ static struct {
   int32_t fad, fad_st, fad_tg;
   uint32_t fad_n, mused;
   struct pmo_mph mph[PMO_SLOTS];
+  uint32_t stat_ran;               /* the interrupt's: stat_req as pmo_pre last saw it (07's "the hook ran") */
+  uint32_t stat_def;               /* the UI task's: the 07 whose answer waited a tick for the hook's block */
 } pmo __attribute__((section(".bss"), aligned(4)));
 /* the offsets pm_emu.py peeks (PMO_RH, PMO_RT, PMO_HELLO_N, PMO_SMASK, PMO_RING) */
 _Static_assert(__builtin_offsetof(__typeof__(pmo), rh) == 56 && __builtin_offsetof(__typeof__(pmo), rt) == 80 &&
@@ -609,7 +620,7 @@ static void flush(void) {
     st.hellos++;
     qp.owe_n++; qp.scn_owe = 1;        /* 0.5.0: the knob's and the scene's reports again (qp_tick: live) */
     qp.hello = 1;
-    if (st.pm_hello) { st.pm_hello = 0; pmo.hello_n++; }   /* pm: a new link: the old one's modulation fades out (a re-hello: the link is the same, nothing fades) */
+    if (st.pm_hello) { st.pm_hello = 0; pmo.hello_n++; G_PMO = 1; }   /* pm: a new link: the old one's modulation fades out (a re-hello: the link is the same, nothing fades) */
   }
   if (st.pend_open) {
     uint8_t m[10] = {0xf0, 0x7d, 0x52, 0x54, 0x30, 0x01, st.pend_page, st.pend_on, st.pend_reason, 0xf7};
@@ -1882,7 +1893,6 @@ static void pc_tick(void) {
 #define SQ_PAT       (*(const volatile int8_t *)0x405c8d04u)
 #define SQ_SPEED(t)  (((const volatile uint8_t *)0x405c8d25u)[t])
 #define SQ_PREV(t)   (((const volatile uint8_t *)0x405c8ceau)[t])   /* the step starting now (cur - 1) [measured] */
-#define SQ_BLK       (*(const volatile uint32_t *)0x419ca2acu)
 #define SQ_PATD(p)   ((const volatile uint8_t *)(0x407dd8e3u + 85760u * (uint32_t)(p)))   /* as trig_fire's base */
 #define SQ_NEXT      ((const volatile uint8_t *)0x412f3e91u)   /* BE word: the pattern after this one [measured] */
 #define SQ_TEMPO     (*(const volatile uint32_t *)0x40287c9cu)  /* 1/120 BPM [measured, re/subsystems/tempo.md] */
@@ -2857,7 +2867,7 @@ static void tick_body(void *ctrl) {
     }
     if (st.pend_hello && sv.on) { sv.pend29 = 1; sv.p_track = sv.track; sv.p_on = 1; sv.vals_all = 1; }   /* 1027 */
   } else {
-    if (st.port_ticks) pmo.lost_n++;   /* pm: the port dropped: the modulation fades out (once a drop) */
+    if (st.port_ticks) { pmo.lost_n++; G_PMO = 1; }   /* pm: the port dropped: the modulation fades out (once a drop) */
     st.port_ticks = 0;
     st.hello_n = 0;
     st.pend_hello = 0;
@@ -4517,6 +4527,7 @@ static int32_t pmo_cmd(const uint8_t *b, int32_t n) {
   if (op == 7) {
     if (n != 1) return 1;
     pmo.stat_req++;
+    G_PMO = 1;                     /* the answer says whether the hook ran: it runs a block for it */
     return 0;
   }
   if (op == 6) {
@@ -4541,7 +4552,7 @@ static int32_t pmo_cmd(const uint8_t *b, int32_t n) {
     }
   } else return 1;                 /* review L2: an op pm does not know is refused here, never stored as a 05 */
   if (b[1] != (ACTIVE_KIT & 127u)) { pmo.kit_drop++; return 0; }   /* a message for the kit before: not a refusal */
-  pmo.last_blk = fp.blocks;
+  pmo.last_blk = SQ_BLK;
   r.op = (uint8_t)op; r.ramp = b[2]; r.pad = b[1];   /* pad: the kit (the drain drops it after a kit change) */
   cnt = op == 6 || op == 10 ? 1 : op == 9 ? b[2] : b[3];
   for (k = 0; k < cnt; ++k) {
@@ -4560,6 +4571,7 @@ static int32_t pmo_cmd(const uint8_t *b, int32_t n) {
     __asm__ volatile("" ::: "memory");   /* the record before the index that publishes it */
     pmo.rh = h + 1;
   }
+  G_PMO = 1;                       /* after the records: the next audio block drains them */
   return 0;
 }
 
@@ -4673,7 +4685,7 @@ static inline __attribute__((always_inline)) void pmo_word(struct pmo_ent *e) { 
   uint32_t g = e->g;
   int32_t v = PMO_EFF[g];
   if (e->mix) {
-    if (PMO_SCN_ON && (pmo.smask[g >> 5] >> (g & 31) & 1)) { pmo.scn_skips++; pmo.scn_blk = fp.blocks; }
+    if (PMO_SCN_ON && (pmo.smask[g >> 5] >> (g & 31) & 1)) { pmo.scn_skips++; pmo.scn_blk = SQ_BLK; }
     else v += ((e->mix >> 8) * ((e->ovr >> 8) - (int32_t)(PMO_STATE[g] >> 16))) >> 15;
   }
   v += e->off >> 8;
@@ -4720,7 +4732,8 @@ void pmo_pre(void) {
   uint32_t mu;
   pmo.t0 = 0;
   pmo.runs++;
-  pmo.ran = fp.blocks;
+  pmo.ran = SQ_BLK;
+  pmo.stat_ran = pmo.stat_req;
   if (kit != pmo.kit || pmo.reload_n != pmo.reload_s) {   /* another kit, or the kit reloaded: all at once */
     pmo.kit = kit; pmo.reload_s = pmo.reload_n;
     if (pmo.used) pmo_free_all();
@@ -4745,7 +4758,7 @@ void pmo_pre(void) {
   if (fmask) { pmo_fade(fmask, framp); faded = 1; }
   if (pmo.fad_n) { if (--pmo.fad_n) pmo.fad += pmo.fad_st; else pmo.fad = pmo.fad_tg; }   /* P3: the fader's ramp */
   if (!pmo.used) { pmo_time(t0); return; }
-  if (!faded && pmo.last_blk != pmo.to_last && fp.blocks - pmo.last_blk > PMO_TIMEOUT) {   /* the host silent 250 ms
+  if (!faded && pmo.last_blk != pmo.to_last && SQ_BLK - pmo.last_blk > PMO_TIMEOUT) {   /* the host silent 250 ms
                                     (else of the other fades: a later block takes it) */
     pmo.to_last = pmo.last_blk;
     pmo.timeouts++;
@@ -4832,6 +4845,12 @@ void pmo_post(void) {
   pmo_time(t0);
   if (pmo.t0 > pmo.t_max) pmo.t_max = pmo.t0;
   pmo.t_sum += pmo.t0; pmo.t_n++;
+  if (!pmo.used && !pmo.fad_n) {   /* nothing lives (no entry, so no VEL word; the fader at rest): the gate closes */
+    G_PMO = 0;
+    __asm__ volatile("" ::: "memory");   /* the byte first, then what a task may have written meanwhile */
+    if (pmo.rt != pmo.rh || pmo.hello_n != pmo.hello_s || pmo.lost_n != pmo.lost_s || pmo.reload_n != pmo.reload_s)
+      G_PMO = 1;
+  }
 }
 /* trig_fire (the sequencer clock's interrupt): the trig's velocity 0..127 with the track's VEL entry, 1..127 (a
    VEL word set turns a velocity 0 trig into 1 at least: the contract's range) */
@@ -4850,7 +4869,9 @@ static void pmo_tick(void) {
   uint32_t q = pmo.stat_req, x;
   if (!qp.hello) return;
   m[0] = 0xf0; m[1] = 0x7d; m[2] = 0x52; m[3] = 0x54; m[4] = 0x2d; m[5] = 0x01;
-  if (q != pmo.stat_t) {
+  if (q != pmo.stat_t && pmo.stat_ran != q && pmo.stat_def != q) pmo.stat_def = q;   /* the request's audio block has
+                                      not come yet (the gate: the hook runs for it): the answer at the next tick */
+  else if (q != pmo.stat_t) {
     m[6] = 0x11;
     m[7] = (uint8_t)(pmo.used > 127 ? 127 : pmo.used);
     x = pmo.ring_drop > 16383 ? 16383 : pmo.ring_drop;
@@ -4858,7 +4879,8 @@ static void pmo_tick(void) {
     x = pmo.kit_drop > 16383 ? 16383 : pmo.kit_drop;
     m[10] = (uint8_t)(x >> 7); m[11] = (uint8_t)(x & 0x7f);
     m[12] = (uint8_t)(pmo.timeouts > 127 ? 127 : pmo.timeouts);
-    m[13] = (uint8_t)((pmo.scn_skips && fp.blocks - pmo.scn_blk < 1500u ? 1 : 0) | (fp.blocks - pmo.ran < 2u ? 2 : 0));
+    m[13] = (uint8_t)((pmo.scn_skips && SQ_BLK - pmo.scn_blk < 1500u ? 1 : 0) |
+                      (SQ_BLK - pmo.ran < 2u || pmo.stat_ran == q ? 2 : 0));
     m[14] = (uint8_t)(pmo.mused > 127 ? 127 : pmo.mused);   /* P3: the morph parts in use */
     m[15] = 0xf7;
     if (!send(m, 16)) return;
@@ -4878,6 +4900,11 @@ __asm__(
     /* the audio interrupt's `jsr lfo_block` (0x40120fae, 6 B; its argument on the stack): S-pre, the LFO with its
        argument, S-post, back to its `addq.l #4,%sp` (0x40120fb4). d0 / d1 / a0 / a1 are a call's scratch there. */
     "pmo_lfo_det:\n"
+    "  tst.b hook_gate+1\n"       /* the gate (G_PMO): pm has nothing this block: the stock call alone, returning */
+    "  bne.s 1f\n"                /* straight to the site's next instruction (its argument is on the stack) */
+    "  pea 0x40120fb4\n"
+    "  jmp 0x4009e790\n"
+    "1:\n"
     "  jsr pmo_pre\n"
     "  move.l (%sp),-(%sp)\n"
     "  jsr 0x4009e790\n"
@@ -5690,7 +5717,7 @@ void pj_activate(int32_t slot, uint32_t ret, uint32_t caller) {
 void kt_saved(int32_t index, uint32_t pre) {
   pj_push(KT_SAVE, index < 0 ? 0 : index > 127 ? 127 : index, (int32_t)(pre & 127u));
 }
-void kt_reloaded(uint32_t op) { pmo.reload_n++; pj_push((uint8_t)op, (int32_t)(ACTIVE_KIT & 127u), -1); }   /* pm: freed */
+void kt_reloaded(uint32_t op) { pmo.reload_n++; G_PMO = 1; pj_push((uint8_t)op, (int32_t)(ACTIVE_KIT & 127u), -1); }   /* pm: freed */
 /* 1052b: no host - the ring drained into LOST (one LOST at the next hello instead of stale events) */
 static void pj_drain(void) {   /* (a LOAD needs no host: the ACTIVE after the hello says where the Rytm is) */
   uint32_t w = pj.wr;
