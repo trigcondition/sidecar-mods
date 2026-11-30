@@ -598,6 +598,46 @@ def t_pin(e):
     check("pin: a new hello forgets the pin (mask 0, closing)", d["mask"] == 0 and d["was"] == 0, d)
 
 
+def t_pingate(e):
+    """The analog pin's gate (pin_det): with no pinned track, no voice pinned last block and none closing, the stub
+    re-emits the two displaced instructions and pin_frame is not entered (before the gate: every voice frame, 1500 a
+    second). A 2E with a pinned track: every block from then on. Unpinned: the voice closes (decay) until stock starts
+    it, then the gate is 0 again and pin_frame stops."""
+    pf = e.syms["rytm-0026-remote-ui:pin_frame"]
+    gl = e.syms.get("rytm-sidecar:hook_gate")
+    cx = ["--count", f"{pf:x}"]
+
+    def cnt(r):
+        m = re.findall(rf"\b{pf:08x}:(\d+)\b", r["out"])
+        return int(m[-1]) if m else -1
+
+    def gate(r):
+        return None if gl is None else e.peek(r["snap"], gl + 3, 1)[0]
+    r = e.run("pg_idle", 800 + PH, [(300, "usb", mask2e(()))], extra=cx)
+    n = cnt(r)
+    print(f"  no pinned track, 4 s (a 2E with no track at 1.5 s): pin_frame {n}, gate {gate(r)}")
+    check("pingate: no pinned track, 4 s: pin_frame entered a few times (the 2E's look), not every block (6000)",
+          0 <= n <= 8 and gate(r) == 0, (n, gate(r)))
+    r = e.run("pg_on", 600 + PH, [(300, "usb", mask2e((0,)))], extra=cx)
+    n = cnt(r)
+    d = struct_words(e, r["snap"], "pin", PIN_NAMES)
+    print(f"  BD pinned at 1.5 s, 1.5 s more: pin_frame {n}, gate {gate(r)}, was {d['was']}")
+    check("pingate: BD pinned: pin_frame every block from the 2E on (about 2250 in 1.5 s), the gate set",
+          2100 <= n <= 2300 and gate(r) == 1 and d["was"] == 1 and d["starts"] == 1, (n, gate(r), d))
+    ev = [(300, "usb", mask2e((0,))), (450, "usb", mask2e(()))]
+    r = e.run("pg_closing", 600 + PH, ev, extra=cx)
+    d = struct_words(e, r["snap"], "pin", PIN_NAMES)
+    check("pingate: unpinned, not trigged yet: the voice closing, the gate still set (pin_frame keeps its decay)",
+          d["closing"] == 1 and d["was"] == 0 and gate(r) == 1 and cnt(r) >= 2100, (d["closing"], gate(r), cnt(r)))
+    r = e.run("pg_off", 900 + PH, ev + [(600, "press", "BD")], extra=cx)
+    n = cnt(r)
+    d = struct_words(e, r["snap"], "pin", PIN_NAMES)
+    print(f"  unpinned at 2.25 s, BD's pad at 3 s, 1.5 s more: pin_frame {n}, gate {gate(r)}, closing {d['closing']}")
+    check("pingate: stock's start of the voice ends the closing: the gate 0 again, pin_frame stopped (about 2250 calls "
+          "up to the pad, 4500 if it had gone on)", d["closing"] == 0 and d["was"] == 0 and gate(r) == 0 and
+          2100 <= n <= 2600, (n, gate(r), d["closing"]))
+
+
 def t_pinvel(e):
     """Pinned as a poly track (2E pin mask BD, no seq track): a velocity-32 note 36 on the auto channel (14) plays BD;
     stock's VCA follows velocity (0x0cc4 at 32, 0x32a9 at 127 [measured POLYPHONY.md 5.1]); pinned it stays at the
@@ -1865,7 +1905,7 @@ def t_otherfm(e):
     check("otherfm: the selection byte BD at every sample", lg and all(x[1] == 0 for x in lg), sorted({x[1] for x in lg}))
 
 
-TESTS = dict(recleds=t_recleds, savereload=t_savereload, jump=t_jump, fill=t_fill, ticks=t_ticks, switch=t_switch, pause=t_pause, mode=t_mode, stock=t_stock, rec=t_rec, state=t_state, solo=t_solo,
+TESTS = dict(pingate=t_pingate, recleds=t_recleds, savereload=t_savereload, jump=t_jump, fill=t_fill, ticks=t_ticks, switch=t_switch, pause=t_pause, mode=t_mode, stock=t_stock, rec=t_rec, state=t_state, solo=t_solo,
              hello=t_hello, pin=t_pin, pinvel=t_pinvel, edits=t_edits, bankcopy=t_bankcopy, seqedit=t_seqedit, scale=t_scale, dirty=t_dirty,
              fetch=t_fetch, fetchrace=t_fetchrace, freezeprobe=t_freezeprobe, noreload=t_noreload, yestime=t_yestime, trktrig=t_trktrig, trkfx=t_trkfx, trkyes=t_trkyes, playmode=t_playmode, lockkeys=t_lockkeys, yes=t_yes, disp=t_disp,
              seqpage=t_seqpage, trigkey=t_trigkey, trkpad=t_trkpad, upcombo=t_upcombo, upseq=t_upseq, fillwrite=t_fillwrite, fillpersist=t_fillpersist, fillqueue=t_fillqueue,

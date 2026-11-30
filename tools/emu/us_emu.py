@@ -1770,6 +1770,33 @@ def t_smpcpu(e):
            f"{flt * nb:.0f} for {nb} blocks ({16 * want} a block)")
 
 
+def t_mixgate(e):
+    """The mixer detour's gate (ext_mix_det): with no voice marked this block (ext_smute 0: no Sidecar machine plays) the
+    stub runs the mixer alone, ext_smute_apply is not entered; with BD on PLAITS and trigged it runs every block (the
+    mark is per block) and S stays zero (smplayer's check). The gate line hook_gate is one cache line: 16-aligned,
+    byte 0 = ext_smute. Before the gate ext_smute_apply ran every block on any kit."""
+    ap = sym("ext_smute_apply")
+    try:
+        gl = sym("hook_gate")
+    except KeyError:
+        gl = None
+    ck("mixgate: the gate line hook_gate exists on a 16-byte boundary (one cache line)", gl is not None and gl % 16 == 0,
+       hex(gl) if gl else "no hook_gate")
+    e.run("mixg-stock", 240, [(40, "press", "BD")], count=(ap, SR_MIX))
+    nb, n = e.counts.get(SR_MIX, 0), e.counts.get(ap, -1)
+    print(f"    stock kit, BD trigged: {nb} blocks, ext_smute_apply {n}")
+    ck("mixgate: stock machines only: the mixer runs every block, ext_smute_apply never", nb > 1500 and n == 0, (nb, n))
+    ev, t = walk_list(100, UI["downs"]["plaits"])
+    sp = e.run("mixg-bd", t, ev, save=True)
+    e.run("mixg-bd-pre", 242, SMPL_KNOBS + [(240, "press", "BD")], save=True, snap=sp, start=e.clock + t, extra=smp_pokes())
+    pre = os.path.join(e.tmp, "mixg-bd-pre.snap")
+    s2 = e.run("mixg-bd-win", 40, [], count=(ap, SR_MIX), save=True, snap=pre, start=e.clock + t + 242)
+    nb, n = e.counts.get(SR_MIX, 0), e.counts.get(ap, -1)
+    print(f"    BD on PLAITS, trigged: {nb} blocks, ext_smute_apply {n}, S {s_level(e, s2):#x}")
+    ck("mixgate: BD on PLAITS: ext_smute_apply every block (the mark is per block), S zero",
+       nb > 250 and abs(n - nb) <= 2 and s_level(e, s2) == 0, (nb, n))
+
+
 def t_smpref(e):
     """Stock audio unchanged by the sample skip: BD on PLAITS and SD on its stock machine, the slots filled, SMPL D up on
     both, both trigged; the mixer's output ring (4 blocks) and SD's S read 2, 50 and 100M after the trig are written to
@@ -1923,7 +1950,7 @@ TESTS = {"smplpage_u1": t_smplpage_u1, "base": t_base,"exciter": t_exciter, "var
          "freshtrig": t_freshtrig, "smplayer": t_smplayer, "installfail": t_installfail, "shortpart": t_shortpart, "kitguard": t_kitguard,
          "smpvoices": t_smpvoices, "smpnoise": t_smpnoise, "smpswitch": t_smpswitch, "smpseq": t_smpseq, "smplong": t_smplong,
          "smpcpu": t_smpcpu, "smpref": t_smpref,
-         "smpshared": t_smpshared, "smpall": t_smpall}
+         "smpshared": t_smpshared, "smpall": t_smpall, "mixgate": t_mixgate}
 
 
 def main():

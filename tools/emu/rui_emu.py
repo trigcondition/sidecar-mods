@@ -665,6 +665,62 @@ def t_qperf_flag_moved_since_boot(e):
           all(a[1] != b[1] for a, b in zip(q, q[1:])), q)
 
 
+BLK_COUNT = 0x419ca2ac       # the OS's audio block counter (1500 a second; re/symbols.toml audio_block_count)
+KEY_STATE = 0x418d1344       # the panel key state's long with group 6 (FUNC: 0x00002000) [re/os: panel_key_state]
+
+
+def peek_words(r, addr):
+    """DTBOOT_PEEK's word at each status line: [u32]"""
+    return [int(x, 16) for x in re.findall(rf"\[{addr:08x}\]=([0-9a-f]{{8}})", r["out"])]
+
+
+def t_qpgate(e):
+    """The audio interrupt's entry handler (rui_render_in) behind its gate: with the hello done and the pot, FUNC, the
+    macros and the mute still, the QUICK PERF compare (and the rest of the handler) is not entered every block: only at
+    its look every 256 blocks (the freeze probe's) and when something woke it. The pot's store (the panel parser's
+    exit) wakes it in the same block, so a move's first report is not later than before the gate: the block the store
+    is seen in, or the next. FUNC the same. A second after the last panel message the gate is 0 again."""
+    slow = e.syms.get("rytm-0026-remote-ui:rin_slow") or e.sym("rui_render_in")
+    gl = e.syms.get("rytm-sidecar:hook_gate")
+    cnt = lambda r: r["status"][-1][2].get(slow, -1) if r["status"] else -1   # noqa: E731
+    gate = lambda r: None if gl is None else e.peek(r["snap"], gl + 2, 1)[0]   # noqa: E731
+    r = e.run("qpg-idle", 4000, [], script=[], counts=(slow,))
+    n, q = cnt(r), qps(r)
+    print(f"    a host, nothing touched, 4 s: the handler's body {n} times, {len(q)} 0E report(s), gate {gate(r)}")
+    check("qpgate: a host, nothing touched, 4 s: the hello's one 0E report", len(q) == 1, q)
+    check("qpgate: the handler's body ran at its looks and wakes only (under 100 times; every block is 6000)",
+          0 < n < 100, n)
+    check("qpgate: its gate byte (hook_gate + 2) is 0 at the end", gate(r) == 0, gate(r))
+    a_sent = e.sym("qp") + 40
+    r = e.run("qpg-move", 3200, [(2000, "press", "FUNC", 300)], script=[], counts=(slow,),
+              extra=["--qperf", f"100@{e.at(1500)}", "--every", "0.05M"],
+              env=dict(DTBOOT_PEEK=f"{QP_POS:x},{BLK_COUNT:x},{a_sent:x},{KEY_STATE:x}"))
+    pos, bl, sent, ks = (peek_words(r, a) for a in (QP_POS, BLK_COUNT, a_sent, KEY_STATE))
+    ln = min(len(pos), len(bl), len(sent), len(ks))
+
+    def lat(i1):
+        """blocks from line i1 (an input changed) to the next report"""
+        if i1 is None:
+            return None
+        i2 = next((i for i in range(i1, ln) if sent[i] != sent[max(i1 - 1, 0)]), None)
+        return None if i2 is None else bl[i2] - bl[i1]
+    ip = next((i for i in range(ln) if pos[i] == 100), None)
+    ifn = next((i for i in range(ip or 0, ln) if ks[i] & 0x2000), None)
+    ifr = next((i for i in range(ifn or ln, ln) if not ks[i] & 0x2000), None)
+    lp, lf, lr = lat(ip), lat(ifn), lat(ifr)
+    q, n = qps(r), cnt(r)
+    print(f"    the pot to 100: its report {lp} block(s) after the store; FUNC down {lf}, up {lr}; "
+          f"{[(x['pos'], x['flags']) for _, x in q]}; the body {n} times; gate {gate(r)}")
+    check("qpgate: the pot moved: its 0E in the block the store is seen in or the next (no later than before the gate)",
+          lp is not None and 0 <= lp <= 1, lp)
+    check("qpgate: FUNC down and up: each reported within a block too", lf is not None and 0 <= lf <= 1 and
+          lr is not None and 0 <= lr <= 1, (lf, lr))
+    check("qpgate: the reports: the hello's, pos 100 (moved), FUNC held, FUNC released",
+          [(x["pos"], x["flags"] & 3) for _, x in q] == [(0, 0), (100, 2), (100, 3), (100, 2)], q)
+    check("qpgate: the body ran only around the panel's messages (under 900 times in 3.2 s; every block is 4800), "
+          "the gate 0 a second after the last", 0 < n < 900 and gate(r) == 0, (n, gate(r)))
+
+
 def t_scene_report(e):
     """0F <n>: the hello's (0, none); CC 92 = 3 on the auto channel (DIN): 3; SCNE (a tap: scene mode), then SD: 2;
     CC 92 = 0: 0. (SCNE held + a pad selects nothing [measured, stock].)"""
@@ -950,7 +1006,7 @@ def t_boot(e):
           h and all(t >= h[0]["t"] for t in a), (t_cmd, h[:1], a))
 
 
-TESTS = dict(frame=t_frame, kill=t_kill, escape=t_escape, noread=t_noread, full=t_full, cost=t_cost, pass_=t_pass, splash=t_splash,
+TESTS = dict(qpgate=t_qpgate, frame=t_frame, kill=t_kill, escape=t_escape, noread=t_noread, full=t_full, cost=t_cost, pass_=t_pass, splash=t_splash,
              qperf_report_sweep=t_qperf_report_sweep, qperf_flag_moved_since_boot=t_qperf_flag_moved_since_boot,
              scene_report=t_scene_report, host_cmd_mute_toggles_only_differing=t_host_cmd_mute,
              host_cmd_scene=t_host_cmd_scene, host_cmd_perf=t_host_cmd_perf, host_cmd_ack=t_host_cmd_ack,

@@ -113,7 +113,7 @@ SPLITS = {
         (["variants", "unused", "junopat", "menu", "load", "window", "taglock", "tagname", "untagged", "install",
           "tagkit1", "freshtrig"], 486),
         (["smplpage_u1", "smplayer", "smpvoices", "smpnoise", "smpswitch", "smpseq", "smplong", "smpcpu", "smpref",
-          "smpshared", "smpall"], 552),   # the sample-layer tests (0.5.2): the table missed them, so us ran as one process (2,661 s)
+          "smpshared", "smpall", "mixgate"], 580),   # the sample-layer tests (0.5.2): the table missed them, so us ran as one process (2,661 s)
     ],
     "sfu": [
         (["labels", "locks", "pretick", "save", "stock"], 560),   # stock reads save's (and locks') result: same shard
@@ -137,7 +137,7 @@ SPLITS = {
         (["savereload", "fill", "pause", "stock", "rec", "state", "scale", "dirty", "freezeprobe", "trktrig", "trkyes",
           "playmode", "disp", "seqpage", "upcombo", "upseq", "fillwrite", "fillpersist", "fillqueue", "otherplay_live",
           "otherprobe"], 442),
-        (["recleds", "jump", "ticks", "switch", "mode", "solo", "hello", "pin", "pinvel", "edits", "seqedit", "fetch",
+        (["pingate", "recleds", "jump", "ticks", "switch", "mode", "solo", "hello", "pin", "pinvel", "edits", "seqedit", "fetch",
           "fetchrace", "noreload", "yestime", "trkfx", "lockkeys", "yes", "trigkey", "trkpad", "otherplay",
           "otherfm", "bankcopy"], 455),   # (bankcopy's seconds added)
     ],
