@@ -424,6 +424,8 @@ static uint32_t txsx_test_end, txsx_test_on;
    and looks at the state after, setting it again when something is there: a wake is never lost. */
 extern volatile uint8_t hook_gate[16];
 #define G_PMO hook_gate[1]           /* pmo_lfo_det: pmo_pre / pmo_post (pm) */
+#define G_PIN hook_gate[3]           /* pin_det: pin_frame (the analog pin): a track pinned, a voice pinned last block
+                                        or closing */
 #define SQ_BLK (*(const volatile uint32_t *)0x419ca2acu)   /* the OS's audio block counter: +1 a block in the audio
                                         interrupt, after every hook of this mod in that block (so one value a block) */
 #define FP_TCB (*(volatile uint32_t *)0x42f67924u)   /* the running task's TCB [code, 0x40000418 / 0x4000044a] */
@@ -2112,10 +2114,14 @@ void sq_end(void) {
 #define PIN_ATKTAB    ((const uint32_t *)0x401ee76cu)   /* its ATK rates [code: 0x40109ae2] */
 void pin_frame(uint8_t *f);
 void pin_frame(uint8_t *f) {
-  uint32_t m = pin.mask, sil = pin.silent, now = 0, v, t0 = TIMER, dt;
+  uint32_t m, sil, now = 0, v, t0, dt;
   if ((uint32_t)f != 0x800063c0u) return;   /* the voices' frame only (other callers send test / calibration frames) */
-  pin.calls++;
+  G_PIN = 0;                           /* the gate: the byte first, then the mask a 2E may have written meanwhile */
+  __asm__ volatile("" ::: "memory");
+  m = pin.mask; sil = pin.silent;
+  pin.calls++;                         /* (calls with the gate set: pin_det does not come here while it is 0) */
   if (!m && !pin.was && !pin.closing) return;
+  t0 = TIMER;
   if (!pin.decay) {                    /* the amp consumer's own encodings [code: 0x40109ae2..0x40109b9c] */
     pin.decay = (PIN_DECTAB[40] & 0xfffffu) | 0xb0100000u;
     pin.attack = (PIN_ATKTAB[0] & 0xfffffu) | 0xb0000000u;
@@ -2163,6 +2169,7 @@ void pin_frame(uint8_t *f) {
   }
   if (now) pin.blocks++;
   pin.was = now;
+  if (m | now | pin.closing) G_PIN = 1;   /* work next block too: pinned, or a voice still closing */
   dt = TIMER - t0;
   if (dt > pin.isr_max) pin.isr_max = dt;
 }
@@ -2330,6 +2337,7 @@ static void sq_tick(void) {
       sq.mask = ((uint32_t)q[0] | (uint32_t)q[1] << 7) & 0xfffu;
       sq.ticks = sq.mask | (((uint32_t)q[3] | (uint32_t)q[4] << 7) & 0xfffu);
       pin.mask = ((q[2] & 4) ? 0 : sq.mask) | (((uint32_t)q[5] | (uint32_t)q[6] << 7) & 0xfffu);   /* 1033 */
+      G_PIN = 1;                       /* after the mask: pin_frame looks at the next voice frame */
       if (!sq.on || (q[2] & 2)) { sq.owed = Q_ALL; sq.resyncs++; ed.sc_owed = 0x1fffu; ed.fill_owed = 1; }   /* 1033: + SCALE, FILL */
       sq.on = 1;
     }
@@ -2411,6 +2419,7 @@ static void sq_forget(void) {
   sq.mask = 0;
   pin.mask = 0;                        /* 1033: every pinned voice closes (the transport hook's closing) */
   pin.silent = 0;
+  G_PIN = 1;                           /* pin_frame looks once (and keeps the gate while a voice closes) */
   sq.ticks = 0;
   sq.owed = 0;
   sq.mode = 0;
@@ -5596,9 +5605,12 @@ __asm__(
     "  .globl pin_det\n"
     "  .align 2\n"
     "pin_det:\n"
+    "  tst.b hook_gate+3\n"       /* the gate (G_PIN): nothing pinned, nothing closing: the displaced pair alone */
+    "  beq.s 1f\n"
     "  move.l 4(%sp),-(%sp)\n"
     "  jsr pin_frame\n"
     "  addq.l #4,%sp\n"
+    "1:\n"
     "  .short 0x4fef,0xffec,0x7001\n"
     "  jmp 0x4007a53e\n");
 
