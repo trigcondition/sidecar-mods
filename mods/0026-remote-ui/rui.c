@@ -597,22 +597,54 @@ void rin_slow(void) {
   if (rin.linger) { rin.linger--; keep = 1; }
   if (keep && !G_RIN) G_RIN = 1;
 }
+/* The three gated stubs back to back, from a 16-byte boundary: with every gate 0 a block runs 58 bytes of them, in four
+   code lines (apart they were seven), and reads one data line (hook_gate; the OS counter's line is the OS's own later
+   in the block). The paths with work are out of line behind them. */
 __asm__(
     "  .text\n"
-    "  .globl rui_render_in\n"
-    "  .align 2\n"
-    /* core's ev_render_in call (the audio interrupt's entry, every block): the gate byte, then the OS block
+    "  .balign 16\n"
+    "  .globl rui_render_in, pmo_lfo_det, pin_det\n"
+    /* core's ev_render_in call (the audio interrupt's entry, every block): the gate byte (G_RIN), then the OS block
        counter's low byte (the look every 256th block; the counter is the OS's own, read here before its increment
        later in the same interrupt); neither: back to core at once */
     "rui_render_in:\n"
     "  tst.b hook_gate+2\n"
-    "  bne.s 1f\n"
+    "  bne.s 9f\n"
     "  tst.b 0x419ca2ac+3\n"
-    "  bne.s 2f\n"
-    "1:\n"
-    "  jmp rin_slow\n"
-    "2:\n"
+    "  beq.s 9f\n"
     "  rts\n"
+    /* the audio interrupt's `jsr lfo_block` (0x40120fae, 6 B; its argument on the stack). The gate (G_PMO) 0: pm has
+       nothing this block: the stock call alone, returning straight to the site's next instruction. Else S-pre, the
+       LFO with its argument, S-post, back to its `addq.l #4,%sp` (0x40120fb4). d0 / d1 / a0 / a1 are a call's
+       scratch there. */
+    "pmo_lfo_det:\n"
+    "  tst.b hook_gate+1\n"
+    "  bne.s 8f\n"
+    "  pea 0x40120fb4\n"
+    "  jmp 0x4009e790\n"
+    /* 1033: the transport entry's detour (0x4007a538, registry: `lea %sp@(-20),%sp; moveq #1,%d0`, 6 B, nothing
+       pc-relative). The gate (G_PIN) 0: nothing pinned, nothing closing: the two displaced instructions and
+       0x4007a53e. Else pin_frame(frame) from its argument first. */
+    "pin_det:\n"
+    "  tst.b hook_gate+3\n"
+    "  bne.s 7f\n"
+    "6:\n"
+    "  .short 0x4fef,0xffec,0x7001\n"
+    "  jmp 0x4007a53e\n"
+    "9:\n"
+    "  jmp rin_slow\n"
+    "8:\n"
+    "  jsr pmo_pre\n"
+    "  move.l (%sp),-(%sp)\n"
+    "  jsr 0x4009e790\n"
+    "  addq.l #4,%sp\n"
+    "  jsr pmo_post\n"
+    "  jmp 0x40120fb4\n"
+    "7:\n"
+    "  move.l 4(%sp),-(%sp)\n"
+    "  jsr pin_frame\n"
+    "  addq.l #4,%sp\n"
+    "  bra.s 6b\n"
     /* the panel receiver's exit for a finished message (0x400824bc, registry: `moveq #1,%d6; move.b %d6,<its idle
        flag>`, 8 B; a header byte leaves by 0x400824c4 and never comes here): every key, knob, pad and QUICK PERF pot
        message has been stored by now (the pot's position by the kind-4 case, a key's state by the button driver), so
@@ -4972,22 +5004,9 @@ static void pmo_tick(void) {
 }
 __asm__(
     "  .text\n"
-    "  .globl pmo_lfo_det, pmo_vel_det\n"
+    "  .globl pmo_vel_det\n"
     "  .align 2\n"
-    /* the audio interrupt's `jsr lfo_block` (0x40120fae, 6 B; its argument on the stack): S-pre, the LFO with its
-       argument, S-post, back to its `addq.l #4,%sp` (0x40120fb4). d0 / d1 / a0 / a1 are a call's scratch there. */
-    "pmo_lfo_det:\n"
-    "  tst.b hook_gate+1\n"       /* the gate (G_PMO): pm has nothing this block: the stock call alone, returning */
-    "  bne.s 1f\n"                /* straight to the site's next instruction (its argument is on the stack) */
-    "  pea 0x40120fb4\n"
-    "  jmp 0x4009e790\n"
-    "1:\n"
-    "  jsr pmo_pre\n"
-    "  move.l (%sp),-(%sp)\n"
-    "  jsr 0x4009e790\n"
-    "  addq.l #4,%sp\n"
-    "  jsr pmo_post\n"
-    "  jmp 0x40120fb4\n"
+    /* (pmo_lfo_det, the audio interrupt's `jsr lfo_block` detour: with the gated stubs, after rin_slow) */
     "  .align 2\n"
     /* trig_fire where the velocity is final (0x4009afa0, 6 B: `movel %sp@(60),%d0; addal %a2,%a3`): d0 =
        pmo_vel(track 92(sp), velocity 60(sp)) after the two displaced instructions; the step's own velocity 72(sp)
@@ -5669,21 +5688,7 @@ __asm__(
     "  jmp 0x400ae61c\n"
     );
 
-/* 1033: the transport entry's detour (0x4007a538, registry: `lea %sp@(-20),%sp; moveq #1,%d0`, 6 B, nothing
-   pc-relative): pin_frame(frame) from its argument, then the two displaced instructions and 0x4007a53e. */
-__asm__(
-    "  .text\n"
-    "  .globl pin_det\n"
-    "  .align 2\n"
-    "pin_det:\n"
-    "  tst.b hook_gate+3\n"       /* the gate (G_PIN): nothing pinned, nothing closing: the displaced pair alone */
-    "  beq.s 1f\n"
-    "  move.l 4(%sp),-(%sp)\n"
-    "  jsr pin_frame\n"
-    "  addq.l #4,%sp\n"
-    "1:\n"
-    "  .short 0x4fef,0xffec,0x7001\n"
-    "  jmp 0x4007a53e\n");
+/* (1033: pin_det, the transport entry's detour at 0x4007a538: with the gated stubs, after rin_slow) */
 
 /* ---- 1052: the project slot reports (4B; rytm-teensy docs/superpowers/specs/2026-10-27-project-slot-keys-design.md) -----
  * The Sidecar keys a project's files by the Rytm's project slot (128 fixed slots, no ID inside a project: the slot is the

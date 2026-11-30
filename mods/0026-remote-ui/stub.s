@@ -21,17 +21,39 @@
 	.globl ux
 .set ux, RAM_RUI_UX
 	  .text
-  .globl rui_render_in
-  .align 2
+  .balign 16
+  .globl rui_render_in, pmo_lfo_det, pin_det
 rui_render_in:
   tst.b hook_gate+2
-  bne.s 1f
+  bne.s 9f
   tst.b 0x419ca2ac+3
-  bne.s 2f
-1:
-  jmp rin_slow
-2:
+  beq.s 9f
   rts
+pmo_lfo_det:
+  tst.b hook_gate+1
+  bne.s 8f
+  pea 0x40120fb4
+  jmp 0x4009e790
+pin_det:
+  tst.b hook_gate+3
+  bne.s 7f
+6:
+  .short 0x4fef,0xffec,0x7001
+  jmp 0x4007a53e
+9:
+  jmp rin_slow
+8:
+  jsr pmo_pre
+  move.l (%sp),-(%sp)
+  jsr 0x4009e790
+  addq.l #4,%sp
+  jsr pmo_post
+  jmp 0x40120fb4
+7:
+  move.l 4(%sp),-(%sp)
+  jsr pin_frame
+  addq.l #4,%sp
+  bra.s 6b
   .globl rin_panel_det
 rin_panel_det:
   moveq #1,%d6
@@ -158,20 +180,8 @@ ms_knob_det:
   jmp 0x4003ac56
 
 	  .text
-  .globl pmo_lfo_det, pmo_vel_det
+  .globl pmo_vel_det
   .align 2
-pmo_lfo_det:
-  tst.b hook_gate+1
-  bne.s 1f
-  pea 0x40120fb4
-  jmp 0x4009e790
-1:
-  jsr pmo_pre
-  move.l (%sp),-(%sp)
-  jsr 0x4009e790
-  addq.l #4,%sp
-  jsr pmo_post
-  jmp 0x40120fb4
   .align 2
 pmo_vel_det:
   move.l 60(%sp),%d0
@@ -675,19 +685,6 @@ ed_tsave_det:
 ed_tsave_orig:
   .short 0x4fef,0xffe8,0x48d7,0x3c0c
   jmp 0x400ae61c
-
-	  .text
-  .globl pin_det
-  .align 2
-pin_det:
-  tst.b hook_gate+3
-  beq.s 1f
-  move.l 4(%sp),-(%sp)
-  jsr pin_frame
-  addq.l #4,%sp
-1:
-  .short 0x4fef,0xffec,0x7001
-  jmp 0x4007a53e
 
 	  .text
   .globl pj_write_det, pj_delete_det, pj_copy_det, pj_save_det, pj_act_det
@@ -3147,7 +3144,7 @@ pj_push:
 	move.l 20(%sp),%d1
 	move.l 24(%sp),%a1
 #APP
-| 5755 "rui.c" 1
+| 5760 "rui.c" 1
 	tas pj+136
 	smi %d2
 | 0 "" 2
@@ -7444,7 +7441,7 @@ isr_send:
 	rts
 .L1242:
 #APP
-| 1973 "rui.c" 1
+| 2005 "rui.c" 1
 	move.w %sr,%d0
 | 0 "" 2
 #NO_APP
@@ -7457,7 +7454,7 @@ isr_send:
 	and.l #63743,%d0
 	or.l #1280,%d0
 #APP
-| 1977 "rui.c" 1
+| 2009 "rui.c" 1
 	move.w %d0,%sr
 | 0 "" 2
 #NO_APP
@@ -7466,7 +7463,7 @@ isr_send:
 	jeq .L1245
 .L1247:
 #APP
-| 1982 "rui.c" 1
+| 2014 "rui.c" 1
 	move.w %d2,%sr
 | 0 "" 2
 #NO_APP
@@ -7490,7 +7487,7 @@ isr_send:
 	move.l %d1,-(%sp)
 	jsr 1073752544
 #APP
-| 1982 "rui.c" 1
+| 2014 "rui.c" 1
 	move.w %d2,%sr
 | 0 "" 2
 #NO_APP
@@ -8019,7 +8016,7 @@ sq_fire:
 	moveq #127,%d0
 .L1364:
 #APP
-| 1973 "rui.c" 1
+| 2005 "rui.c" 1
 	move.w %sr,%d1
 | 0 "" 2
 #NO_APP
@@ -8032,7 +8029,7 @@ sq_fire:
 	and.l #63743,%d1
 	or.l #1792,%d1
 #APP
-| 1977 "rui.c" 1
+| 2009 "rui.c" 1
 	move.w %d1,%sr
 | 0 "" 2
 #NO_APP
@@ -8044,7 +8041,7 @@ sq_fire:
 	addq.l #1,sq+380
 .L1368:
 #APP
-| 1982 "rui.c" 1
+| 2014 "rui.c" 1
 	move.w %d4,%sr
 | 0 "" 2
 #NO_APP
@@ -10212,7 +10209,7 @@ rui_tick:
 	tst.l st
 	jne .L1789
 #APP
-| 2895 "rui.c" 1
+| 2927 "rui.c" 1
 	.if RAM_RUI_SHADOW_SIZE < 1024
 .error "registry buffer RUI_SHADOW is too small"
 .endif
@@ -10223,7 +10220,7 @@ rui_tick:
 	lea ram_zero,%a2
 	jsr (%a2)
 #APP
-| 2895 "rui.c" 1
+| 2927 "rui.c" 1
 	.if RAM_RUI_STAGING_SIZE < 1024
 .error "registry buffer RUI_STAGING is too small"
 .endif
@@ -10233,7 +10230,7 @@ rui_tick:
 	pea staging
 	jsr (%a2)
 #APP
-| 2895 "rui.c" 1
+| 2927 "rui.c" 1
 	.if RAM_RUI_COMP_SIZE < 1024
 .error "registry buffer RUI_COMP is too small"
 .endif
@@ -10243,7 +10240,7 @@ rui_tick:
 	pea comp
 	jsr (%a2)
 #APP
-| 2895 "rui.c" 1
+| 2927 "rui.c" 1
 	.if RAM_RUI_COMP_IN_SIZE < 1024
 .error "registry buffer RUI_COMP_IN is too small"
 .endif
@@ -10253,7 +10250,7 @@ rui_tick:
 	pea comp_in
 	jsr (%a2)
 #APP
-| 2896 "rui.c" 1
+| 2928 "rui.c" 1
 	.if RAM_RUI_TXT_ST_SIZE < 2816
 .error "registry buffer RUI_TXT_ST is too small"
 .endif
@@ -10264,7 +10261,7 @@ rui_tick:
 	pea txt_st
 	jsr (%a2)
 #APP
-| 2896 "rui.c" 1
+| 2928 "rui.c" 1
 	.if RAM_RUI_TXT_SH_SIZE < 2816
 .error "registry buffer RUI_TXT_SH is too small"
 .endif
@@ -10274,7 +10271,7 @@ rui_tick:
 	pea txt_sh
 	jsr (%a2)
 #APP
-| 2896 "rui.c" 1
+| 2928 "rui.c" 1
 	.if RAM_RUI_TXT_TL_SIZE < 2816
 .error "registry buffer RUI_TXT_TL is too small"
 .endif
@@ -10284,7 +10281,7 @@ rui_tick:
 	pea txt_tl
 	jsr (%a2)
 #APP
-| 2896 "rui.c" 1
+| 2928 "rui.c" 1
 	.if RAM_RUI_UX_SIZE < 3968
 .error "registry buffer RUI_UX is too small"
 .endif
