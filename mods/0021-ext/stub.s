@@ -33,15 +33,17 @@ ext_pvt:
 	  .section .us1,"ax"
   .globl ext_mix_det
 ext_mix_det:
+  tst.b hook_gate
+  beq.s 1f
   jsr ext_smute_apply
-  jsr 0x4010ea2c
+1:jsr 0x4010ea2c
   jmp 0x40121234
 
 	  .section .us1,"ax"
   .globl ext_sr_mac
 ext_sr_mac:
   movel %sp@(88),%d1
-  mvzb ext_smute,%d0
+  mvzb hook_gate,%d0
   btst %d1,%d0
   bnes 1f
   movel %a3@(12),%d5
@@ -51,7 +53,7 @@ ext_sr_mac:
   .globl ext_sr_filt
 ext_sr_filt:
   movel %sp@(88),%d1
-  mvzb ext_smute,%d0
+  mvzb hook_gate,%d0
   btst %d1,%d0
   bnes 2f
   lea %a3@(44),%a0
@@ -1652,7 +1654,7 @@ us_kit_sound:
 us_untag:
 	move.l %d2,-(%sp)
 #APP
-| 2180 "ext.c" 1
+| 2187 "ext.c" 1
 	move.w %sr,%d2
 	move.l %d2,%d1
 	ori.l #0x0700,%d1
@@ -1687,7 +1689,7 @@ us_untag:
 	clr.b (%a0)
 .L225:
 #APP
-| 2188 "ext.c" 1
+| 2195 "ext.c" 1
 	move.w %d2,%sr
 | 0 "" 2
 #NO_APP
@@ -3747,7 +3749,7 @@ us_defaults:
 	move.b 6(%a2),%d3
 .L619:
 #APP
-| 2209 "ext.c" 1
+| 2216 "ext.c" 1
 	move.w %sr,%d5
 	move.l %d5,%d1
 	ori.l #0x0700,%d1
@@ -3767,7 +3769,7 @@ us_defaults:
 	move.b %d1,1(%a6,%d0.l)
 .L620:
 #APP
-| 2214 "ext.c" 1
+| 2221 "ext.c" 1
 	move.w %d5,%sr
 | 0 "" 2
 #NO_APP
@@ -3791,7 +3793,7 @@ us_defaults:
 	cmp.l %a4,%a5
 	jne .L623
 #APP
-| 2243 "ext.c" 1
+| 2250 "ext.c" 1
 	move.w %sr,%d3
 	move.l %d3,%d1
 	ori.l #0x0700,%d1
@@ -3823,7 +3825,7 @@ us_defaults:
 	move.b %d6,1(%a0)
 .L624:
 #APP
-| 2251 "ext.c" 1
+| 2258 "ext.c" 1
 	move.w %d3,%sr
 | 0 "" 2
 #NO_APP
@@ -3851,7 +3853,7 @@ md_store.constprop.0:
 	addq.l #1,%d0
 	move.b %d0,md_wr
 #APP
-| 3019 "ext.c" 1
+| 3026 "ext.c" 1
 	move.w %sr,%d0
 	move.l %d0,%d1
 	ori.l #0x0700,%d1
@@ -3871,7 +3873,7 @@ md_store.constprop.0:
 	jne .L635
 	move.l %a2,%d1
 #APP
-| 3027 "ext.c" 1
+| 3034 "ext.c" 1
 	move.w %d1,%sr
 | 0 "" 2
 #NO_APP
@@ -3922,7 +3924,7 @@ md_store.constprop.0:
 	addq.l #1,%a0
 	move.b #77,(%a0)
 #APP
-| 3027 "ext.c" 1
+| 3034 "ext.c" 1
 	move.w %d1,%sr
 | 0 "" 2
 #NO_APP
@@ -3973,7 +3975,7 @@ md_store.constprop.0:
 	cmp.l %a2,%d0
 	jne .L643
 #APP
-| 3031 "ext.c" 1
+| 3038 "ext.c" 1
 	move.w %sr,%d0
 	move.l %d0,%d1
 	ori.l #0x0700,%d1
@@ -3995,7 +3997,7 @@ md_store.constprop.0:
 .L644:
 	move.l %a2,%d0
 #APP
-| 3033 "ext.c" 1
+| 3040 "ext.c" 1
 	move.w %d0,%sr
 | 0 "" 2
 #NO_APP
@@ -4139,7 +4141,7 @@ md_tick.constprop.0:
 	cmp.l %d0,%d7
 	jne .L668
 #APP
-| 3081 "ext.c" 1
+| 3088 "ext.c" 1
 	move.w %sr,%d7
 	move.l %d7,%d1
 	ori.l #0x0700,%d1
@@ -4171,7 +4173,7 @@ md_tick.constprop.0:
 	move.w %d0,(%a0,%d6.l*2)
 .L670:
 #APP
-| 3086 "ext.c" 1
+| 3093 "ext.c" 1
 	move.w %d7,%sr
 | 0 "" 2
 #NO_APP
@@ -4450,7 +4452,7 @@ dsp_descriptors2:
 	lea (16,%sp),%sp
 	move.l %d0,1076396832
 #APP
-| 850 "ext.c" 1
+| 855 "ext.c" 1
 	movel #P_DIAG,%d0
 | 0 "" 2
 #NO_APP
@@ -4608,9 +4610,9 @@ ext_layer_kept:
 	.type	ext_smute_apply, @function
 ext_smute_apply:
 	clr.b %d1
-	mvz.b ext_smute,%d0
+	mvz.b hook_gate,%d0
 	move.l %d2,-(%sp)
-	move.b %d1,ext_smute
+	move.b %d1,hook_gate
 	move.l #-536864258,%d1
 .L742:
 	tst.l %d0
@@ -4738,10 +4740,10 @@ ext_render_body:
 	cmp.l %d0,%d1
 	jcs .L755
 	mov3q.l #1,%d0
-	move.b ext_smute,%d1
+	move.b hook_gate,%d1
 	lsl.l %d2,%d0
 	or.l %d1,%d0
-	move.b %d0,ext_smute
+	move.b %d0,hook_gate
 .L755:
 	move.w %d2,%d5
 	mvz.b -81(%fp),%d7
@@ -6648,7 +6650,7 @@ ext_steps:
 	cmp.l #444,%d1
 	jne .L1141
 #APP
-| 2666 "ext.c" 1
+| 2673 "ext.c" 1
 	movel #P_DIAG,%d0
 | 0 "" 2
 #NO_APP
@@ -6893,11 +6895,12 @@ us_ar:
 	.size	us_tag, 26
 us_tag:
 	.zero	26
-	.globl	ext_smute
-	.type	ext_smute, @object
-	.size	ext_smute, 1
-ext_smute:
-	.zero	1
+	.globl	hook_gate
+	.align	16
+	.type	hook_gate, @object
+	.size	hook_gate, 16
+hook_gate:
+	.zero	16
 	.section	.usd
 	.type	us_flag_tab, @object
 	.size	us_flag_tab, 18
@@ -9562,7 +9565,7 @@ dsp_descriptors2:
 	jsr (%a2)
 	lea (16,%sp),%sp
 #APP
-| 850 "ext.c" 1
+| 855 "ext.c" 1
 	movel #P_DIAG,%d0
 | 0 "" 2
 #NO_APP

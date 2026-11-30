@@ -146,7 +146,12 @@ struct ext_voice {
 __attribute__((section(".exts"))) struct ext_voice ext_state[8];
 #define SGAIN(v) ((volatile int32_t *)(0x80007000u + 8u * (v)))
 #if EXT_SLOTS
-extern volatile uint8_t ext_smute;   /* voices whose sample layer (S) ext_mix_det zeroes before this block's mix */
+/* The per-block hooks' gate line (design.md "Per-block gates"): 16 bytes on a 16-byte boundary (one cache line of the
+   V4e), every byte "this hook has work this block"; 0 = the hook's stub runs the stock code only. Byte 0 is ext_smute
+   (the voices whose sample layer (S) ext_mix_det zeroes before this block's mix); bytes 1..3 are 0026's (its stubs
+   read them: PMO, RIN, PIN); the rest is free. In .usr: zero at every boot. */
+extern volatile uint8_t hook_gate[16];
+#define ext_smute hook_gate[0]
 #endif
 
 static void ext_project(void);
@@ -1427,7 +1432,7 @@ US1 int32_t ext_layer_kept(int32_t vb, int32_t voice) {
    fixed weight, so SGAIN = 0 never muted it. The mixer's call (0x4012122e, `jsr 0x4010ea2c`, its one argument pushed)
    is detoured here: S of every voice ext_render marked this block is zeroed, then the mixer runs and the interrupt
    resumes after the call. The marks are this block's: a voice that leaves a Sidecar machine is not marked again. */
-USR volatile uint8_t ext_smute;
+USR volatile uint8_t hook_gate[16] __attribute__((aligned(16)));   /* [0] = ext_smute */
 US1 void ext_smute_apply(void) {
   uint32_t m = ext_smute, v, i;
   ext_smute = 0;
@@ -1439,8 +1444,10 @@ __asm__(
     "  .section .us1,\"ax\"\n"
     "  .globl ext_mix_det\n"
     "ext_mix_det:\n"            /* reached by a jmp: (sp) = the mixer's argument */
+    "  tst.b hook_gate\n"       /* the gate: no voice marked this block (ext_smute 0): the mixer alone */
+    "  beq.s 1f\n"
     "  jsr ext_smute_apply\n"   /* d0/d1/a0/a1 only, which the mixer's call clobbers anyway */
-    "  jsr 0x4010ea2c\n"        /* the displaced call, its argument still on the stack */
+    "1:jsr 0x4010ea2c\n"        /* the displaced call, its argument still on the stack */
     "  jmp 0x40121234\n");
 
 /* 0.5.2 sample skip: the stock sample player does no work for those voices. sample_render (0x4011c64c) runs every voice
@@ -1455,7 +1462,7 @@ __asm__(
     "  .globl ext_sr_mac\n"
     "ext_sr_mac:\n"                 /* 0x4011cbae, before the resampler; d0/d1 are free here */
     "  movel %sp@(88),%d1\n"
-    "  mvzb ext_smute,%d0\n"
+    "  mvzb hook_gate,%d0\n"
     "  btst %d1,%d0\n"
     "  bnes 1f\n"
     "  movel %a3@(12),%d5\n"        /* the displaced pair */
@@ -1465,7 +1472,7 @@ __asm__(
     "  .globl ext_sr_filt\n"
     "ext_sr_filt:\n"                /* 0x4011ccda, before the filter; d0/d1 are free here */
     "  movel %sp@(88),%d1\n"
-    "  mvzb ext_smute,%d0\n"
+    "  mvzb hook_gate,%d0\n"
     "  btst %d1,%d0\n"
     "  bnes 2f\n"
     "  lea %a3@(44),%a0\n"          /* the displaced pair */
