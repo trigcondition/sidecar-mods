@@ -692,33 +692,39 @@ def t_qpgate(e):
           0 < n < 100, n)
     check("qpgate: its gate byte (hook_gate + 2) is 0 at the end", gate(r) == 0, gate(r))
     a_sent = e.sym("qp") + 40
-    r = e.run("qpg-move", 3200, [(2000, "press", "FUNC", 300)], script=[], counts=(slow,),
-              extra=["--qperf", f"100@{e.at(1500)}", "--every", "0.05M"],
+    # eight moves 150 ms apart (past the 100 ms the handler lingers after a panel message, so each is a fresh wake), at
+    # odd phases against the audio block; then FUNC down and up
+    moves = [(1500 + 150.37 * i, 100 + i) for i in range(8)]
+    r = e.run("qpg-move", 4400, [(3200, "press", "FUNC", 300)], script=[], counts=(slow,),
+              extra=[x for t, v in moves for x in ("--qperf", f"{v}@{e.at(t)}")] + ["--every", "0.05M"],
               env=dict(DTBOOT_PEEK=f"{QP_POS:x},{BLK_COUNT:x},{a_sent:x},{KEY_STATE:x}"))
     pos, bl, sent, ks = (peek_words(r, a) for a in (QP_POS, BLK_COUNT, a_sent, KEY_STATE))
     ln = min(len(pos), len(bl), len(sent), len(ks))
 
     def lat(i1):
-        """blocks from line i1 (an input changed) to the next report"""
+        """the block counter's steps from line i1 (an input's change first seen) to the line the next report is seen
+        in. The report leaves at the audio interrupt's entry and the counter steps later in the same interrupt, so a
+        report in the first block after the change reads 0 or 1 (where the line falls), one a block later 1 or 2."""
         if i1 is None:
             return None
         i2 = next((i for i in range(i1, ln) if sent[i] != sent[max(i1 - 1, 0)]), None)
         return None if i2 is None else bl[i2] - bl[i1]
-    ip = next((i for i in range(ln) if pos[i] == 100), None)
-    ifn = next((i for i in range(ip or 0, ln) if ks[i] & 0x2000), None)
+    lp = [lat(next((i for i in range(ln) if pos[i] == v), None)) for _, v in moves]
+    ifn = next((i for i in range(ln) if ks[i] & 0x2000), None)
     ifr = next((i for i in range(ifn or ln, ln) if not ks[i] & 0x2000), None)
-    lp, lf, lr = lat(ip), lat(ifn), lat(ifr)
+    lf, lr = lat(ifn), lat(ifr)
     q, n = qps(r), cnt(r)
-    print(f"    the pot to 100: its report {lp} block(s) after the store; FUNC down {lf}, up {lr}; "
+    print(f"    the pot's 8 moves: reports {lp} block(s) after the store; FUNC down {lf}, up {lr}; "
           f"{[(x['pos'], x['flags']) for _, x in q]}; the body {n} times; gate {gate(r)}")
-    check("qpgate: the pot moved: its 0E in the block the store is seen in or the next (no later than before the gate)",
-          lp is not None and 0 <= lp <= 1, lp)
+    check("qpgate: each move's 0E in the first audio block after its store, as before the gate (the counter's steps "
+          "0 or 1 for every move, 0 for at least one: a block later would never read 0)",
+          all(x is not None and 0 <= x <= 1 for x in lp) and 0 in lp, lp)
     check("qpgate: FUNC down and up: each reported within a block too", lf is not None and 0 <= lf <= 1 and
           lr is not None and 0 <= lr <= 1, (lf, lr))
-    check("qpgate: the reports: the hello's, pos 100 (moved), FUNC held, FUNC released",
-          [(x["pos"], x["flags"] & 3) for _, x in q] == [(0, 0), (100, 2), (100, 3), (100, 2)], q)
-    check("qpgate: the body ran only around the panel's messages (under 900 times in 3.2 s; every block is 4800), "
-          "the gate 0 a second after the last", 0 < n < 900 and gate(r) == 0, (n, gate(r)))
+    check("qpgate: the reports: the hello's, the 8 positions (moved), FUNC held, FUNC released",
+          [(x["pos"], x["flags"] & 3) for _, x in q] == [(0, 0)] + [(v, 2) for _, v in moves] + [(107, 3), (107, 2)], q)
+    check("qpgate: the body ran only around the panel's messages (under 2000 times in 4.4 s; every block is 6600), "
+          "the gate 0 a second after the last", 0 < n < 2000 and gate(r) == 0, (n, gate(r)))
 
 
 def t_scene_report(e):

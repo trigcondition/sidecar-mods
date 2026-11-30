@@ -424,13 +424,27 @@ static uint32_t txsx_test_end, txsx_test_on;
    and looks at the state after, setting it again when something is there: a wake is never lost. */
 extern volatile uint8_t hook_gate[16];
 #define G_PMO hook_gate[1]           /* pmo_lfo_det: pmo_pre / pmo_post (pm) */
+#define G_RIN hook_gate[2]           /* rui_render_in: rin_slow (the QUICK PERF report, the stock SysEx flag's gaps);
+                                        2: set by the panel receiver's exit (rin_panel_det), 1: by anything else */
 #define G_PIN hook_gate[3]           /* pin_det: pin_frame (the analog pin): a track pinned, a voice pinned last block
                                         or closing */
 #define SQ_BLK (*(const volatile uint32_t *)0x419ca2acu)   /* the OS's audio block counter: +1 a block in the audio
                                         interrupt, after every hook of this mod in that block (so one value a block) */
 #define FP_TCB (*(volatile uint32_t *)0x42f67924u)   /* the running task's TCB [code, 0x40000418 / 0x4000044a] */
 #define FP_SLEEP ((void (*)(uint32_t))0x40098c18u)  /* task sleep (0021's US_SLEEP) */
-static struct { volatile uint32_t blocks, tick_blk, ui_tcb, sent_blk, probes, test; } fp __attribute__((aligned(4)));
+/* Per-block gates: the probe no longer counts blocks itself. rui_render_in's stub lets the handler in every 256th audio
+   block (the OS counter's low byte 0: a look, 0.17 s) and fp.looks counts the looks since the UI task last ticked:
+   over FP_LOOKS of them (2.05 s; the report 2.05..2.22 s after the last tick) is "stuck", FP_AGAIN looks between two
+   reports (4.95 s). (looks, sent_look: the fields that were blocks, sent_blk; spare: tick_blk; fp.test stays at + 20.) */
+#define FP_LOOKS 12u
+#define FP_AGAIN 29u
+static struct { volatile uint32_t looks, spare, ui_tcb, sent_look, probes, test; } fp __attribute__((aligned(4)));
+/* rui_render_in's own state (the audio interrupt's, but txsx: the UI task writes it, the interrupt counts it down) */
+#define RIN_LINGER 150u              /* blocks (100 ms) the handler keeps running after a panel message: what the key
+                                        or knob leads to in the UI task (the QUICK PERF mute) is seen per block */
+#define RIN_TXSX   150u              /* blocks it watches the stock SysEx flag after txsx_wait last found it set */
+static struct { uint32_t linger, runs, looks; volatile uint32_t txsx; } rin __attribute__((aligned(4)));
+static void rin_wake(void) { if (!G_RIN) G_RIN = 1; }   /* (a task's: after the state it wants looked at) */
 static void fp_check(void);
 /* 0.5.0 (design.md "0.5.0"): the QUICK PERF knob (2D 01 0E, from the audio interrupt), the Rytm's scene (0F, the UI
    task), the host command (5A, the MIDI task; its 10 answers sent by the UI task). owe_n: the UI task's count of
@@ -560,18 +574,65 @@ _Static_assert(__builtin_offsetof(__typeof__(pmo), rh) == 56 && __builtin_offset
                __builtin_offsetof(__typeof__(pmo), link_drop) == 9228 &&
                __builtin_offsetof(__typeof__(pmo), fad) == 10080 && __builtin_offsetof(__typeof__(pmo), mused) == 10096,
                "pm_emu.py's pmo offsets");
-static void qp_isr(void);
-void rui_render_in(void) {
+static int32_t qp_isr(void);
+/* ev_render_in's handler is the stub rui_render_in (below): it comes here only with the gate set or at a look. The
+   gate byte is cleared first and set again at the end while anything still needs the next block: the QUICK PERF
+   compare holds a change it could not send yet, a panel message was less than RIN_LINGER blocks ago, or txsx_wait is
+   waiting for a gap in a stock dump. Whoever wakes it (the panel receiver's exit, qp_tick, txsx_wait) has written its
+   state before the byte, so the compare below sees it. */
+void rin_slow(void);
+void rin_slow(void) {
+  uint32_t g = G_RIN, keep = 0;
+  G_RIN = 0;
+  __asm__ volatile("" ::: "memory");
+  rin.runs++;
+  if (g & 2) rin.linger = RIN_LINGER;
   if (!TX_SYSEX) txsx_gap = 1;
-  fp.blocks++;
-  if (fp.ui_tcb && fp.blocks - fp.tick_blk > 3000u) fp_check();
-  qp_isr();
+  if (rin.txsx) { rin.txsx--; keep = 1; }
+  if (!(SQ_BLK & 0xffu)) {             /* a look */
+    rin.looks++;
+    if (fp.ui_tcb && ++fp.looks > FP_LOOKS) fp_check();
+  }
+  if (qp_isr()) keep = 1;
+  if (rin.linger) { rin.linger--; keep = 1; }
+  if (keep && !G_RIN) G_RIN = 1;
 }
+__asm__(
+    "  .text\n"
+    "  .globl rui_render_in\n"
+    "  .align 2\n"
+    /* core's ev_render_in call (the audio interrupt's entry, every block): the gate byte, then the OS block
+       counter's low byte (the look every 256th block; the counter is the OS's own, read here before its increment
+       later in the same interrupt); neither: back to core at once */
+    "rui_render_in:\n"
+    "  tst.b hook_gate+2\n"
+    "  bne.s 1f\n"
+    "  tst.b 0x419ca2ac+3\n"
+    "  bne.s 2f\n"
+    "1:\n"
+    "  jmp rin_slow\n"
+    "2:\n"
+    "  rts\n"
+    /* the panel receiver's exit for a finished message (0x400824bc, registry: `moveq #1,%d6; move.b %d6,<its idle
+       flag>`, 8 B; a header byte leaves by 0x400824c4 and never comes here): every key, knob, pad and QUICK PERF pot
+       message has been stored by now (the pot's position by the kind-4 case, a key's state by the button driver), so
+       the gate is set after the state, and the audio block that follows reports it as it did before the gate. d6 is
+       the receiver's own (restored by its epilogue at 0x400824c4); the flags leave as the displaced pair left them
+       (a positive byte moved). */
+    "  .globl rin_panel_det\n"
+    "rin_panel_det:\n"
+    "  moveq #1,%d6\n"
+    "  move.b %d6,0x40285600\n"
+    "  moveq #2,%d6\n"
+    "  move.b %d6,hook_gate+2\n"
+    "  jmp 0x400824c4\n");
 static int32_t txsx_wait(void) {
   int32_t held;
   if (txsx_test_on && (int32_t)(st.ticks - txsx_test_end) >= 0) txsx_test_on = 0;
   held = TX_SYSEX != 0 || txsx_test_on;
   if (!held) { txsx_on = 0; txsx_gap = 0; return 0; }
+  rin.txsx = RIN_TXSX;                 /* the audio interrupt watches the flag's gaps while this waits (and RIN_TXSX */
+  rin_wake();                          /* blocks after the last look here) */
   if (!txsx_on || (txsx_gap && !txsx_test_on)) { txsx_on = 1; txsx_t0 = st.ticks; txsx_gap = 0; }
   if ((int32_t)(st.ticks - txsx_t0) < TXSX_TICKS) return 1;
   txsx_over++;
@@ -2009,9 +2070,9 @@ static void fp_word(uint8_t *o, uint32_t v) {
 }
 static void fp_check(void) {   /* the audio interrupt: the UI task has not ticked for over 2 s */
   uint8_t m[54];
-  uint32_t tcb = fp.ui_tcb, sp, w[9], s = (fp.blocks - fp.tick_blk) / 1500u;
+  uint32_t tcb = fp.ui_tcb, sp, w[9], s = fp.looks * 256u / 1500u;
   int32_t i, run = FP_TCB == tcb;
-  if (fp.sent_blk && fp.blocks - fp.sent_blk < 7500u) return;   /* every 5 s while it lasts */
+  if (fp.sent_look && fp.looks - fp.sent_look < FP_AGAIN) return;   /* every 5 s while it lasts */
   for (i = 0; i < 9; ++i) w[i] = 0;
   if (!run) {
     sp = *(const volatile uint32_t *)(tcb + 72u);
@@ -2022,7 +2083,7 @@ static void fp_check(void) {   /* the audio interrupt: the UI task has not ticke
   m[6] = (uint8_t)run; m[7] = (uint8_t)(s > 127 ? 127 : s);
   for (i = 0; i < 9; ++i) fp_word(m + 8 + 5 * i, w[i]);
   m[53] = 0xf7;
-  if (isr_send(m, 54)) { fp.sent_blk = fp.blocks ? fp.blocks : 1; fp.probes++; }
+  if (isr_send(m, 54)) { fp.sent_look = fp.looks; fp.probes++; }
 }
 
 static void sq_event(uint8_t kind, uint8_t a, uint8_t b, int32_t nargs, uint32_t blk) {
@@ -4349,22 +4410,29 @@ static void dp_tick(void) {
 #define QP_KSCENE 0x97eu                                      /* kit + 0x97e: the scene 0..11, 0xff none [measured] */
 typedef uint8_t *(*qp_kit_fn)(void *);
 
-/* the audio interrupt (rui_render_in): the knob's report */
-static void qp_isr(void) {
+/* the report's word: what the 0E says (the audio interrupt's compare, and qp_tick's) */
+static uint32_t qp_word(uint32_t pos) {
+  return (pos & 0xffu) << 16 | (qp.mask & 0xfffu) << 4 | (QP_MUTED ? 4u : 0u) | (qp.moved ? 2u : 0u) | (QP_FUNC ? 1u : 0u);
+}
+/* the audio interrupt (rin_slow): the knob's report. 1: a change is waiting (its 8 ms, or the sender): the next block
+   again; 0: nothing to say (rin_slow may close the gate) */
+static int32_t qp_isr(void) {
   uint32_t pos = QP_POS, mk = qp.mask & 0xfffu, v, o = qp.owe_n;
   uint8_t m[13];
   if (!qp.init) { qp.init = 1; qp.pos0 = pos; qp.stamp0 = QP_STAMP; qp.moved = pos != 0; qp.last = 0xffffffffu; }
   if (!qp.moved && (pos != qp.pos0 || QP_STAMP != qp.stamp0)) qp.moved = 1;
-  if (!qp.live) return;
+  if (!qp.live) return 0;
   pos &= 0xffu;
-  v = pos << 16 | mk << 4 | (QP_MUTED ? 4u : 0u) | (qp.moved ? 2u : 0u) | (QP_FUNC ? 1u : 0u);
-  if ((v == qp.last && o == qp.owes) || fp.blocks - qp.blk < QP_GAP) return;
+  v = qp_word(pos);
+  if (v == qp.last && o == qp.owes) return 0;
+  if (SQ_BLK - qp.blk < QP_GAP) return 1;
   m[0] = 0xf0; m[1] = 0x7d; m[2] = 0x52; m[3] = 0x54; m[4] = 0x2d; m[5] = 0x01; m[6] = 0x0e;
   m[7] = (uint8_t)(pos >> 7); m[8] = (uint8_t)(pos & 0x7f); m[9] = (uint8_t)(mk & 0x7f); m[10] = (uint8_t)(mk >> 7);
   m[11] = (uint8_t)(v & 7u); m[12] = 0xf7;
-  if (!isr_send(m, 13)) return;          /* the next block */
-  if (qp.sent && (!qp.gmin || fp.blocks - qp.blk < qp.gmin)) qp.gmin = fp.blocks - qp.blk;
-  qp.last = v; qp.owes = o; qp.blk = fp.blocks; qp.sent++;
+  if (!isr_send(m, 13)) return 1;        /* the next block */
+  if (qp.sent && (!qp.gmin || SQ_BLK - qp.blk < qp.gmin)) qp.gmin = SQ_BLK - qp.blk;
+  qp.last = v; qp.owes = o; qp.blk = SQ_BLK; qp.sent++;
+  return 0;
 }
 
 /* ---- pm (0.5.0): the Sidecar modulates the Rytm's own sound parameters (design.md "pm", and
@@ -5002,6 +5070,9 @@ static void qp_tick(void) {
   if (!qp.hello) return;                 /* L4: the port came back, its hello not out yet */
   qp.mask = mk < 0 ? 0u : mk > 0xfff ? 0xfffu : (uint32_t)mk;
   qp.live = 1;                           /* the interrupt's reports from now on, with the kit's mask */
+  if (qp_word(QP_POS) != qp.last || qp.owe_n != qp.owes) rin_wake();   /* the gate: something to report (the mask, the
+                                            hello's owed report, the mute; the pot and FUNC wake it at the panel
+                                            receiver, this is also their net) */
   kit = (*(qp_kit_fn *)(*(uint32_t *)o + 52u))(o);
   s = kit ? kit[QP_KSCENE] : 0xffu;
   s = s < 12 ? s + 1 : 0;
@@ -5045,8 +5116,8 @@ static void kd_tick(void) {
 void rui_tick(void *ctrl) {
   uint32_t t0 = TIMER, dt;
   fp.ui_tcb = FP_TCB;          /* the freeze probe: this task, ticking now */
-  fp.tick_blk = fp.blocks;
-  fp.sent_blk = 0;
+  fp.looks = 0;
+  fp.sent_look = 0;
   while (fp.test == 1) {}      /* (tests: a loop in the UI task) */
   while (fp.test == 2) FP_SLEEP(10000);   /* (tests: the UI task blocked) */
   cu_tick();

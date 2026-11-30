@@ -7234,6 +7234,24 @@ expect_sha256 = "5cb2061dc8e4b71f74f2b6b6ddf6db701a4167e0047a6e5fced6fac9948bc76
 entry     = "ms_knob_det"
 rejoin    = 0x4003a602
 
+# Per-block gates (0026 design.md "Per-block gates"): the panel receiver's exit for a finished message
+# (fn.panel_receiver 0x40082084, the panel UART's interrupt), `moveq #1,%d6; move.b %d6,<panel_rx_idle>` (8 B; every
+# message case branches to its first byte, a header byte leaves by 0x400824c4 and passes it by; nothing branches into
+# 0x400824be..0x400824c3 [code, 1.73 and 1.74]). By then the message's data is stored (the QUICK PERF pot's position
+# by the kind-4 case at 0x40082184, a key's state by the button driver), so rin_panel_det re-emits the pair, sets
+# rui_render_in's gate byte (hook_gate + 2 = 2) and rejoins the epilogue at 0x400824c4, which restores d6: the audio
+# block that follows reports the pot or FUNC as before the gate. 0031's panel_rx (the receiver's entry) is 8 B at
+# 0x40082084: no overlap.
+[[detour]]
+owner     = "0026-remote-ui"
+addr      = 0x400824bc
+size      = 6
+expect_len = 8
+expect_sha256 = "f81a0639db8e0ef56ee424b75715bc796f4d80bed25b163f6aa58a2f1839b393"
+entry     = "rin_panel_det"
+rejoin    = 0x400824c4
+elek_size = 8
+
 # pm (0.5.0): the trig velocity. trig_fire where the velocity is final, `movel %sp@(60),%d0; addal %a2,%a3` (6 B,
 # nothing pc-relative); the track at 92(sp), the step's own velocity << 8 at 72(sp) (-1: none) [code]. pmo_vel_det:
 # d0 = pmo_vel(track, velocity), 72(sp) rewritten when not -1, the addal, back at 0x4009afa6. The site unreleased

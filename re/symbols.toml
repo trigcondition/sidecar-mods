@@ -1549,6 +1549,11 @@ sig = "void(unsigned byte)"
 status = "verified"
 note = "The panel UART's byte parser (registered as a callback by `pea 0x40082084` at 0x40100714): a message is a header byte (high nibble kind, low nibble index) and a data byte; it calls button_driver and panel_encoder_input, and posts pad strike / pressure / release events. Entry `lea -28(%sp),%sp; movem.l %d2-%d6/%a2-%a3,(%sp)` (8 B, no branch into it [code]). 1.74: 0x400820f0 (analoghealth PANEL_RX). 0031 detours it (panel_rx: the pad log, and the pad player's busy flag)."
 
+[data.panel_receiver_done]
+addr = 0x400824bc
+status = "verified"
+note = "panel_receiver's exit for a finished message: `moveq #1,%d6; move.b %d6,panel_rx_idle` (8 B), then the epilogue at 0x400824c4. Every message case branches here after it stored its data (the button driver's key state, the QUICK PERF pot's position by the kind-4 case at 0x40082184); a header byte goes to 0x400824c4 directly. 1.74: 0x40082528 [code, both images; measured in rytm-emu: one visit a pot message, a key press and a key release]. 0026 detours it (rin_panel_det: the audio-entry handler's gate byte)."
+
 [data.panel_rx_idle]
 addr = 0x40285600
 status = "verified"
