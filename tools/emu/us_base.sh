@@ -71,8 +71,9 @@ END=$((t+600+${US_BASE_SHIFT:-0}))   # US_BASE_SHIFT=N: N M instructions later (
 dtboot "$FW" --load "$TMP/cold.snap" --card "$CARD" --instr $((END-4400))M --every 100000M --save "$TMP/end.snap" "${P[@]}"
 [ -f "$TMP/end.snap" ] || { echo "no snapshot after the settings"; exit 1; }
 # The base is taken at a fixed phase of the UI task: at the entry of its next tick (core-ar2's ev_tick site, the
-# stock UI loop's call; every 50 ms), then on to the next whole 1000 instructions (5 us) so the clock has three
-# decimals. Until 2026-12-01 it was taken at a fixed instruction count, wherever the tick was: a build that changes
+# stock UI loop's call; every 50 ms), then on to the next whole M instructions (under 5 ms: a tenth of a tick), so
+# the clock stays a whole number of M: the suites compare the emulator's status lines (at whole M) with it, and a
+# fractional clock broke those windows (rui frame). Until 2026-12-01 it was taken at a fixed instruction count, wherever the tick was: a build that changes
 # the boot's timing (the idle sample skip) moved the tick against every test's key and knob times, and tests with no
 # margin for that failed on one build's base and passed on the next (ms padword, pm morph_timeout, sfu ext, rui pass,
 # md's knob checks, us old16, sq fillqueue / mode, sp prints). US_BASE_NOTICK=1: the old base, at ${END}M.
@@ -92,10 +93,10 @@ else
   dtboot "$FW" --load "$TMP/end.snap" --card "$CARD" --instr 40M --every 100000M --break ${TICK#0x} --save "$TMP/tick.snap"
   grep -q "BREAK at" "$TMP/log" || { echo "no UI tick within 40M of ${END}M"; exit 1; }
   C=$(clock_of)
-  PAD=$(( (1000 - C % 1000) % 1000 ))
-  dtboot "$FW" --load "$TMP/tick.snap" --card "$CARD" --instr $((PAD > 0 ? PAD : 1000)) --every 100000M --save "$SNAP"
+  PAD=$(( (1000000 - C % 1000000) % 1000000 ))
+  dtboot "$FW" --load "$TMP/tick.snap" --card "$CARD" --instr $((PAD > 0 ? PAD : 1000000)) --every 100000M --save "$SNAP"
   [ -f "$SNAP" ] || { echo "no $SNAP"; exit 1; }
   C2=$(clock_of)
-  python3 -c "print('{\"clock\": %.3f, \"tick\": %d}' % ($C2 / 1e6, $C))" > sections/us_$TAG.json
-  echo "base: $EMU/$SNAP at $(python3 -c "print('%.3f' % ($C2 / 1e6))")M (the UI tick entered at instruction $C)"
+  python3 -c "print('{\"clock\": %d, \"tick\": %d}' % ($C2 // 1000000, $C))" > sections/us_$TAG.json
+  echo "base: $EMU/$SNAP at $((C2 / 1000000))M (the UI tick entered at instruction $C)"
 fi
