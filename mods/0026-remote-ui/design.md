@@ -3456,3 +3456,11 @@ the gate 0 a second after the last message), `rui qplinger` (one pot move: the b
 linger, then both bytes 0; the build before ran it 169 times), `sq pingate` (no pin: 2 calls in 4 s; pinned: every block; unpinned and
 stock's start: the gate 0 again), and 0021's `us mixgate`. `sq freezeprobe` and `fetchrace` cover the look and the
 dump wait.
+
+### 0025's dirty gate: the resend request and STATUS bit 2
+
+0025 no longer resends its 13 SENDFX tracks in turn. 0026 asks for them at each port-up hello and at each re-hello
+(`SFX_RESEND`: one `or.l` into the gate's word, hook_gate + 8), where it already owes the machines and the kit. The
+pm STATUS answer's flags byte carries bit 2 while 0025's `sfx_missed` (hook_gate + 6) is not 0: its sweep found a
+change of a reported word that no writer had marked (0025 design.md "The dirty gate").
+

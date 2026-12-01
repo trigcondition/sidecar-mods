@@ -1221,7 +1221,7 @@ Instead of the resampler's 64 steps the stub leaves its state as the steps would
 goes on to the DMA bookkeeping (0x4011cc56), which always runs. Instead of the filter and the output stage
 (`ext_sr_filt`) it sets the gain target +16 exactly as 0x4011cdf2..0x4011ce4c does (the owner from the table at
 0x40290dd8, its level word at 0x8000f776 + 84 (owner + 1) + 14, squared and doubled; 0 while the voice plays and its
-bit in the mute mask 0x8000586c is set; a quarter of the old value while the ending flag +41 is set and the kit's byte
+bit is set in 0x8000586c, the next block's start mask (stock ramps to 0 in the block before a retrigger); a quarter of the old value while the ending flag +41 is set and the kit's byte
 +12 is 0), then jumps to the voice's two movclrl (0x4011ceee). S is not written: it still holds the zeros of the last
 stock block (zero input and zero filter state for 4 blocks) or the zeros `ext_smute_apply` wrote.
 
