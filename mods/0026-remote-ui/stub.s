@@ -3260,7 +3260,7 @@ flush:
 	moveq #127,%d1
 	and.l %d1,%d0
 	move.w %d3,-9(%fp)
-	move.w #32575,%d3
+	move.w #32639,%d3
 	move.b %d0,-6(%fp)
 	moveq #-9,%d0
 	move.w %d3,-5(%fp)
@@ -4054,7 +4054,7 @@ pj_push:
 	move.l 20(%sp),%d1
 	move.l 24(%sp),%a1
 #APP
-| 5672 "rui.c" 1
+| 5674 "rui.c" 1
 	tas pj+136
 	smi %d2
 | 0 "" 2
@@ -7405,7 +7405,7 @@ isr_send:
 	rts
 .L1241:
 #APP
-| 1901 "rui.c" 1
+| 1903 "rui.c" 1
 	move.w %sr,%d0
 | 0 "" 2
 #NO_APP
@@ -7418,7 +7418,7 @@ isr_send:
 	and.l #63743,%d0
 	or.l #1280,%d0
 #APP
-| 1905 "rui.c" 1
+| 1907 "rui.c" 1
 	move.w %d0,%sr
 | 0 "" 2
 #NO_APP
@@ -7427,7 +7427,7 @@ isr_send:
 	jeq .L1244
 .L1246:
 #APP
-| 1910 "rui.c" 1
+| 1912 "rui.c" 1
 	move.w %d2,%sr
 | 0 "" 2
 #NO_APP
@@ -7451,7 +7451,7 @@ isr_send:
 	move.l %d1,-(%sp)
 	jsr 1073752544
 #APP
-| 1910 "rui.c" 1
+| 1912 "rui.c" 1
 	move.w %d2,%sr
 | 0 "" 2
 #NO_APP
@@ -7965,7 +7965,7 @@ sq_fire:
 	moveq #127,%d0
 .L1348:
 #APP
-| 1901 "rui.c" 1
+| 1903 "rui.c" 1
 	move.w %sr,%d1
 | 0 "" 2
 #NO_APP
@@ -7978,7 +7978,7 @@ sq_fire:
 	and.l #63743,%d1
 	or.l #1792,%d1
 #APP
-| 1905 "rui.c" 1
+| 1907 "rui.c" 1
 	move.w %d1,%sr
 | 0 "" 2
 #NO_APP
@@ -7990,7 +7990,7 @@ sq_fire:
 	addq.l #1,sq+380
 .L1352:
 #APP
-| 1910 "rui.c" 1
+| 1912 "rui.c" 1
 	move.w %d4,%sr
 | 0 "" 2
 #NO_APP
@@ -10118,7 +10118,7 @@ rui_tick:
 	tst.l st
 	jne .L1767
 #APP
-| 2842 "rui.c" 1
+| 2844 "rui.c" 1
 	.if RAM_RUI_SHADOW_SIZE < 1024
 .error "registry buffer RUI_SHADOW is too small"
 .endif
@@ -10129,7 +10129,7 @@ rui_tick:
 	lea ram_zero,%a2
 	jsr (%a2)
 #APP
-| 2842 "rui.c" 1
+| 2844 "rui.c" 1
 	.if RAM_RUI_STAGING_SIZE < 1024
 .error "registry buffer RUI_STAGING is too small"
 .endif
@@ -10139,7 +10139,7 @@ rui_tick:
 	pea staging
 	jsr (%a2)
 #APP
-| 2842 "rui.c" 1
+| 2844 "rui.c" 1
 	.if RAM_RUI_COMP_SIZE < 1024
 .error "registry buffer RUI_COMP is too small"
 .endif
@@ -10149,7 +10149,7 @@ rui_tick:
 	pea comp
 	jsr (%a2)
 #APP
-| 2842 "rui.c" 1
+| 2844 "rui.c" 1
 	.if RAM_RUI_COMP_IN_SIZE < 1024
 .error "registry buffer RUI_COMP_IN is too small"
 .endif
@@ -10159,7 +10159,7 @@ rui_tick:
 	pea comp_in
 	jsr (%a2)
 #APP
-| 2843 "rui.c" 1
+| 2845 "rui.c" 1
 	.if RAM_RUI_TXT_ST_SIZE < 2816
 .error "registry buffer RUI_TXT_ST is too small"
 .endif
@@ -10170,7 +10170,7 @@ rui_tick:
 	pea txt_st
 	jsr (%a2)
 #APP
-| 2843 "rui.c" 1
+| 2845 "rui.c" 1
 	.if RAM_RUI_TXT_SH_SIZE < 2816
 .error "registry buffer RUI_TXT_SH is too small"
 .endif
@@ -10180,7 +10180,7 @@ rui_tick:
 	pea txt_sh
 	jsr (%a2)
 #APP
-| 2843 "rui.c" 1
+| 2845 "rui.c" 1
 	.if RAM_RUI_TXT_TL_SIZE < 2816
 .error "registry buffer RUI_TXT_TL is too small"
 .endif
@@ -10190,7 +10190,7 @@ rui_tick:
 	pea txt_tl
 	jsr (%a2)
 #APP
-| 2843 "rui.c" 1
+| 2845 "rui.c" 1
 	.if RAM_RUI_UX_SIZE < 3968
 .error "registry buffer RUI_UX is too small"
 .endif

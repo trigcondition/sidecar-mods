@@ -741,8 +741,9 @@ def t_rehello(e):
     print(f"    hellos at {[round(x['t'], 2) for x in h]}")
     check("rehello: the port-up hellos came (1..3) and say caps2 with bit 4 (16) and bit 0", first and
           all(x["caps2"] & P.RUI_CAPS2_REHELLO and x["caps2"] & 1 for x in first), first)
-    check("rehello: the hellos' caps2 has bit 5 (32, the P13 list: kCaps2ListP13) too; with morph v2's bits 1..3 (2 | 4 | 8): "
-          "1 | 2 | 4 | 8 | 16 | 32 = 63", first and all(x["caps2"] & 32 and x["caps2"] == 63 for x in first), first)
+    check("rehello: the hellos' caps2 has bit 5 (32, the P13 list: kCaps2ListP13) and bit 6 (64, DIRTY only while wanted: "
+          "kCaps2DirtyWanted) too; with morph v2's bits 1..3 (2 | 4 | 8): 1 | 2 | 4 | 8 | 16 | 32 | 64 = 127",
+          first and all(x["caps2"] & 32 and x["caps2"] & 64 and x["caps2"] == 127 for x in first), first)
     check("rehello: after the first request one hello, none for the second (400 ms later), one for the third (1.3 s later)",
           len(late) == 2, late)
     if len(late) == 2 and first:

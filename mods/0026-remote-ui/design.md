@@ -3078,7 +3078,7 @@ behaviour of `ls_dsps`; no timed retry); `commits == sv.base` as "the host drew 
 lock: `bk_emu.py tblbnodraw` (the non-drawing close, a re-hello, a new announce, the list opens again).
 
 Tests (OS 1.74): `bk_emu.py tblblist tblbbrowse tblblock tblbold tblbguard tblbcover`, `sv_emu.py tblbview` (the view ends with
-the list: YES, NO, another knob, FLTR; none without the announce), `rui_emu.py rehello` (caps2 = 63 since morph v2; 49 before), `bk_emu.py tblbgate` (the announce ends at a re-hello and at a port drop), `tblbnodraw` (a host that announces but draws nothing, or is silent: knob E is the banked step).
+the list: YES, NO, another knob, FLTR; none without the announce), `rui_emu.py rehello` (caps2 = 127 since the DIRTY bit 6, 63 since morph v2; 49 before), `bk_emu.py tblbgate` (the announce ends at a re-hello and at a port drop), `tblbnodraw` (a host that announces but draws nothing, or is silent: knob E is the banked step).
 ## ms-mute: the QUICK PERF mute in the 0E flags (morph v2 P2 Task 8, emulator only)
 
 FUNC + QUICK PERF mutes the macros on the knob: the toggle at 0x400a6de8 (1.74; `move.l d2,a0@(2495)`) flips the
@@ -3378,3 +3378,10 @@ VOICE page, a fetch asked for) or a pattern write runs (FILL's fills and undo: f
 its arming, read, edit guard, the write's own two 0Bs and the verify); not wanted otherwise. Tests: sq_emu.py dirty (not wanted: a trig placed, no
 0B, the done mask 0; wanted again: no 0B within 0.5 s, then exactly one 0B after the first pass, and the walk on; the
 older host's runs before it: always on).
+
+**The hello's caps2 bit 6 (64)** says this build has the rule above (review of trigcondition/sidecar-firmware#67). An older
+Rytm (0.5.2's mods and before) ignores bit 3, walks on and sends no end-of-pass 0B, so a host that set the bit for it
+would hold every FILL / CLEAR / UNDO for its 2.5 s fallback. The host sends bit 3, and waits for that 0B, only when the
+hello has bit 6; for any other Rytm DIRTY stays on as before. The hello's caps2 is 127 now (bits 0..6), and the caps
+byte was full already (127, bit 6 being param modulation): a later feature needs another byte. Test: rui_emu.py
+`rehello` (the port-up hellos say caps2 127); the host's side is in sidecar-firmware core/tests (test_seq, test_lockfill).

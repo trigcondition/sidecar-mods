@@ -591,7 +591,7 @@ static void flush(void) {
   uint32_t i, k;
   if (st.pend_hello) {
     uint32_t up = st.ticks < 16383 ? st.ticks : 16383;
-    uint8_t h[11] = {0xf0, 0x7d, 0x52, 0x54, 0x35, 0x01, (uint8_t)(up >> 7), (uint8_t)(up & 0x7f), 127, 63, 0xf7};
+    uint8_t h[11] = {0xf0, 0x7d, 0x52, 0x54, 0x35, 0x01, (uint8_t)(up >> 7), (uint8_t)(up & 0x7f), 127, 127, 0xf7};
     ms.on = 0;                         /* ms (morph v2): every hello clears the arm, a re-hello too: the host arms again after each hello (an older host that does not leaves PAGE + T15 / T16 stock's, not swallowed) */
     if (st.pm_hello) {                 /* a port-up hello (a new link) also clears the owed reports and a held gesture, before it goes */
       ms.qn = 0;
@@ -604,7 +604,9 @@ static void flush(void) {
                                    bit 2 (morph v2) the scene edit on stock pages: 5A 01 0B / 08, 2D 01 12 / 13 ("ms");
                                    bit 3 (morph v2 P3) the Rytm-side morph: 5A 01 09 / 0A ("pm morph");
                                    bit 4 (16): answers 3C with flags bit 0 with this hello again (0.5.2);
-                                   bit 5 (32): TBLB's list (4A 7D 1 from the host, then the 4A frame's 6th byte) */
+                                   bit 5 (32): TBLB's list (4A 7D 1 from the host, then the 4A frame's 6th byte);
+                                   bit 6 (64): 2D 0B DIRTY only while wanted (2E flags bit 3) and the end-of-pass 0B
+                                   (dk_tick): the host sends bit 3 only to a Rytm with this. caps and caps2 are now full */
     st.pend_hello = 0;
     st.hellos++;
     qp.owe_n++; qp.scn_owe = 1;        /* 0.5.0: the knob's and the scene's reports again (qp_tick: live) */
