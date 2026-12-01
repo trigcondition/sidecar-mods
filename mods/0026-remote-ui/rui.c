@@ -423,6 +423,9 @@ static uint32_t txsx_test_end, txsx_test_on;
    writes its state first and the byte after; the audio interrupt, the only one that clears, writes the byte 0 first
    and looks at the state after, setting it again when something is there: a wake is never lost. */
 extern volatile uint8_t hook_gate[16];
+/* 0025's dirty gate (its design.md): hook_gate + 8, bit t = look at track t, bit 16 + t = send it whatever was sent
+   before. The host asked for everything again (a hello, a re-hello): one or.l, atomic against the interrupt. */
+#define SFX_RESEND() __asm__ volatile("or.l %0,hook_gate+8" : : "d"(0x1fff1fffu) : "memory")
 #define G_PMO hook_gate[1]           /* pmo_lfo_det: pmo_pre / pmo_post (pm) */
 #define G_RIN hook_gate[2]           /* rui_render_in: rin_slow (the QUICK PERF report, the stock SysEx flag's gaps) */
 #define G_PAN hook_gate[4]           /* a panel message came (the panel receiver's exit, rin_panel_det, writes it before
@@ -2959,9 +2962,9 @@ static void tick_body(void *ctrl) {
       if (st.port_ticks || st.ticks > HELLO_UP - HELLO_TICKS) st.port_ticks++;
       else if (st.active) st.port_ticks = HELLO_TICKS;
     }
-    if (st.port_ticks == HELLO_TICKS) { st.hello_rx = r; st.hello_n = 1; st.pend_hello = 1; st.pm_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; sq_forget(); pm.c_hello = commits; ls_host_p13 = 0; }   /* TBLB: the host announces after every hello */
+    if (st.port_ticks == HELLO_TICKS) { st.hello_rx = r; st.hello_n = 1; st.pend_hello = 1; st.pm_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; SFX_RESEND(); sq_forget(); pm.c_hello = commits; ls_host_p13 = 0; }   /* TBLB: the host announces after every hello */
     else if (st.hello_n && st.hello_n < 3 && st.port_ticks == HELLO_TICKS + 20 * st.hello_n) {
-      if (r == st.hello_rx) { st.hello_n++; st.pend_hello = 1; st.pm_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; } else st.hello_n = 3;
+      if (r == st.hello_rx) { st.hello_n++; st.pend_hello = 1; st.pm_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; SFX_RESEND(); } else st.hello_n = 3;
     }
     uint32_t rq = host_rehello;         /* (read once: the copy below is what was compared, so a request in between is seen next tick) */
     if (rq != st.rh_seen) {             /* 0.5.2: a host that missed the port-up hellos asks again: one hello, as the port-up's, at most 1 s apart */
@@ -2969,7 +2972,7 @@ static void tick_body(void *ctrl) {
       if (st.port_ticks >= HELLO_TICKS && (!st.rh_t || st.ticks - st.rh_t >= REHELLO_TICKS)) {
         st.rh_t = st.ticks; st.rehellos++;
         st.hello_n = 3;   /* no port-up repeat on top of it */
-        st.pend_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; sq_forget();
+        st.pend_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; SFX_RESEND(); sq_forget();
         ls_host_p13 = 0;                /* TBLB: the host announces again after this hello (not after the port-up repeats: they would race it) */
       }
     }
@@ -4995,7 +4998,8 @@ static void pmo_tick(void) {
     m[10] = (uint8_t)(x >> 7); m[11] = (uint8_t)(x & 0x7f);
     m[12] = (uint8_t)(pmo.timeouts > 127 ? 127 : pmo.timeouts);
     m[13] = (uint8_t)((pmo.scn_skips && SQ_BLK - pmo.scn_blk < 1500u ? 1 : 0) |
-                      (SQ_BLK - pmo.ran < 2u || pmo.stat_ran == q ? 2 : 0));
+                      (SQ_BLK - pmo.ran < 2u || pmo.stat_ran == q ? 2 : 0) |
+                      (hook_gate[6] ? 4 : 0));   /* bit 2: 0025's sweep found a change nobody marked (sfx_missed) */
     m[14] = (uint8_t)(pmo.mused > 127 ? 127 : pmo.mused);   /* P3: the morph parts in use */
     m[15] = 0xf7;
     if (!send(m, 16)) return;

@@ -149,7 +149,8 @@ __attribute__((section(".exts"))) struct ext_voice ext_state[8];
 /* The per-block hooks' gate line (design.md "Per-block gates"): 16 bytes on a 16-byte boundary (one cache line of the
    V4e), every byte "this hook has work this block"; 0 = the hook's stub runs the stock code only. Byte 0 is ext_smute
    (the voices whose sample layer (S) ext_mix_det zeroes before this block's mix); bytes 1..4 are 0026's (its stubs
-   read 1..3: PMO, RIN, PIN; 4 is its panel-message byte); the rest is free. In .usr: zero at every boot. */
+   read 1..3: PMO, RIN, PIN; 4 is its panel-message byte); 5, 6 and 8..15 are 0025's dirty gate (the kit last seen,
+   sfx_missed, the marks, the sweep's count); 7 is free. In .usr: zero at every boot. */
 extern volatile uint8_t hook_gate[16];
 #define ext_smute hook_gate[0]
 #endif
@@ -1432,7 +1433,8 @@ US1 int32_t ext_layer_kept(int32_t vb, int32_t voice) {
    fixed weight, so SGAIN = 0 never muted it. The mixer's call (0x4012122e, `jsr 0x4010ea2c`, its one argument pushed)
    is detoured here: S of every voice ext_render marked this block is zeroed, then the mixer runs and the interrupt
    resumes after the call. The marks are this block's: a voice that leaves a Sidecar machine is not marked again. */
-USR volatile uint8_t hook_gate[16] __attribute__((aligned(16)));   /* [0] = ext_smute */
+USR volatile uint8_t hook_gate[16] __attribute__((aligned(16)));   /* [0] = ext_smute; [1..4] 0026's; [5], [6], [8..15]
+                                                                      0025's dirty gate (its design.md) */
 US1 void ext_smute_apply(void) {
   uint32_t m = ext_smute, v, i;
   ext_smute = 0;

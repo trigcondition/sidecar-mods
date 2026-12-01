@@ -956,7 +956,7 @@ sv_word:
 	subq.l #8,%d1
 	cmp.l %d1,%d6
 	jcs .L32
-	lea CSWTCH.526,%a0
+	lea CSWTCH.527,%a0
 	mvs.b (%a0,%d1.l),%d0
 .L28:
 	move.l sv+80,%a0
@@ -2184,7 +2184,7 @@ cu_text:
 	mvz.b %d5,%d5
 	cmp.l %d5,%d1
 	jcs .L248
-	lea CSWTCH.599,%a0
+	lea CSWTCH.600,%a0
 	mvs.b (%a0,%d5.l),%d1
 .L237:
 	tst.l %d3
@@ -2333,7 +2333,7 @@ cu_src_setup:
 	clr.l %d3
 	add.l #-43,%d5
 	lea cu_src,%a6
-	lea CSWTCH.597,%a5
+	lea CSWTCH.598,%a5
 	lea cu_knob,%a4
 	move.l #1075575064,%a3
 .L295:
@@ -4112,7 +4112,7 @@ pj_push:
 	move.l 20(%sp),%d1
 	move.l 24(%sp),%a1
 #APP
-| 5766 "rui.c" 1
+| 5770 "rui.c" 1
 	tas pj+136
 	smi %d2
 | 0 "" 2
@@ -7379,7 +7379,7 @@ cu_setup:
 	moveq #9,%d0
 	cmp.l %d4,%d0
 	jcs .L1234
-	lea CSWTCH.597,%a0
+	lea CSWTCH.598,%a0
 	move.l (%a0,%d4.l*4),%d0
 .L1231:
 	cmp.l %d0,%d1
@@ -7387,7 +7387,7 @@ cu_setup:
 .L1230:
 	lea cu_p2,%a3
 	clr.l %d3
-	lea CSWTCH.597,%a5
+	lea CSWTCH.598,%a5
 	lea cu_knob,%a4
 .L1233:
 	moveq #9,%d0
@@ -7439,7 +7439,7 @@ isr_send:
 	rts
 .L1241:
 #APP
-| 2011 "rui.c" 1
+| 2014 "rui.c" 1
 	move.w %sr,%d0
 | 0 "" 2
 #NO_APP
@@ -7452,7 +7452,7 @@ isr_send:
 	and.l #63743,%d0
 	or.l #1280,%d0
 #APP
-| 2015 "rui.c" 1
+| 2018 "rui.c" 1
 	move.w %d0,%sr
 | 0 "" 2
 #NO_APP
@@ -7461,7 +7461,7 @@ isr_send:
 	jeq .L1244
 .L1246:
 #APP
-| 2020 "rui.c" 1
+| 2023 "rui.c" 1
 	move.w %d2,%sr
 | 0 "" 2
 #NO_APP
@@ -7485,7 +7485,7 @@ isr_send:
 	move.l %d1,-(%sp)
 	jsr 1073752544
 #APP
-| 2020 "rui.c" 1
+| 2023 "rui.c" 1
 	move.w %d2,%sr
 | 0 "" 2
 #NO_APP
@@ -8013,7 +8013,7 @@ sq_fire:
 	moveq #127,%d0
 .L1363:
 #APP
-| 2011 "rui.c" 1
+| 2014 "rui.c" 1
 	move.w %sr,%d1
 | 0 "" 2
 #NO_APP
@@ -8026,7 +8026,7 @@ sq_fire:
 	and.l #63743,%d1
 	or.l #1792,%d1
 #APP
-| 2015 "rui.c" 1
+| 2018 "rui.c" 1
 	move.w %d1,%sr
 | 0 "" 2
 #NO_APP
@@ -8038,7 +8038,7 @@ sq_fire:
 	addq.l #1,sq+380
 .L1367:
 #APP
-| 2020 "rui.c" 1
+| 2023 "rui.c" 1
 	move.w %d4,%sr
 | 0 "" 2
 #NO_APP
@@ -10206,7 +10206,7 @@ rui_tick:
 	tst.l st
 	jne .L1788
 #APP
-| 2933 "rui.c" 1
+| 2936 "rui.c" 1
 	.if RAM_RUI_SHADOW_SIZE < 1024
 .error "registry buffer RUI_SHADOW is too small"
 .endif
@@ -10217,7 +10217,7 @@ rui_tick:
 	lea ram_zero,%a2
 	jsr (%a2)
 #APP
-| 2933 "rui.c" 1
+| 2936 "rui.c" 1
 	.if RAM_RUI_STAGING_SIZE < 1024
 .error "registry buffer RUI_STAGING is too small"
 .endif
@@ -10227,7 +10227,7 @@ rui_tick:
 	pea staging
 	jsr (%a2)
 #APP
-| 2933 "rui.c" 1
+| 2936 "rui.c" 1
 	.if RAM_RUI_COMP_SIZE < 1024
 .error "registry buffer RUI_COMP is too small"
 .endif
@@ -10237,7 +10237,7 @@ rui_tick:
 	pea comp
 	jsr (%a2)
 #APP
-| 2933 "rui.c" 1
+| 2936 "rui.c" 1
 	.if RAM_RUI_COMP_IN_SIZE < 1024
 .error "registry buffer RUI_COMP_IN is too small"
 .endif
@@ -10247,7 +10247,7 @@ rui_tick:
 	pea comp_in
 	jsr (%a2)
 #APP
-| 2934 "rui.c" 1
+| 2937 "rui.c" 1
 	.if RAM_RUI_TXT_ST_SIZE < 2816
 .error "registry buffer RUI_TXT_ST is too small"
 .endif
@@ -10258,7 +10258,7 @@ rui_tick:
 	pea txt_st
 	jsr (%a2)
 #APP
-| 2934 "rui.c" 1
+| 2937 "rui.c" 1
 	.if RAM_RUI_TXT_SH_SIZE < 2816
 .error "registry buffer RUI_TXT_SH is too small"
 .endif
@@ -10268,7 +10268,7 @@ rui_tick:
 	pea txt_sh
 	jsr (%a2)
 #APP
-| 2934 "rui.c" 1
+| 2937 "rui.c" 1
 	.if RAM_RUI_TXT_TL_SIZE < 2816
 .error "registry buffer RUI_TXT_TL is too small"
 .endif
@@ -10278,7 +10278,7 @@ rui_tick:
 	pea txt_tl
 	jsr (%a2)
 #APP
-| 2934 "rui.c" 1
+| 2937 "rui.c" 1
 	.if RAM_RUI_UX_SIZE < 3968
 .error "registry buffer RUI_UX is too small"
 .endif
@@ -10346,12 +10346,18 @@ rui_tick:
 	moveq #1,%d6
 	move.w #4095,%d7
 	move.l %d2,st+964
+	move.l #536813567,%d0
 	mov3q.l #1,st+960
 	mov3q.l #1,st+1106
 	move.b %d6,st+992
 	move.b %d6,mr+13
 	move.b %d6,mr+19
 	move.w %d7,ar+60
+#APP
+| 2965 "rui.c" 1
+	or.l %d0,hook_gate+8
+| 0 "" 2
+#NO_APP
 	jsr sq_forget
 	lea commits,%a0
 	move.l (%a0),pm+28
@@ -10377,12 +10383,18 @@ rui_tick:
 	moveq #1,%d3
 	move.w #4095,%d4
 	move.l %d0,st+1098
+	move.l #536813567,%d0
 	addq.l #1,st+1094
 	mov3q.l #3,st+960
 	move.b %d3,st+992
 	move.b %d3,mr+13
 	move.b %d3,mr+19
 	move.w %d4,ar+60
+#APP
+| 2975 "rui.c" 1
+	or.l %d0,hook_gate+8
+| 0 "" 2
+#NO_APP
 	jsr sq_forget
 	clr.l ls_host_p13
 .L1801:
@@ -10516,11 +10528,17 @@ rui_tick:
 	move.w #4095,%d7
 	addq.l #1,%d3
 	move.l %d3,st+960
+	move.l #536813567,%d0
 	mov3q.l #1,st+1106
 	move.b %d6,st+992
 	move.b %d6,mr+13
 	move.b %d6,mr+19
 	move.w %d7,ar+60
+#APP
+| 2967 "rui.c" 1
+	or.l %d0,hook_gate+8
+| 0 "" 2
+#NO_APP
 	jra .L1797
 .L1798:
 	moveq #50,%d1
@@ -12785,8 +12803,8 @@ rui_tick:
 	move.w %d7,-136(%fp)
 	cmp.l pmo+124.l,%d2
 	jeq .L2068
-	move.l pmo+11636,%d0
-	cmp.l %d2,%d0
+	move.l pmo+11636,%d1
+	cmp.l %d2,%d1
 	jeq .L2069
 	cmp.l pmo+11640.l,%d2
 	jeq .L2069
@@ -12828,65 +12846,69 @@ rui_tick:
 	unlk %fp
 	rts
 .L2069:
-	moveq #17,%d1
+	moveq #17,%d0
 	moveq #127,%d3
-	move.b %d1,-134(%fp)
-	move.l pmo,%d1
-	cmp.l %d1,%d3
+	move.b %d0,-134(%fp)
+	move.l pmo,%d0
+	cmp.l %d0,%d3
 	jcc .L2070
-	moveq #127,%d1
+	moveq #127,%d0
 .L2070:
-	move.b %d1,-133(%fp)
-	move.l pmo+4,%d1
-	cmp.l #16383,%d1
+	move.b %d0,-133(%fp)
+	move.l pmo+4,%d0
+	cmp.l #16383,%d0
 	jls .L2071
-	mvz.w #16383,%d1
+	mvz.w #16383,%d0
 .L2071:
-	move.l %d1,%d3
+	move.l %d0,%d3
 	moveq #127,%d4
-	and.l %d4,%d1
+	and.l %d4,%d0
 	lsr.l #7,%d3
 	move.b %d3,-132(%fp)
-	move.b %d1,-131(%fp)
-	move.l pmo+8,%d1
-	cmp.l #16383,%d1
+	move.b %d0,-131(%fp)
+	move.l pmo+8,%d0
+	cmp.l #16383,%d0
 	jls .L2072
-	mvz.w #16383,%d1
+	mvz.w #16383,%d0
 .L2072:
-	move.l %d1,%d3
+	move.l %d0,%d3
 	moveq #127,%d5
-	and.l %d5,%d1
+	and.l %d5,%d0
 	lsr.l #7,%d3
 	move.b %d3,-130(%fp)
-	move.b %d1,-129(%fp)
-	move.l pmo+12,%d1
-	cmp.l %d1,%d5
+	move.b %d0,-129(%fp)
+	move.l pmo+12,%d0
+	cmp.l %d0,%d5
 	jcc .L2073
-	moveq #127,%d1
+	moveq #127,%d0
 .L2073:
-	move.b %d1,-128(%fp)
+	move.b %d0,-128(%fp)
 	tst.l pmo+52
 	jeq .L2096
-	move.l 1100784300,%d1
-	sub.l pmo+108,%d1
-	cmp.l #1499,%d1
-	sls %d1
-	neg.l %d1
+	move.l 1100784300,%d3
+	sub.l pmo+108,%d3
+	cmp.l #1499,%d3
+	sls %d3
+	neg.l %d3
 .L2074:
-	move.l 1100784300,%a0
-	mov3q.l #1,%d6
-	sub.l pmo+112,%a0
-	cmp.l %a0,%d6
-	jcc .L2097
-	cmp.l %d2,%d0
-	seq %d0
-	neg.l %d0
-	add.l %d0,%d0
+	move.l 1100784300,%d0
+	sub.l pmo+112,%d0
+	lsr.l #1,%d0
+	jeq .L2097
+	cmp.l %d2,%d1
+	seq %d1
+	neg.l %d1
+	add.l %d1,%d1
 .L2075:
-	or.l %d0,%d1
-	move.l pmo+10096,%d0
+	tst.b hook_gate+6.l
+	sne %d0
 	moveq #127,%d7
-	move.b %d1,-127(%fp)
+	neg.l %d0
+	lsl.l #2,%d0
+	or.l %d3,%d0
+	or.l %d1,%d0
+	move.b %d0,-127(%fp)
+	move.l pmo+10096,%d0
 	cmp.l %d0,%d7
 	jcc .L2076
 	moveq #127,%d0
@@ -12903,10 +12925,10 @@ rui_tick:
 	move.l %d2,pmo+124
 	jra .L2068
 .L2096:
-	clr.b %d1
+	clr.b %d3
 	jra .L2074
 .L2097:
-	moveq #2,%d0
+	moveq #2,%d1
 	jra .L2075
 .L1821:
 	tst.b %d0
@@ -15793,9 +15815,9 @@ kt_reloaded:
 	rts
 	.size	kt_reloaded, .-kt_reloaded
 	.text
-	.type	CSWTCH.599, @object
-	.size	CSWTCH.599, 7
-CSWTCH.599:
+	.type	CSWTCH.600, @object
+	.size	CSWTCH.600, 7
+CSWTCH.600:
 	.byte	1
 	.byte	0
 	.byte	-1
@@ -15806,9 +15828,9 @@ CSWTCH.599:
 	.zero	1
 	.text
 	.align	2
-	.type	CSWTCH.597, @object
-	.size	CSWTCH.597, 40
-CSWTCH.597:
+	.type	CSWTCH.598, @object
+	.size	CSWTCH.598, 40
+CSWTCH.598:
 	.long	cu_sa_short
 	.long	cu_fm_short
 	.long	cu_fm_short
@@ -15820,9 +15842,9 @@ CSWTCH.597:
 	.long	cu_fm_short
 	.long	cu_ms_short
 	.text
-	.type	CSWTCH.526, @object
-	.size	CSWTCH.526, 6
-CSWTCH.526:
+	.type	CSWTCH.527, @object
+	.size	CSWTCH.527, 6
+CSWTCH.527:
 	.byte	4
 	.byte	5
 	.byte	0

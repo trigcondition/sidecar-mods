@@ -1825,7 +1825,7 @@ us_kit_sound:
 us_untag:
 	move.l %d2,-(%sp)
 #APP
-| 2383 "ext.c" 1
+| 2385 "ext.c" 1
 	move.w %sr,%d2
 	move.l %d2,%d1
 	ori.l #0x0700,%d1
@@ -1860,7 +1860,7 @@ us_untag:
 	clr.b (%a0)
 .L225:
 #APP
-| 2391 "ext.c" 1
+| 2393 "ext.c" 1
 	move.w %d2,%sr
 | 0 "" 2
 #NO_APP
@@ -3920,7 +3920,7 @@ us_defaults:
 	move.b 6(%a2),%d3
 .L619:
 #APP
-| 2412 "ext.c" 1
+| 2414 "ext.c" 1
 	move.w %sr,%d5
 	move.l %d5,%d1
 	ori.l #0x0700,%d1
@@ -3940,7 +3940,7 @@ us_defaults:
 	move.b %d1,1(%a6,%d0.l)
 .L620:
 #APP
-| 2417 "ext.c" 1
+| 2419 "ext.c" 1
 	move.w %d5,%sr
 | 0 "" 2
 #NO_APP
@@ -3964,7 +3964,7 @@ us_defaults:
 	cmp.l %a4,%a5
 	jne .L623
 #APP
-| 2446 "ext.c" 1
+| 2448 "ext.c" 1
 	move.w %sr,%d3
 	move.l %d3,%d1
 	ori.l #0x0700,%d1
@@ -3996,7 +3996,7 @@ us_defaults:
 	move.b %d6,1(%a0)
 .L624:
 #APP
-| 2454 "ext.c" 1
+| 2456 "ext.c" 1
 	move.w %d3,%sr
 | 0 "" 2
 #NO_APP
@@ -4024,7 +4024,7 @@ md_store.constprop.0:
 	addq.l #1,%d0
 	move.b %d0,md_wr
 #APP
-| 3222 "ext.c" 1
+| 3224 "ext.c" 1
 	move.w %sr,%d0
 	move.l %d0,%d1
 	ori.l #0x0700,%d1
@@ -4044,7 +4044,7 @@ md_store.constprop.0:
 	jne .L635
 	move.l %a2,%d1
 #APP
-| 3230 "ext.c" 1
+| 3232 "ext.c" 1
 	move.w %d1,%sr
 | 0 "" 2
 #NO_APP
@@ -4095,7 +4095,7 @@ md_store.constprop.0:
 	addq.l #1,%a0
 	move.b #77,(%a0)
 #APP
-| 3230 "ext.c" 1
+| 3232 "ext.c" 1
 	move.w %d1,%sr
 | 0 "" 2
 #NO_APP
@@ -4146,7 +4146,7 @@ md_store.constprop.0:
 	cmp.l %a2,%d0
 	jne .L643
 #APP
-| 3234 "ext.c" 1
+| 3236 "ext.c" 1
 	move.w %sr,%d0
 	move.l %d0,%d1
 	ori.l #0x0700,%d1
@@ -4168,7 +4168,7 @@ md_store.constprop.0:
 .L644:
 	move.l %a2,%d0
 #APP
-| 3236 "ext.c" 1
+| 3238 "ext.c" 1
 	move.w %d0,%sr
 | 0 "" 2
 #NO_APP
@@ -4312,7 +4312,7 @@ md_tick.constprop.0:
 	cmp.l %d0,%d7
 	jne .L668
 #APP
-| 3284 "ext.c" 1
+| 3286 "ext.c" 1
 	move.w %sr,%d7
 	move.l %d7,%d1
 	ori.l #0x0700,%d1
@@ -4344,7 +4344,7 @@ md_tick.constprop.0:
 	move.w %d0,(%a0,%d6.l*2)
 .L670:
 #APP
-| 3289 "ext.c" 1
+| 3291 "ext.c" 1
 	move.w %d7,%sr
 | 0 "" 2
 #NO_APP
@@ -4623,7 +4623,7 @@ dsp_descriptors2:
 	lea (16,%sp),%sp
 	move.l %d0,1076396832
 #APP
-| 855 "ext.c" 1
+| 856 "ext.c" 1
 	movel #P_DIAG,%d0
 | 0 "" 2
 #NO_APP
@@ -6821,7 +6821,7 @@ ext_steps:
 	cmp.l #444,%d1
 	jne .L1141
 #APP
-| 2869 "ext.c" 1
+| 2871 "ext.c" 1
 	movel #P_DIAG,%d0
 | 0 "" 2
 #NO_APP
@@ -9742,7 +9742,7 @@ dsp_descriptors2:
 	jsr (%a2)
 	lea (16,%sp),%sp
 #APP
-| 855 "ext.c" 1
+| 856 "ext.c" 1
 	movel #P_DIAG,%d0
 | 0 "" 2
 #NO_APP

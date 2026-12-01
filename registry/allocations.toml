@@ -6533,6 +6533,41 @@ entry  = "sfx_hook"
 rejoin = 0x401213aa
 elek_size = 10        # in elekloader's area: the jmp site covers the whole span (+ 2 nops)
 
+# The dirty gate (0025 design.md "The dirty gate"): the three stock routines that write the reported words of the trig
+# array each mark the track in the gate (hook_gate + 8) before they write. Each site is 6 B of two whole instructions,
+# nothing pc-relative, re-emitted by its stub; no branch lands inside one [code, 1.73 and 1.74].
+# The trig array's only block copy (src, track), its entry: `lea -16(%sp),%sp; moveq #12,%d0`. Every kit load,
+# reload, paste, sound load and the trig loop's kit and sound-lock copies end here.
+[[detour]]
+owner  = "0025-sendfx-report"
+addr   = 0x4011da62
+size   = 6
+expect_len = 6
+expect_sha256 = "b629a72ea64dbd66e20af23de0b811fc379074c0195c598356516633d83bc971"
+entry  = "sfx_copy_det"
+rejoin = 0x4011da68
+
+# The trig loop's p-lock overlay, per lock record (loop 0x40120960..0x401209b8): `move.w (%a0),%d6; move.w 4(%a0),%d4`.
+# The loop branches back to 0x40120960, before the site.
+[[detour]]
+owner  = "0025-sendfx-report"
+addr   = 0x40120968
+size   = 6
+expect_len = 6
+expect_sha256 = "a037881271c306709f58bc01b116af48199400e0571c6a1e4e413e3d2e61fb91"
+entry  = "sfx_lock_det"
+rejoin = 0x4012096e
+
+# The knob word writer (value, track, index), its entry: `move.l 8(%sp),%d0; moveq #42,%d1`. A knob, a CC, an NRPN.
+[[detour]]
+owner  = "0025-sendfx-report"
+addr   = 0x4011f3fa
+size   = 6
+expect_len = 6
+expect_sha256 = "b1c04ef90a4771a05cfac08a581fec4dee19d392ba57574b6c6be6f88c9d655f"
+entry  = "sfx_knob_det"
+rejoin = 0x4011f400
+
 # ---------------------------------------------------------------- 0021-ext: the sound tag out of sound index 0
 # (2026-10-16; rytm-teensy docs/superpowers/specs/2026-10-16-sidecar-send-fx-storage.md). Sound index 0 is the
 # Sidecar's SEND FX 1/2 on every track; the tag moves to the sound's spare bytes +0x6e/+0x6f (live) and stored slot

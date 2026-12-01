@@ -3884,7 +3884,6 @@ sfu_f_write:
 	move.l 40(%a1),%a0
 	jsr (%a0)
 	move.l -18(%fp),%d5
-	addq.l #4,%sp
 	move.l -18(%fp),%d1
 	add.l #-38,%d1
 	mvz.w %d1,%d1
@@ -3900,6 +3899,14 @@ sfu_f_write:
 	add.l #1081499899,%a0
 	move.b %d0,(%a0)
 	move.b %d2,1(%a0)
+	mvz.w #4096,%d0
+	move.l %d5,-12(%fp)
+#APP
+| 476 "sfu.c" 1
+	or.l %d0,hook_gate+8
+| 0 "" 2
+#NO_APP
+	addq.l #4,%sp
 	jra .L593
 .L597:
 	move.l %d2,16(%fp)
@@ -4985,12 +4992,12 @@ sfu_tick:
 	tst.l %d0
 	jne .L762
 #APP
-| 1310 "sfu.c" 1
+| 1311 "sfu.c" 1
 	.if RAM_SFU_X_SIZE < 7940
 .error "registry buffer sfu_x is too small"
 .endif
 | 0 "" 2
-| 1311 "sfu.c" 1
+| 1312 "sfu.c" 1
 	.if RAM_SFU_P_SIZE < 4736
 .error "registry buffer sfu_p is too small"
 .endif
