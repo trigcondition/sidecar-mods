@@ -56,7 +56,7 @@ ext_sr_mac:
   movel %sp@(88),%d1
   mvzb hook_gate,%d0
   btst %d1,%d0
-  bnew 1f
+  bnew 19f
   lea ext_idle,%a1
   tstb %a3@(40)
   beqs 6f
@@ -164,6 +164,9 @@ ext_sr_idle:
   addl %d4,%a3@(4)
   .endif
 1:jmp 0x4011cc56
+19:lea ext_idle,%a1
+  clrb %a1@(0,%d1:l)
+  bras 1b
   .globl ext_sr_filt
 ext_sr_filt:
   movel %sp@(88),%d1
@@ -1825,7 +1828,7 @@ us_kit_sound:
 us_untag:
 	move.l %d2,-(%sp)
 #APP
-| 2385 "ext.c" 1
+| 2390 "ext.c" 1
 	move.w %sr,%d2
 	move.l %d2,%d1
 	ori.l #0x0700,%d1
@@ -1860,7 +1863,7 @@ us_untag:
 	clr.b (%a0)
 .L225:
 #APP
-| 2393 "ext.c" 1
+| 2398 "ext.c" 1
 	move.w %d2,%sr
 | 0 "" 2
 #NO_APP
@@ -3920,7 +3923,7 @@ us_defaults:
 	move.b 6(%a2),%d3
 .L619:
 #APP
-| 2414 "ext.c" 1
+| 2419 "ext.c" 1
 	move.w %sr,%d5
 	move.l %d5,%d1
 	ori.l #0x0700,%d1
@@ -3940,7 +3943,7 @@ us_defaults:
 	move.b %d1,1(%a6,%d0.l)
 .L620:
 #APP
-| 2419 "ext.c" 1
+| 2424 "ext.c" 1
 	move.w %d5,%sr
 | 0 "" 2
 #NO_APP
@@ -3964,7 +3967,7 @@ us_defaults:
 	cmp.l %a4,%a5
 	jne .L623
 #APP
-| 2448 "ext.c" 1
+| 2453 "ext.c" 1
 	move.w %sr,%d3
 	move.l %d3,%d1
 	ori.l #0x0700,%d1
@@ -3996,7 +3999,7 @@ us_defaults:
 	move.b %d6,1(%a0)
 .L624:
 #APP
-| 2456 "ext.c" 1
+| 2461 "ext.c" 1
 	move.w %d3,%sr
 | 0 "" 2
 #NO_APP
@@ -4024,7 +4027,7 @@ md_store.constprop.0:
 	addq.l #1,%d0
 	move.b %d0,md_wr
 #APP
-| 3224 "ext.c" 1
+| 3229 "ext.c" 1
 	move.w %sr,%d0
 	move.l %d0,%d1
 	ori.l #0x0700,%d1
@@ -4044,7 +4047,7 @@ md_store.constprop.0:
 	jne .L635
 	move.l %a2,%d1
 #APP
-| 3232 "ext.c" 1
+| 3237 "ext.c" 1
 	move.w %d1,%sr
 | 0 "" 2
 #NO_APP
@@ -4095,7 +4098,7 @@ md_store.constprop.0:
 	addq.l #1,%a0
 	move.b #77,(%a0)
 #APP
-| 3232 "ext.c" 1
+| 3237 "ext.c" 1
 	move.w %d1,%sr
 | 0 "" 2
 #NO_APP
@@ -4146,7 +4149,7 @@ md_store.constprop.0:
 	cmp.l %a2,%d0
 	jne .L643
 #APP
-| 3236 "ext.c" 1
+| 3241 "ext.c" 1
 	move.w %sr,%d0
 	move.l %d0,%d1
 	ori.l #0x0700,%d1
@@ -4168,7 +4171,7 @@ md_store.constprop.0:
 .L644:
 	move.l %a2,%d0
 #APP
-| 3238 "ext.c" 1
+| 3243 "ext.c" 1
 	move.w %d0,%sr
 | 0 "" 2
 #NO_APP
@@ -4312,7 +4315,7 @@ md_tick.constprop.0:
 	cmp.l %d0,%d7
 	jne .L668
 #APP
-| 3286 "ext.c" 1
+| 3291 "ext.c" 1
 	move.w %sr,%d7
 	move.l %d7,%d1
 	ori.l #0x0700,%d1
@@ -4344,7 +4347,7 @@ md_tick.constprop.0:
 	move.w %d0,(%a0,%d6.l*2)
 .L670:
 #APP
-| 3291 "ext.c" 1
+| 3296 "ext.c" 1
 	move.w %d7,%sr
 | 0 "" 2
 #NO_APP
@@ -6821,7 +6824,7 @@ ext_steps:
 	cmp.l #444,%d1
 	jne .L1141
 #APP
-| 2871 "ext.c" 1
+| 2876 "ext.c" 1
 	movel #P_DIAG,%d0
 | 0 "" 2
 #NO_APP

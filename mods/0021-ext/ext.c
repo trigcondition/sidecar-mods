@@ -1469,7 +1469,7 @@ __asm__(
    Then, instead of the resampler's 64 steps: its state as the steps leave it. They add the 64-bit (rate asr 28 : rate
    << 4) 64 times into (advance : fraction) from (0 : +28), which is (rate asr 22 : rate << 10) added once: +28, +32
    stored, +4 += advance, and on to the DMA bookkeeping. Instead of the filter and the output stage: the gain target
-   exactly as 0x4011cdf2..0x4011ce4c sets +16 (the owner's level word squared, twice; 0 while muted and playing; a
+   exactly as 0x4011cdf2..0x4011ce4c sets +16 (the owner's level word squared, twice; 0 while its bit is set in the next block's start mask; a
    quarter of the old one while the ending flag +41 is set and the kit's byte is 0), then the two movclrl. S is not
    written: it holds the zeros of the last stock block (the filter state was zero and the input zero for IDLE_K
    blocks), or the zeros ext_smute_apply wrote. A start is set up in the voice before's pass (+40 = 1, +0 = the new
@@ -1501,7 +1501,7 @@ __asm__(
     "  movel %sp@(88),%d1\n"
     "  mvzb hook_gate,%d0\n"
     "  btst %d1,%d0\n"
-    "  bnew 1f\n"
+    "  bnew 19f\n"
     "  lea ext_idle,%a1\n"
     "  tstb %a3@(40)\n"             /* nothing plays, or the OFF sample does */
     "  beqs 6f\n"
@@ -1609,6 +1609,10 @@ __asm__(
     "  addl %d4,%a3@(4)\n"
     "  .endif\n"
     "1:jmp 0x4011cc56\n"            /* past the resampler, to the DMA bookkeeping */
+    "19:lea ext_idle,%a1\n"         /* a Sidecar voice: its idle count starts again when it is a stock voice (review:
+                                       the count kept its 4 from before; equal to stock either way, now as documented) */
+    "  clrb %a1@(0,%d1:l)\n"
+    "  bras 1b\n"
     "  .globl ext_sr_filt\n"
     "ext_sr_filt:\n"                /* 0x4011ccda, before the filter; every data register and a0 / a1 / a2 are free here
                                        (the filter and the output stage load them) */
@@ -1653,7 +1657,8 @@ __asm__(
     "  mvsw %a1@(14),%d5\n"         /* the level */
     "  tstb %a3@(40)\n"
     "  beqs 11f\n"
-    "  movel 0x8000586c,%d0\n"      /* playing: 0 while the voice is muted */
+    "  movel 0x8000586c,%d0\n"      /* playing: 0 while the voice's bit is set here: the next block's start mask (stock
+                                       ramps to 0 in the block before a retrigger; review: not a mute mask) */
     "  btst %d1,%d0\n"
     "  seq %d0\n"
     "  mvsb %d0,%d0\n"
