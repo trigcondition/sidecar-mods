@@ -1262,3 +1262,20 @@ Tests [rytm-emu-qperf, OS 1.74]:
 
 Not covered: 1.73 is not emulated (the sites and the closed form are the same bytes; the port translates the
 addresses); the unit (no meter number yet).
+
+Fix-round additions to the idle skip's tests:
+- `us smpwav`: a pattern playing in the snapshot (BD and SD on a filled slot, CH with the slot OFF), 2 s recorded with
+  `--wav` (every DAC word of the codec's frames) with the skip on and with it off: words 0..13 of all 23,999 frames
+  (the voices, the sends, the digital mix) are byte-identical; 20,806 voice-blocks were skipped in the one run, none
+  in the other. Words 14 / 15 differ by up to 4 of the recording's 16-bit steps: they carry the analog return, and
+  rytm-emu renders the codec's input from the control frame as the SRAM holds it at that instant (its src/bus.rs), so
+  an interrupt that ends earlier moves it. Inferred to be the emulator's model, not proven on a unit.
+- `smpref` (US_REF) cannot compare a build with the idle skip against one without: it reads the mixer's ring at a fixed
+  instruction count, and with the skip the interrupt is further along at that instant (one block of the ring differs).
+  A build of the same source that never takes the skip gives a ring byte-identical to the build before
+  (`US_REF=<before> us smpref` on that build: no word differs); `smpstate` and `smpwav` compare on against off.
+- The emulator base of a build with the skip is taken at another phase of the UI tick than the build before's (the
+  boot runs with less interrupt load). Four tests with no margin for that failed on the first base (`ms padword`
+  fltr_E_func, `pm morph_timeout`, `sfu ext`, `rui pass`) and pass, with their whole suites, on a base of the same
+  image taken 8 M instructions (40 ms) later; a build that never skips fails `sfu ext` and `rui frame` on a base
+  shifted by 3.37 M. `pm morph_timeout`: the same fade, 1 to 5 ms later against a bound with no margin.

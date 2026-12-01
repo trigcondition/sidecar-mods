@@ -2060,6 +2060,55 @@ def aud(e, snap):
     return tuple(e.u32(snap, sym(k)) for k in ("ext_aud_n", "ext_aud_bad_n", "ext_aud_bad"))
 
 
+def t_smpwav(e):
+    """The idle skip changes no audio: a pattern playing in the snapshot (BD and SD with a filled slot, CH with the slot
+    OFF; the other voices idle), then 2 s with nothing pressed, recorded with --wav (every DAC word of the codec's
+    frames), once with the skip on and once with it off (ext_idle + 9 poked): words 0..13 of every frame are byte for
+    byte the same (14 / 15 are printed only, see below), they are not silence, and the skip took voice-blocks in the first run and none in the second."""
+    try:
+        sym("ext_idle")
+    except KeyError:
+        ck("smpwav: the build has the idle skip (ext_idle)", False, "no ext_idle")
+        return
+    ev = smpl_two("BD", "SD")
+    t = 500
+    ev.append((t, "press", "RECORD"))
+    t += 40
+    for pad, steps in (("BD", (1, 5, 9, 13)), ("SD", (3, 7, 11, 16)), ("CH", (2, 6, 10, 14))):
+        ev.append((t, "press", pad))
+        t += 40
+        for n in steps:
+            ev.append((t, "press", f"T{n}"))
+            t += 30
+        t += 20
+    ev += [(t, "press", "RECORD"), (t + 60, "press", "PLAY")]
+    t += 500
+    s0 = e.run("smpw-pre", t, ev, save=True, extra=smp_pokes())
+    st = e.clock + t
+    n0 = idle_line(e, s0)[3]
+    got = {}
+    for name, off in (("on", []), ("off", idle_off())):
+        w = os.path.join(e.out, f"smpw-{name}.wav")
+        s = e.run(f"smpw-{name}", 400, [], save=True, snap=s0, start=st, extra=smp_pokes() + off + ["--wav", w])
+        got[name] = (open(w, "rb").read() if os.path.exists(w) else b"", idle_line(e, s)[3] - n0)
+    a, b = got["on"][0], got["off"][0]
+    loud = sum(1 for k in range(4096, len(a), 4099) if a[k] not in (0, 255))
+    print(f"    {len(a)} and {len(b)} bytes; voice-blocks skipped: on {got['on'][1]}, off {got['off'][1]}; bytes not 0 / ff in a sample of the recording: {loud}")
+    ck("smpwav: both runs recorded 2 s, not silence", len(a) > 100000 and len(a) == len(b) and loud > 20, (len(a), len(b), loud))
+    ck("smpwav: the skip took voice-blocks with it on (over 10000 in 3000 blocks) and none with it off",
+       got["on"][1] > 10000 and got["off"][1] == 0, (got["on"][1], got["off"][1]))
+    # 16 words a frame, 16 bits each. Words 14 / 15 carry the analog return: rytm-emu renders the codec's input from the
+    # control frame as the SRAM holds it at that instant (src/bus.rs), so an interrupt that ends earlier moves them by a
+    # few last bits (printed, not checked); the 14 others must be identical.
+    nf = (min(len(a), len(b)) - 44) // 32
+    w16s = lambda x, f, c: int.from_bytes(x[44 + 32 * f + 2 * c:46 + 32 * f + 2 * c], "little", signed=True)   # noqa: E731
+    dig = next((f for f in range(nf) if a[44 + 32 * f:72 + 32 * f] != b[44 + 32 * f:72 + 32 * f]), None)
+    ana = max((abs(w16s(a, f, c) - w16s(b, f, c)) for f in range(nf) for c in (14, 15)), default=0)
+    print(f"    {nf} frames; words 0..13 first differing frame: {dig}; words 14 / 15 largest difference: {ana}")
+    ck("smpwav: words 0..13 of every frame are byte-identical (the voices, the sends, the digital mix)",
+       len(a) == len(b) and nf > 20000 and dig is None, dig)
+
+
 def t_smpaudit(e):
     """The audit build (build param idleaudit=1; US_AUDIT=<its tag>, or the tag under test when it is one): nothing is
     skipped; every block the idle skip would have taken runs stock's loops and the firmware compares the result with
@@ -2167,7 +2216,7 @@ TESTS = {"smplpage_u1": t_smplpage_u1, "base": t_base,"exciter": t_exciter, "var
          "smpvoices": t_smpvoices, "smpnoise": t_smpnoise, "smpswitch": t_smpswitch, "smpseq": t_smpseq, "smplong": t_smplong,
          "smpcpu": t_smpcpu, "smpref": t_smpref,
          "smpshared": t_smpshared, "smpall": t_smpall, "mixgate": t_mixgate, "smpidle": t_smpidle, "smpstate": t_smpstate,
-         "smpaudit": t_smpaudit}
+         "smpwav": t_smpwav, "smpaudit": t_smpaudit}
 
 
 def main():
