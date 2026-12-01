@@ -279,20 +279,26 @@ and `reload` / `nokit` / `kitswitch` exercise from the trig loop and from kit_pu
 
 ## 0.5.3 quiet: no loop without a Sidecar host
 
-`sfx_block` returns right after its active-kit test while 0026's `rui_quiet` is 1 (the port down, or no host message on
-this link 10 s after the port came up: mods/0026-remote-ui/design.md "0.5.3 quiet"), and marks every track to send
-(`pend = 0x1fff`), so the first reports after a host speaks are complete. With no Sidecar this saves the per-block compare
-(~1.8 M instr/s of the audio interrupt, busy project) and the 13 SENDFX a second a computer's host used to get. The kit
-test stays before the return, so `km` (the tracks still reading the live kit) is what it would have been. 0025 now needs
-0026 in the image (the release and build_rui sets have both; a cave build of 0025 alone no longer links).
-Tests: `sfx_emu.py quiet quietwake quietback`.
+> Superseded in part by the next section: 0.5.3 also has the dirty gate, so there is no `pend` and no per-block
+> compare to stop. What still holds: `sfx_block` returns right after its active-kit test while quiet, and 0025
+> needs 0026 in the image.
+
+As the quiet fix was written (before the merge with the dirty gate): `sfx_block` returns right after its active-kit
+test while 0026's `rui_quiet` is 1 (the port down, or no host message on this link 10 s after the port came up:
+mods/0026-remote-ui/design.md "0.5.3 quiet"), and marks every track to send (`pend = 0x1fff`), so the first reports
+after a host speaks are complete. With no Sidecar this saved the per-block compare (~1.8 M instr/s of the audio
+interrupt, busy project) and the 13 SENDFX a second a computer's host used to get. The kit test stays before the
+return, so `km` (the tracks still reading the live kit) is what it would have been. 0025 now needs 0026 in the image
+(the release and build_rui sets have both; a cave build of 0025 alone no longer links).
+Tests: `sfx_emu.py quiet quietwake quietback quietlate`.
 
 ## 0.5.3: quiet and the dirty gate together
 
 While 0026 is quiet (no Sidecar host has spoken on this link) `sfx_block` treats the link as a port that is down:
 nothing compared, nothing sent, the marks dropped, so the stub is back on its fast path. What is left: the gate's
 test every block, and an early return from `sfx_block` at each sweep and in each block a writer marked a track (a
-playing project's trigs). Measured in `sfx quiet`: the mods' instructions stay below stock's. When the host speaks, 0025 sees the link as up again and marks all 13 tracks
+playing project's trigs). Measured in `sfx quiet`: the mods' instructions stay below stock's. When the host speaks,
+0025 sees the link as up again and marks all 13 tracks
 to be sent whatever was sent before (as at a port-up), and 0026's wake hello asks for the same (`SFX_RESEND`): one
 full report, each track's current value, then the gate (a track is reported when it changes). Tests: `sfx quiet`
 (no SysEx and no per-block loop while quiet), `sfx quietwake` (the full report at once at the wake; after it no
