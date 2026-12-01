@@ -16,6 +16,7 @@ stay in rytm-emu's git-ignored sections/ and in build/.
 """
 import os
 import re
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -76,6 +77,11 @@ def pokes(e, snap, edits):
                 cur[i] = mem[lo + i]
         for w in range(lo, hi, 4):
             out += ["--poke", f"{w:x}={cur[w - lo:w - lo + 4].hex()}"]
+    # a test's own write into the trig array or a live kit has no writer to mark it: mark every track here, so the
+    # sweep does not count it in sfx_missed (which the suites want 0)
+    hg = gsym(e, "hook_gate") if gsym(e, "sfx_st") else None
+    if hg and any(TRIG <= a < TRIG + 84 * 13 or LIVE_KIT0 <= a < LIVE_KIT0 + 2531 * 128 for a in mem):
+        out += ["--poke", f"{hg + 8:x}=00001fff"]
     return out
 
 
@@ -129,7 +135,7 @@ def changes(rows, after):
     return out
 
 
-def t_report(e):
+def t_report(e, name="sfx", extra=(), want_locks=True):
     """(M1) The reporter: BD's index 0 and the FX words per step, as the host stand-in receives them."""
     ed = {ST_KIT + 0x2e + 0x6e: bytes.fromhex("1100"), ST_KIT + 0x814: bytes.fromhex("2a54"),
           ST_KIT + 0x7f2: bytes.fromhex("3b66"),
@@ -143,10 +149,15 @@ def t_report(e):
     play = 4400 + 100
     # FX words 38..41 have no storage: written live into kit 0 (+1942, the storage spec's measured slots)
     live38 = pokes(e, s, {0x412558e3 + 1942: bytes.fromhex("1100220033004400")})
-    e.run("sfx-play", 900, [(100, "press", "PLAY")], snap=s, start=4400, card=c,
-          extra=live38 + ["--every", "5M", "--count", "%x" % hook_addr(e)], env={"DTBOOT_PEEK": "8000e5b0"})
-    got = sendfx_rx(e, "sfx-play")
-    dump = open(os.path.join(e.tmp, "sfx-play.usb"), "rb").read()
+    g0 = gate_state(e, s)
+    end = e.run(f"{name}-play", 900, [(100, "press", "PLAY")], snap=s, start=4400, card=c, save=True,
+                extra=live38 + ["--every", "5M", "--count", "%x" % hook_addr(e)] + list(extra), env={"DTBOOT_PEEK": "8000e5b0"})
+    got = sendfx_rx(e, f"{name}-play")
+    dump = open(os.path.join(e.tmp, f"{name}-play.usb"), "rb").read()
+    g1 = gate_state(e, end)
+    if not want_locks:   # a control run of a dirty test: what came, for its own checks
+        return [ws[0] for w, t, ws in got if t == 0 and w is not None and w >= 4500], \
+               [tuple(ws) for w, t, ws in got if t == 12 and w is not None and w >= 4500], g0, g1
     U.check("sfx: SENDFX messages decode (sim/protocol.py)", bool(got) and all(g[2] is not None for g in got),
             f"{len(got)} messages of {len(U.sysex(dump))}")
     bd = [(w, ws[0]) for w, t, ws in got if t == 0]
@@ -179,12 +190,18 @@ def t_report(e):
             bool(fx) and fx[-1][3] == [0x1100, 0x2200, 0x3300, 0x4400], " ".join("%04x" % x for x in fx[-1][3]) if fx else "")
     U.check("sfx: the FX step 1 report in the BD step 1 report's window (same trig)",
             bool(fxseq) and bool(seq) and abs(fxseq[0][0] - seq[0][0]) <= 5, f"{fxseq[:1]} {seq[:1]}")
-    rr = [w for w, t, ws in got if t == 5]
-    U.check("sfx: the round robin resends a quiet track (track 6, value 0) at least twice in 900M", len(rr) >= 2,
-            str(len(rr)))
+    rr = [w for w, t, ws in got if t == 5 and w is not None and w >= play]
+    U.check("sfx: no resend of a quiet track while playing (track 6: nothing after PLAY; the round robin is gone)",
+            not rr, str(len(rr)))
     hook = e.counts.get(hook_addr(e), 0)
     U.check("sfx: the hook ran about once an audio block (1500/s: ~6750 in 900M at 200M/s)", 5000 <= hook <= 8000,
             str(hook))
+    if g1:
+        runs = g1["runs"] - g0["runs"]
+        print(f"    the dirty gate: sfx_block ran {runs} times of {hook}, sweeps {g1['sweeps'] - g0['sweeps']}, sfx_missed {g1['missed']}")
+        ck("sfx: the compare ran for a fraction of the blocks (under 1500 of ~6750) and the sweep found nothing unmarked "
+                "(sfx_missed 0)", runs < 1500 and g1["missed"] == 0, (runs, g1["missed"]))
+    return [v for _, v in seq], fxseq, g0, g1
 
 
 def steps_env(e, name):
@@ -542,10 +559,11 @@ def fmt(v):
 
 
 def _after(rows, frm, to, want):
-    """rows from clock frm to to: (BD rows, FX rows, every one the wanted value)."""
+    """rows from clock frm to to: (BD rows, FX rows, every one the wanted value). Since the dirty gate a value is
+    reported when it changes and not again (no round robin): a track may have no row at all in the stretch."""
     bd = [v for w, tr, v in rows if frm <= w < to and tr == 0]
     fx = [v for w, tr, v in rows if frm <= w < to and tr == 12]
-    return bd, fx, bool(bd) and bool(fx) and all(v == (want[0],) for v in bd) and all(v == tuple(want[1]) for v in fx)
+    return bd, fx, len(bd) + len(fx) >= 1 and all(v == (want[0],) for v in bd) and all(v == tuple(want[1]) for v in fx)
 
 
 def t_reload(e):
@@ -578,8 +596,8 @@ def t_reload(e):
     ev.append((yes2, "press", "YES"))
     start = e.clock + t + 1200
     end = yes2 + 2000
-    e.run("reload-run", end, ev, snap=s, start=start, count=[0x400af0d2, 0x400b131a], extra=["--every", "5M"],
-          env={"DTBOOT_PEEK": "8000e5b0"})
+    no_miss(e, "reload-run", e.run("reload-run", end, ev, snap=s, start=start, count=[0x400af0d2, 0x400b131a], extra=["--every", "5M"],
+          env={"DTBOOT_PEEK": "8000e5b0"}, save=True))
     rows = sfx_rows(e, "reload-run")
     U.check("reload: RELOAD KIT ran once (0x400af0d2), RELOAD ALL once (0x400b131a)",
             e.counts.get(0x400af0d2) == 1 and e.counts.get(0x400b131a) == 1, str(e.counts))
@@ -587,20 +605,21 @@ def t_reload(e):
     U.check("reload: the edits were reported before the reload (BD and FX values other than the saved ones)",
             any(v != (SFX_S[0],) for v in pre if len(v) == 1) and any(v != tuple(SFX_S[1]) for v in pre if len(v) == 6),
             " / ".join(fmt(v) for v in sorted(set(pre))[:6]))
-    first = next((w for w, tr, v in rows if w >= start + yes1 and v in ((SFX_S[0],), tuple(SFX_S[1]))), None)
+    # (the reload runs at the menu's own YES, up to 400M before the YES counted here; its report comes once)
+    first = next((w for w, tr, v in rows if w >= start + yes1 - 400 and v in ((SFX_S[0],), tuple(SFX_S[1]))), None)
     print(f"    RELOAD KIT's YES at {start + yes1}M, the first saved value reported at {first}M")
     bd, fx, ok = _after(rows, (first or 0), start + yes1 + 1000, SFX_S)   # (the next edits from + 1600)
     U.check("reload: after RELOAD KIT, every BD / FX report up to the next edits is the saved value (no revert)",
-            first is not None and first - (start + yes1) <= 200 and ok,
+            first is not None and -400 <= first - (start + yes1) <= 200 and ok,
             f"{len(bd)} BD, {len(fx)} FX: {' / '.join(fmt(v) for v in sorted(set(bd + fx)))}")
     mid = [v for w, tr, v in rows if start + yes1 + 1600 <= w < start + yes2]
     U.check("reload: the second edits reported", any(v != tuple(SFX_S[1]) for v in mid if len(v) == 6),
             " / ".join(fmt(v) for v in sorted(set(mid))[:6]))
-    first2 = next((w for w, tr, v in rows if w >= start + yes2 and v in ((SFX_S[0],), tuple(SFX_S[1]))), None)
+    first2 = next((w for w, tr, v in rows if w >= start + yes2 - 400 and v in ((SFX_S[0],), tuple(SFX_S[1]))), None)
     print(f"    RELOAD ALL's YES at {start + yes2}M, the first saved value reported at {first2}M")
     bd, fx, ok = _after(rows, (first2 or 0), start + end, SFX_S)
-    U.check("reload: after RELOAD ALL, every BD / FX report to the end (2000M, the round robin twice over) is the "
-            "saved value", first2 is not None and first2 - (start + yes2) <= 200 and ok and len(fx) >= 2,
+    U.check("reload: after RELOAD ALL, every BD / FX report to the end (2000M) is the "
+            "saved value", first2 is not None and -400 <= first2 - (start + yes2) <= 200 and ok and len(fx) >= 1,
             f"{len(bd)} BD, {len(fx)} FX: {' / '.join(fmt(v) for v in sorted(set(bd + fx)))}")
 
 
@@ -629,14 +648,15 @@ def t_kitswitch(e):
             kit1 != 0 and k0[0] != want[0] and k0[1] != want[1], f"kit 0: {k0[0]:04x} {fmt(k0[1])}")
     sw, play = 300, 1600
     ev = [(sw, "press", "BANK_A:200M"), (sw + 50, "press", "T2"), (play, "press", "PLAY")]
-    e.run("kitswitch-run", play + 900, ev, snap=s, start=4400, card=c, env={"DTBOOT_PEEK": "8000e5b0"},
-               extra=["--every", "5M"] + pokes(e, s, kit_vals(kit1, want[0], want[1], trig=False)))
+    no_miss(e, "kitswitch-run", e.run("kitswitch-run", play + 900, ev, snap=s, start=4400, card=c, env={"DTBOOT_PEEK": "8000e5b0"},
+               extra=["--every", "5M"] + pokes(e, s, kit_vals(kit1, want[0], want[1], trig=False)), save=True))
     rows = sfx_rows(e, "kitswitch-run")
     first = next((w for w, tr, v in rows if w >= 4400 + sw and v in ((want[0],), tuple(want[1]))), None)
     print(f"    the switch at {4400 + sw}M (T2 {4400 + sw + 50}M), kit 1's values first reported at {first}M")
     bd, fx, ok = _after(rows, (first or 0) + 5, 4400 + play, want)
-    U.check("kitswitch: stopped, from the switch on every BD / FX report is kit 1's (the round robin's included)",
-            first is not None and ok and len(fx) >= 2, f"{len(bd)} BD, {len(fx)} FX: "
+    bd, fx, ok = _after(rows, (first or 0), 4400 + play, want)
+    U.check("kitswitch: stopped, from the switch on every BD / FX report is kit 1's, each track's once",
+            first is not None and ok and len(fx) >= 1 and len(bd) >= 1, f"{len(bd)} BD, {len(fx)} FX: "
             f"{' / '.join(fmt(v) for v in sorted(set(bd + fx)))}")
     fxp = [v[0] for _, v in changes([(w, v) for w, tr, v in rows if tr == 12], 4400 + play)]
     U.check("kitswitch: PLAY on A02 - FX word 0 5500 (the step 1 lock), then 0600 (kit 1's, step 9)",
@@ -650,21 +670,21 @@ def t_kitswitch(e):
             fmt(bdp[:8]))
     ev = [(sw, "press", "BANK_A:200M"), (sw + 50, "press", "T2"), (sw + 800, "press", "BANK_A:200M"),
           (sw + 850, "press", "T1")]
-    e.run("kitswitch-back", sw + 1700, ev, snap=s, start=4400, card=c, env={"DTBOOT_PEEK": "8000e5b0"},
-          extra=["--every", "5M"] + pokes(e, s, kit_vals(kit1, want[0], want[1], trig=False)))
+    no_miss(e, "kitswitch-back", e.run("kitswitch-back", sw + 1700, ev, snap=s, start=4400, card=c, env={"DTBOOT_PEEK": "8000e5b0"},
+          extra=["--every", "5M"] + pokes(e, s, kit_vals(kit1, want[0], want[1], trig=False)), save=True))
     rows = sfx_rows(e, "kitswitch-back")
     back = 4400 + sw + 800
-    mid = [v for w, tr, v in rows if 4400 + sw + 300 <= w < back]
+    mid = [v for w, tr, v in rows if 4400 + sw <= w < back]
     first = next((w for w, tr, v in rows if w >= back and v in ((k0[0],), tuple(k0[1]))), None)
-    bd, fx, ok = _after(rows, (first or 0) + 5, 4400 + sw + 1700, k0)
+    bd, fx, ok = _after(rows, (first or 0), 4400 + sw + 1700, k0)
     U.check("kitswitch: A01 -> A02 -> A01, stopped - kit 1's values in between, then kit 0's again, none of kit 1's "
             "after", bool(mid) and all(v in ((want[0],), tuple(want[1])) for v in mid) and first is not None and ok,
             f"between {' / '.join(fmt(v) for v in sorted(set(mid)))}; back at {first}M; {len(bd)} BD, {len(fx)} FX: "
             f"{' / '.join(fmt(v) for v in sorted(set(bd + fx)))}")
     # a switch while playing: A01 plays, A02 is queued (it starts at A01's end)
     ev = [(100, "press", "PLAY"), (150, "press", "BANK_A:200M"), (200, "press", "T2")]
-    e.run("kitswitch-live", 2400, ev, snap=s, start=4400, card=c, env={"DTBOOT_PEEK": "8000e5b0"},
-          extra=["--every", "5M"] + pokes(e, s, kit_vals(kit1, want[0], want[1], trig=False)))
+    no_miss(e, "kitswitch-live", e.run("kitswitch-live", 2400, ev, snap=s, start=4400, card=c, env={"DTBOOT_PEEK": "8000e5b0"},
+          extra=["--every", "5M"] + pokes(e, s, kit_vals(kit1, want[0], want[1], trig=False)), save=True))
     rows = sfx_rows(e, "kitswitch-live")
     a2 = next((w for w, tr, v in rows if tr == 0 and v == (0x7700,)), None)
     print(f"    PLAY at {4400 + 100}M, A02 queued at {4400 + 150}M, its BD step 1 lock first reported at {a2}M")
@@ -679,12 +699,12 @@ def t_kitswitch(e):
     at = sw + 1000
     ev += [(at, "press", "FX"), (at + 50, "press", "SRC"), (at + 150, "turn", ("2:+20", 4, 20)),
            (at + 250, "press", "SMPL"), (at + 350, "press", "SMPL"), (at + 450, "turn", ("3:+20", 3, 20))]
-    e.run("kitswitch-ui", at + 1100, ev, snap=s, start=4400, card=c, env={"DTBOOT_PEEK": "8000e5b0"},
-          extra=["--every", "5M"] + pokes(e, s, kit_vals(kit1, want[0], want[1], trig=False)))
+    no_miss(e, "kitswitch-ui", e.run("kitswitch-ui", at + 1100, ev, snap=s, start=4400, card=c, env={"DTBOOT_PEEK": "8000e5b0"},
+          extra=["--every", "5M"] + pokes(e, s, kit_vals(kit1, want[0], want[1], trig=False)), save=True))
     rows = sfx_rows(e, "kitswitch-ui")
-    pre = [v for w, tr, v in rows if tr == 12 and 4400 + sw + 300 <= w < 4400 + at]
-    post = [v for w, tr, v in rows if tr == 12 and w >= 4400 + at + 700]
-    bd = {v for w, tr, v in rows if tr == 0 and w >= 4400 + sw + 300}
+    pre = [v for w, tr, v in rows if tr == 12 and 4400 + sw <= w < 4400 + at]
+    post = [v for w, tr, v in rows if tr == 12 and w >= 4400 + at][-1:]   # (the value in force at the end)
+    bd = {v for w, tr, v in rows if tr == 0 and w >= 4400 + sw}
     ok = bool(post) and len(set(post)) == 1 and post[0][2] != want[1][2] and post[0][4] != want[1][4] and \
         (post[0][:2], post[0][3], post[0][5]) == (tuple(want[1][:2]), want[1][3], want[1][5])
     U.check("kitswitch: UI edits of FX 38 / 40 after the switch - kit 1's before, then the edited words (0, 29, 39, 41 "
@@ -707,8 +727,8 @@ def t_nokit(e):
     ev += [(nk1, "press", "NO:80M"), (nk1 + 20, "press", "PLAYMODE"), (play, "press", "PLAY")] + edits(play + 300)
     ev += [(nk2, "press", "NO:80M"), (nk2 + 20, "press", "PLAYMODE")]
     start = e.clock + t + 1200
-    e.run("nokit-run", end, ev, snap=s, start=start, count=[0x400cd4ae, 0x400af0d2], extra=["--every", "5M"],
-          env={"DTBOOT_PEEK": "8000e5b0"})
+    no_miss(e, "nokit-run", e.run("nokit-run", end, ev, snap=s, start=start, count=[0x400cd4ae, 0x400af0d2], extra=["--every", "5M"],
+          env={"DTBOOT_PEEK": "8000e5b0"}, save=True))
     kr = [m for m in e.sent if len(m) >= 7 and m[4] == 0x4c and m[6] == 2]
     U.check("nokit: NO + KIT twice - the stock combo's kit_reload call (0x400cd4ae) twice, 4C RELOAD twice",
             e.counts.get(0x400cd4ae) == 2 and e.counts.get(0x400af0d2) == 2 and len(kr) == 2,
@@ -716,7 +736,7 @@ def t_nokit(e):
     rows = [(w, v) for w, tr, v in sfx_rows(e, "nokit-run") if tr == 12]
     want = tuple(SFX_S[1])
     for name, a, b in (("stopped", nk1, play + 300), ("playing", nk2, end)):
-        pre = [v for w, v in rows if start + a - 300 <= w < start + a]
+        pre = [v for w, v in rows if w < start + a][-1:]   # (the value in force before it)
         first = next((w for w, v in rows if w >= start + a and v == want), None)
         after = [v for w, v in rows if first is not None and first <= w < start + b]
         U.check(f"nokit: {name} - edited FX words reported before NO + KIT, the saved ones within 200M after it and "
@@ -726,8 +746,433 @@ def t_nokit(e):
                 f"{' / '.join(sorted({fmt(v) for v in after}))}")
 
 
+# ---- the dirty gate (0025 design.md "The dirty gate") -----------------------------------------------------------------
+SFX_ST = dict(km=40, port=51, nosweep=52, missed=80, sweeps=84, runs=88, hotm=92)   # struct sfx_st's fields (longs on even addresses)
+
+
+def ck(what, ok, detail=""):
+    U.check(what, bool(ok), detail if isinstance(detail, str) else str(detail))
+
+
+def gsym(e, name):
+    import json
+    m = json.load(open(os.path.join(e.out, "manifest.json")))
+    return m["elek"]["symbols"].get("rytm-sidecar:" + name)
+
+
+def no_miss(e, what, snap):
+    """sfx_missed 0 at a run's end (builds with the dirty gate): no writer of a reported word went unmarked"""
+    g = gate_state(e, snap)
+    if g:
+        ck(f"{what}: sfx_missed 0 (the sweep found no change nobody marked)", g["missed"] == 0, g["missed"])
+
+
+def gate_state(e, snap):
+    """0025's dirty gate in a snapshot: the marks (hook_gate + 8), the sweep's countdown, the counts; None on a build
+    without the gate."""
+    st, hg = gsym(e, "sfx_st"), gsym(e, "hook_gate")
+    if not st or not hg:
+        return None
+    u = lambda a: int.from_bytes(e.peek(snap, a, 4), "big")   # noqa: E731
+    return dict(gate=u(hg + 8), div=u(hg + 12), miss=e.peek(snap, hg + 6, 1)[0], km=u(st + SFX_ST["km"]),
+                port=e.peek(snap, st + SFX_ST["port"], 1)[0], missed=u(st + SFX_ST["missed"]),
+                sweeps=u(st + SFX_ST["sweeps"]), runs=u(st + SFX_ST["runs"]))
+
+
+def nosweep(e, snap):
+    """--poke: the sweep off (sfx_st.nosweep), so only a marked track is compared: a writer without its mark shows"""
+    return pokes(e, snap, {gsym(e, "sfx_st") + SFX_ST["nosweep"]: b"\x01"})
+
+
+def unpatch(e, snap, entry):
+    """--poke: a marker's site back to the stock bytes (its detour gone): the control of a dirty test"""
+    import json
+    m = json.load(open(os.path.join(e.out, "manifest.json")))
+    d = next(x for x in m["detours"] if x["entry"] == entry)
+    return pokes(e, snap, {d["addr"]: bytes.fromhex(d["displaced"])})
+
+
+def always_slow(e, snap):
+    """--poke: the stub's first branch (`ble.s` after the sweep's countdown) made `bra.s`: sfx_block every block, as
+    before the gate. The control of the tests that count its runs."""
+    a = gsym(e, "sfx_hook") + 8
+    assert e.peek(snap, a, 1) == b"\x6f", e.peek(snap, a, 2).hex()
+    return pokes(e, snap, {a: b"\x60"})
+
+
+def no_resend(e, snap):
+    """--poke: 0026's SFX_RESEND or.l's (every `or.l Dn` into the gate's word inside 0026's code) replaced by nops:
+    the control of `resend`"""
+    import json
+    sy = json.load(open(os.path.join(e.out, "manifest.json")))["elek"]["symbols"]
+    rui = [v for k, v in sy.items() if k.startswith("rytm-0026-remote-ui:")]
+    r = subprocess.run([os.path.join(U.EMU, "target", "release", "dtpeek"), snap, "find", "%08x" % (gsym(e, "hook_gate") + 8)],
+                       cwd=U.EMU, env=dict(os.environ, DTEMU_FW=e.fw), capture_output=True, text=True)
+    ed = {}
+    for x in re.findall(r"^([0-9a-f]{8})$", r.stdout, re.M):
+        h = int(x, 16)
+        op = e.peek(snap, h - 2, 2)
+        if min(rui) <= h < max(rui) + 0x4000 and op[1] == 0xb9 and op[0] & 0xf1 == 0x81:
+            ed[h - 2] = bytes.fromhex("4e714e714e71")
+    return pokes(e, snap, ed), len(ed)
+
+
+def wrun(e, name, length, ev, peek, snap=None, start=None, card=None, extra=()):
+    """A run sampled every 0.25 M (under 2 audio blocks): -> (the end's snapshot, rows [(audio block, the long at
+    peek, USB MIDI bytes out)], reports [(audio block of the window it left in, track, words)])."""
+    end = e.run(name, length, ev, snap=snap, start=start, card=card, save=True,
+                extra=["--every", "0.25M"] + list(extra), env={"DTBOOT_PEEK": "%x" % peek})
+    rows, blk = [], None
+    for line in e.log.splitlines():
+        m = re.search(r"irq\[v174:(\d+)", line)
+        if m:
+            blk = int(m.group(1))
+        m = re.search(r"peek \[[0-9a-f]+\]=([0-9a-f]+) usb_midi_out=(\d+)", line)
+        if m and blk is not None:
+            rows.append((blk, int(m.group(1), 16), int(m.group(2))))
+    dump = open(os.path.join(e.tmp, f"{name}.usb"), "rb").read()
+    got, pos = [], 0
+    for msg in U.sysex(dump):
+        pos = dump.index(msg, pos) + len(msg)
+        r = P.parse(msg)
+        if not r or r[0] != P.SENDFX:
+            continue
+        d = P.decode_sendfx(r[1])
+        got.append((next((b for b, _, n in rows if n >= pos), None), d["track"], d["words"]))
+    # every dtboot run is a new USB session: the port comes up again and all 13 tracks are sent (and 0026 says hello);
+    # the tests act after LEAD blocks and look at what came after them
+    return end, rows, [g for g in got if g[0] is not None and g[0] > rows[0][0] + LEAD]
+
+
+LEAD = 1200   # audio blocks (0.8 s = 160 M)
+
+
+def have_gate(e, what):
+    ok = gsym(e, "sfx_st") is not None
+    if not ok:
+        ck(f"{what}: the build has the dirty gate (sfx_st; without it sfx_block compares all 13 tracks every block)", False, "no sfx_st")
+    return ok
+
+
+def settled(e, name="g-settle"):
+    """the base with the port up and 0026's hellos done (0.5 s, + 1 s, + 2 s: each sends all 13 tracks): 3 s"""
+    return e.run(name, 600, [], save=True), e.clock + 600
+
+
+def t_gate(e):
+    """The dirty gate: stopped, and with 12 tracks playing without locks, sfx_block runs at the sweeps (one block in
+    16) and around the trigs, not every block; the gate is 0 at rest; sfx_missed 0; no report without a change."""
+    if not have_gate(e, "gate"):
+        return
+    s0, t0 = settled(e)
+    a = gate_state(e, s0)
+    s1, rows, got = wrun(e, "gate-stop", 800, [], TRIG, snap=s0, start=t0)
+    b = gate_state(e, s1)
+    blocks = rows[-1][0] - rows[0][0]
+    runs = b["runs"] - a["runs"]
+    print(f"    stopped: {blocks} blocks, sfx_block {runs}, sweeps {b['sweeps'] - a['sweeps']}, marks {b['gate']:#x}, missed {b['missed']}, reports {len(got)}")
+    ck("gate: stopped 4 s: sfx_block ran at the sweeps (blocks / 16) and for the port-up resend (under 14 more), the marks "
+       "0, no report after it, sfx_missed 0", -2 <= runs - blocks / 16 <= 14 and b["gate"] == 0 and not got and b["missed"] == 0,
+       (runs, blocks, b))
+    s1, rows, got = wrun(e, "gate-ctl", 200, [], TRIG, snap=s0, start=t0, extra=always_slow(e, s0))
+    c = gate_state(e, s1)
+    ck("gate: (control) the stub's gate forced open: sfx_block runs every block (what this test sees on 0.5.2)",
+       abs((c["runs"] - a["runs"]) - (rows[-1][0] - rows[0][0])) <= 3, (c["runs"] - a["runs"], rows[-1][0] - rows[0][0]))
+    ev, t = [(20, "press", "RECORD")], 60
+    for i, pad in enumerate(["BD", "SD", "RS", "CP", "BT", "LT", "MT", "HT", "CH", "OH", "CY", "CB"]):
+        ev.append((t, "press", pad))
+        t += 40
+        for n in sorted({1 + (i % 4), 5 + (i % 3), 9, 13 - (i % 2) * 2}):
+            ev.append((t, "press", f"T{n}"))
+            t += 30
+        t += 20
+    ev += [(t, "press", "RECORD"), (t + 60, "press", "PLAY")]
+    s2 = e.run("gate-rec", t + 400, ev, snap=s0, start=t0, save=True)
+    a = gate_state(e, s2)
+    s3, rows, got = wrun(e, "gate-play", 800, [], TRIG, snap=s2, start=t0 + t + 400)
+    b = gate_state(e, s3)
+    blocks = rows[-1][0] - rows[0][0]
+    runs = b["runs"] - a["runs"]
+    print(f"    12 tracks playing: {blocks} blocks, sfx_block {runs}, sweeps {b['sweeps'] - a['sweeps']}, missed {b['missed']}, reports {len(got)}")
+    ck("gate: 12 tracks playing 4 s: sfx_block in under a quarter of the blocks (the sweeps and 3 looks a trig), "
+            "no report (nothing changes), sfx_missed 0", blocks / 20 < runs < blocks / 4 and not got and b["missed"] == 0,
+            (runs, blocks, len(got), b["missed"]))
+
+
+def t_sweep(e):
+    """The sweep: a write nobody marks (the knob word writer with its marker's site back to stock bytes) is still
+    reported, within 16 blocks of the write, and counted in sfx_missed (and hook_gate + 6, 0026's STATUS bit 2)."""
+    if not have_gate(e, "sweep"):
+        return
+    s0, t0 = settled(e)
+    a = gate_state(e, s0)
+    wblk, bd, b, vals = _knob(e, "sweep-knob", s0, t0, unpatch(e, s0, "sfx_knob_det"))
+    late = bd[0][0] - wblk if bd and wblk is not None else None
+    print(f"    BD word 0 {vals[0] >> 16:04x} -> {vals[1] >> 16:04x}, first written at block {wblk}; reports {bd[:4]}; "
+          f"sfx_missed {a['missed']} -> {b['missed']} (the byte {b['miss']})")
+    ck("sweep: the unmarked writes are reported, the first within 16 blocks of the write (+2: the sampling), the last "
+       "word last", bd and 0 <= late <= 18 and bd[-1][1] == vals[1] >> 16, (wblk, bd[:2], bd[-1:]))
+    ck("sweep: each counted: sfx_missed up by the reports, the STATUS byte not 0", b["missed"] - a["missed"] == len(bd)
+       and b["miss"] >= 1, (a["missed"], b["missed"], len(bd), b["miss"]))
+
+
+def t_resend(e):
+    """Resend on the host's request only: after the port-up reports nothing is sent for 30 s; the host's re-hello
+    (3C, flags bit 0) brings all 13 tracks again, within a few blocks (4 messages a block)."""
+    if not have_gate(e, "resend"):
+        return
+    s0, t0 = settled(e, "resend-settle")
+    s1, rows, got = wrun(e, "resend-quiet", 6000, [], TRIG, snap=s0, start=t0)
+    ck("resend: 30 s with no change and no request: no 0x20 at all (0.5.2: 13 a second)", not got, len(got))
+    s2, rows, got = wrun(e, "resend-ask", 300, [(200, "usb", P._msg(0x3C, [1]))], TRIG, snap=s1, start=t0 + 6000)
+    tr = sorted(t for blk, t, ws in got)
+    span = (max(blk for blk, t, ws in got) - min(blk for blk, t, ws in got)) if got else None
+    b = gate_state(e, s2)
+    print(f"    after the re-hello: tracks {tr}, over {span} blocks; marks {b['gate']:#x}, sfx_missed {b['missed']}")
+    ck("resend: the re-hello brings each of the 13 tracks once, within 8 blocks, then the marks are 0 again",
+            tr == list(range(13)) and span <= 8 and b["gate"] == 0 and b["missed"] == 0, (tr, span, b))
+    pk, n = no_resend(e, s1)
+    s3, rows, got = wrun(e, "resend-ctl", 300, [(200, "usb", P._msg(0x3C, [1]))], TRIG, snap=s1, start=t0 + 6000, extra=pk)
+    ck(f"resend: (control) with 0026's {n} resend marks gone the same re-hello brings nothing", n >= 1 and not got,
+       (n, sorted(t for blk, t, ws in got)))
+
+
+KNOB_BD = [(220, "press", "BD"), (270, "press", "AMP"), (320, "press", "AMP"), (470, "turn", ("0:+20", 5, 20))]
+KNOB_FX = [(220, "press", "FX"), (320, "press", "SRC"), (470, "turn", ("0:+20", 5, 20))]
+
+
+KNOB_END = [None]   # the last _knob run's end snapshot
+
+
+def _knob(e, name, s0, t0, extra, peek=TRIG, ev=KNOB_BD, track=0, word=0, length=800):
+    """A knob through the knob word writer, after the run's lead: by default BD's AMPLITUDE 2 (0029's page) encoder A =
+    SFX1, BD's sound word 0 (as `reload` edits it); KNOB_FX: the FX track's SEND FX 1 page, encoder A = FX word 29 (word=1 of its report). -> (the block
+    the long at peek changed, the track's reports [(block, the word)], the gate at the end, the long before and after)"""
+    s1, rows, got = wrun(e, name, length, ev, peek, snap=s0, start=t0, extra=extra)
+    first = rows[0][1]
+    wblk = next((blk for blk, v, n in rows if v != first), None)
+    KNOB_END[0] = s1
+    return wblk, [(blk, ws[word]) for blk, tr, ws in got if tr == track], gate_state(e, s1), (first, rows[-1][1])
+
+
+def t_dirtyknob(e):
+    """The knob word writer's mark (0x4011f3fa): stopped, BD's AMPLITUDE 2 SFX1 (encoder A) turned, the sweep off: each new word
+    0 of BD is reported in the blocks it was written (within 4: two samples); sfx_missed 0. Control: the
+    same with the marker's site back to stock bytes: nothing is reported."""
+    if not have_gate(e, "dirtyknob"):
+        return
+    s0, t0 = settled(e)
+    off = nosweep(e, s0)
+    wblk, fx, g, vals = _knob(e, "dknob", s0, t0, off)
+    print(f"    word 0 {vals[0] >> 16:04x} -> {vals[1] >> 16:04x}, first written at block {wblk}; BD reports {fx[:4]}; marks {g['gate']:#x}")
+    ck("dirtyknob: the turn changed BD's word 0 (the control of the recipe)", wblk is not None and vals[0] != vals[1], vals)
+    ck("dirtyknob: the first report within 4 blocks of the first write, the last report carries the last word, "
+            "the marks 0 afterwards, sfx_missed 0", wblk is not None and fx and 0 <= fx[0][0] - wblk <= 4 and
+            fx[-1][1] == vals[1] >> 16 and g["gate"] == 0 and g["missed"] == 0, (wblk, fx[:2], fx[-1:], g))
+    wblk, fx, g, vals = _knob(e, "dknob-ctl", s0, t0, off + unpatch(e, s0, "sfx_knob_det"))
+    ck("dirtyknob: (control) without the marker and without the sweep the same turn is not reported",
+            wblk is not None and not fx, (wblk, fx[:3]))
+
+
+def t_dirtytrig(e):
+    """The trig loop's marks (the block copy 0x4011da62, the p-lock overlay 0x40120968), the sweep off: `report`'s
+    pattern gives the same reports in the same windows, sfx_missed 0. Controls: with the overlay's marker gone the
+    locked steps' values do not come; with the copy's gone the kit's values after a locked step do not."""
+    if not have_gate(e, "dirtytrig"):
+        return
+    bd, fx, g0, g1 = t_report(e, "dtrig", nosweep(e, e.snap))
+    ck("dirtytrig: the sweep was off (no sweep counted in the run) and sfx_missed is 0",
+            g1["sweeps"] == g0["sweeps"] and g1["missed"] == 0, (g0, g1))
+    full = bd[:8]
+    for entry, what in (("sfx_lock_det", "the p-lock overlay's"), ("sfx_copy_det", "the block copy's")):
+        cbd, cfx, c0, c1 = t_report(e, "dtrig-" + entry[4:8], nosweep(e, e.snap) + unpatch(e, e.snap, entry), want_locks=False)
+        seq = [v for i, v in enumerate(cbd) if i == 0 or cbd[i - 1] != v]
+        print(f"    without {what} marker: BD {' '.join('%04x' % v for v in seq[:10])}")
+        ck(f"dirtytrig: (control) without {what} marker the BD sequence is not the full one (3342 440a 1000 1100 twice)",
+                seq[:8] != full, " ".join("%04x" % v for v in seq[:10]))
+
+
+def t_dirtykm(e):
+    """A pattern on another kit, stopped, no trig (the lp52 load research's case): A01 -> A02; the new kit's values are
+    reported, and within 0.5 s the marks are 0 again and sfx_block runs at the sweeps only, though no track has
+    trigged (every track still reads the live kit). Then BD's AMPLITUDE 2 SFX1 (encoder A): the live kit's word is reported in
+    the blocks it is written (the sweep off), and the marks go back to 0."""
+    if not have_gate(e, "dirtykm"):
+        return
+    s0, t0 = settled(e)
+    kit1 = e.peek(e.snap, ST_PAT + 13101 * 2 + 0x3325, 1)[0]
+    s1 = e.run("dkm-switch", 400, [(100, "press", "BANK_A:200M"), (150, "press", "T2")], snap=s0, start=t0, save=True)
+    a = gate_state(e, s1)
+    act = int.from_bytes(e.peek(s1, 0x800067b8, 4), "big")
+    ck(f"dirtykm: A02 is on kit {kit1}, now the active kit; every track still reads the live kit (no trig); "
+            "the marks are 0 again 1.2 s after the switch", kit1 != 0 and act == kit1 and a["km"] == 0x1fff and a["gate"] == 0,
+            (kit1, act, a))
+    s2, rows, got = wrun(e, "dkm-rest", 400, [], TRIG, snap=s1, start=t0 + 400)
+    b = gate_state(e, s2)
+    blocks, runs = rows[-1][0] - rows[0][0], b["runs"] - a["runs"]
+    print(f"    after the switch, stopped, no trig: {blocks} blocks, sfx_block {runs}, marks {b['gate']:#x}, km {b['km']:#x}")
+    ck("dirtykm: then sfx_block runs at the sweeps (blocks / 16) and for the port-up resend (under 14 more), no report "
+       "after it, sfx_missed 0", -2 <= runs - blocks / 16 <= 14 and not got and b["missed"] == 0, (runs, blocks, len(got), b["missed"]))
+    s9, rows9, got9 = wrun(e, "dkm-ctl", 200, [], TRIG, snap=s1, start=t0 + 400, extra=always_slow(e, s1))
+    c = gate_state(e, s9)
+    ck("dirtykm: (control) the stub's gate forced open: sfx_block every block (a reporter that never gets back to its "
+       "fast path after a kit change, as 0.5.2 and a compare-only throttle)", abs((c["runs"] - a["runs"]) - (rows9[-1][0] - rows9[0][0])) <= 3,
+       (c["runs"] - a["runs"], rows9[-1][0] - rows9[0][0]))
+    live = LIVE_KIT0 + 2531 * kit1 + 1866
+    w0 = [int.from_bytes(e.peek(s2, live + 2 * i, 2), "big") for i in (0, 29, 38, 39, 40, 41)]
+    wblk, fx, g, vals = _knob(e, "dkm-knob", s2, t0 + 800, nosweep(e, s2), peek=live + 58, ev=KNOB_FX, track=12, word=1, length=1300)
+    print(f"    the FX track (reads the live kit: km {g['km']:#x}): the live kit's FX word 29 {vals[0] >> 16:04x} -> {vals[1] >> 16:04x}, "
+          f"first written at block {wblk}; FX reports {fx[:4]}; marks {g['gate']:#x}; the six words before {' '.join('%04x' % x for x in w0)}, after "
+          f"{' '.join('%04x' % int.from_bytes(e.peek(KNOB_END[0], live + 2 * i, 2), 'big') for i in (0, 29, 38, 39, 40, 41))}")
+    ck("dirtykm: the FX track still reads the live kit (its km bit set: no FX trig)", g["km"] >> 12 & 1, hex(g["km"]))
+    ck("dirtykm: the knob's value reaches the live kit (the bank drain) and is reported within 4 blocks of that write, "
+       "the sweep off; the last report carries the last word; 3.5 s after the turn the marks are 0 again; sfx_missed 0",
+       wblk is not None and fx and 0 <= fx[0][0] - wblk <= 4 and fx[-1][1] == vals[1] >> 16 and g["gate"] == 0 and
+       g["missed"] == 0, (wblk, fx[:2], fx[-1:], g))
+
+def t_dirtykm2(e):
+    """(review M1) A second mark while a track is held starts its hold again. After A01 -> A02 (the FX track reads the
+    live kit for good), a FX knob the reporter does not send marks the FX track (held 2 s for the bank drain); shortly
+    before that hold ends SEND FX 1's encoder A (FX word 29) is turned: its value reaches the live kit at the next
+    drain, after the first hold has run out. The sweep off: it is still reported within 4 blocks of the live kit's write. The sweep on: the same,
+    and sfx_missed stays 0. Also 0029's FX 38 (encoder C) with the FX track on the live kit: reported as it is written."""
+    if not have_gate(e, "dirtykm2"):
+        return
+    s0, t0 = settled(e)
+    kit1 = e.peek(e.snap, ST_PAT + 13101 * 2 + 0x3325, 1)[0]
+    s1 = e.run("dkm2-switch", 400, [(100, "press", "BANK_A:200M"), (150, "press", "T2")], snap=s0, start=t0, save=True)
+    live = LIVE_KIT0 + 2531 * kit1 + 1866
+    # The bank drain writes the live kit on a 675-block grid (0.45 s) [measured: writes at 601 + 675 k blocks of a run
+    # from this snapshot whenever the knob was turned]. Its phase first, from a plain turn; then the two knobs placed
+    # so that the second's marks fall in the first hold's last 330 blocks and the next drain 120 or more after it ends.
+    end, rows, got = wrun(e, "dkm2-grid", 1000, KNOB_FX, live + 58, snap=s1, start=t0 + 400, extra=nosweep(e, s1))
+    b0 = rows[0][0]
+    w = next((blk for blk, v, n in rows if v != rows[0][1]), None)
+    ck("dirtykm2: (the recipe) a turn of SEND FX 1's A reaches the live kit", w is not None, w)
+    if w is None:
+        return
+    tick = (w - b0) % 675
+    while tick < 5400:
+        tick += 675
+    two = [(220, "press", "FX"), ((tick + 480 - 3000) / 7.5, "turn", ("1:+20", 4, 6)),   # the FX page (DELAY), encoder B: a
+           ((tick - 600) / 7.5, "press", "SRC"), ((tick + 150) / 7.5, "turn", ("0:+20", 4, 6))]   # word not reported; then A
+    print(f"    the drain's grid: block {(w - b0) % 675} + 675 k; first knob at block {tick + 480 - 3000}, second at {tick + 150}, "
+          f"the drains at {tick} (before it) and {tick + 675}; the first hold ends about {tick + 480}..{tick + 555}")
+    for name, off in (("off", nosweep(e, s1)), ("on", [])):
+        wblk, fx, g, vals = _knob(e, "dkm2-" + name, s1, t0 + 400, off, peek=live + 58, ev=two, track=12, word=1,
+                                  length=int((tick + 675 + 900) / 7.5))
+        late = fx[0][0] - wblk if fx and wblk is not None else None
+        print(f"    the sweep {name}: the live kit's FX word 29 {vals[0] >> 16:04x} -> {vals[1] >> 16:04x}, first written at block "
+              f"{wblk}; its reports {fx[:3]}; km {g['km']:#x}, sfx_missed {g['missed']}")
+        ck(f"dirtykm2: the sweep {name}: the second knob's value is reported within 4 blocks of the live kit's write, "
+           "the last report carries the last word, sfx_missed 0", wblk is not None and fx and 0 <= late <= 4 and
+           fx[-1][1] == vals[1] >> 16 and g["km"] >> 12 & 1 and g["missed"] == 0, (wblk, fx[:2], fx[-1:], g))
+    wblk, fx, g, vals = _knob(e, "dkm2-fx38", s1, t0 + 400, nosweep(e, s1), peek=live + 76, ev=KNOB_FX38, track=12, word=2, length=900)
+    print(f"    0029's FX 38 with the FX track on the live kit: {vals[0] >> 16:04x} -> {vals[1] >> 16:04x}, first written at block {wblk}; reports {fx[:3]}")
+    ck("dirtykm2: FX word 38 (0029's writer) with the FX track reading the live kit, the sweep off: reported within 4 "
+       "blocks of the live kit's write, the last word last, sfx_missed 0", wblk is not None and fx and
+       0 <= fx[0][0] - wblk <= 4 and fx[-1][1] == vals[1] >> 16 and g["missed"] == 0, (wblk, fx[:2], fx[-1:], g))
+
+
+KNOB_FX38 = [(220, "press", "FX"), (320, "press", "SRC"), (470, "turn", ("2:+20", 4, 20))]
+
+
+def t_dirtyfx(e):
+    """0029's FX 38..41 writer marks the FX track (its own or.l, no stock site): stopped, SEND FX 1's encoder C (FX
+    word 38), the sweep off: reported within 4 blocks of the write, sfx_missed 0. Control: the or.l in 0029 replaced
+    by nops (found in the snapshot: the one reference to the gate's word inside 0029's write path): no report."""
+    if not have_gate(e, "dirtyfx"):
+        return
+    s0, t0 = settled(e)
+    w38 = TRIG + 84 * 12 + 2 * 38
+    wblk, fx, g, vals = _knob(e, "dfx", s0, t0, nosweep(e, s0), peek=w38, ev=KNOB_FX38, track=12, word=2)
+    print(f"    FX word 38 {vals[0] >> 16:04x} -> {vals[1] >> 16:04x}, first written at block {wblk}; reports {fx[:4]}; marks {g['gate']:#x}")
+    ck("dirtyfx: the first report within 4 blocks of the first write, the last report carries the last word, the marks 0 "
+       "afterwards, sfx_missed 0", wblk is not None and fx and 0 <= fx[0][0] - wblk <= 4 and fx[-1][1] == vals[1] >> 16
+       and g["gate"] == 0 and g["missed"] == 0, (wblk, fx[:2], fx[-1:], g))
+    r = subprocess.run([os.path.join(U.EMU, "target", "release", "dtpeek"), s0, "find", "%08x" % (gsym(e, "hook_gate") + 8)],
+                       cwd=U.EMU, env=dict(os.environ, DTEMU_FW=e.fw), capture_output=True, text=True)
+    lo = gsym(e, "sfu_s_write")
+    hits = [int(x, 16) for x in re.findall(r"^([0-9a-f]{8})$", r.stdout, re.M) if lo <= int(x, 16) < gsym(e, "sfu_f_write") + 0x300]
+    ok = len(hits) == 1 and e.peek(s0, hits[0] - 2, 2)[1] == 0xb9 and e.peek(s0, hits[0] - 2, 1)[0] & 0xf1 == 0x81
+    ck("dirtyfx: (control) one or.l Dn into the gate's word in 0029's write path", ok, [hex(h) for h in hits])
+    if ok:
+        wblk, fx, g, vals = _knob(e, "dfx-ctl", s0, t0, nosweep(e, s0) + pokes(e, s0, {hits[0] - 2: bytes.fromhex("4e714e714e71")}),
+                                  peek=w38, ev=KNOB_FX38, track=12, word=2)
+        ck("dirtyfx: (control) without that or.l and without the sweep the same turn is written but not reported",
+           wblk is not None and not fx, (wblk, fx[:3]))
+
+
+def _pool_bd(at):
+    """BD's SFX1 (sound word 0) turned up, then BD's sound stored to the project's sound pool, entry 1 (SOUND MANAGER,
+    as `us tagpool`): (events, the time they end)"""
+    ev = [(at, "press", "BD"), (at + 50, "press", "AMP"), (at + 100, "press", "AMP"), (at + 250, "turn", ("0:+20", 5, 20))]
+    sm, t = U.sound_manager(at + 450, True, load=False)
+    return ev + sm, t + 100
+
+
+def _rs(e, name, s0, t0, ev, length, extra):
+    """a run watching RS's word 0 in the trig array: (the blocks it changed [(block, word)], RS's reports, the gate at
+    the end, BD's word 0 at the end)"""
+    w = TRIG + 84 * 2
+    s1, rows, got = wrun(e, name, length, ev, w, snap=s0, start=t0, extra=extra)
+    ch = [(blk, v >> 16) for (blk, v, n), (_, pv, _) in zip(rows[1:], rows) if v != pv and blk > rows[0][0] + LEAD]
+    return ch, [(blk, ws[0]) for blk, tr, ws in got if tr == 2], gate_state(e, s1), int.from_bytes(e.peek(s1, TRIG, 2), "big")
+
+
+def t_dirtysnd(e):
+    """A sound-lock step (the trig loop's sound-lock pool copy, through the block copy's marker): BD's sound, its word
+    0 turned up, stored to the sound pool; RS's step 1 locked to that pool sound (GRID REC, T1 held, LEVEL / DATA),
+    a plain trig on step 9; PLAY, the sweep off: RS's word 0 is reported as BD's at step 1 and as RS's own again at
+    step 9, each within 4 blocks of the trig array's write; sfx_missed 0. Control: the block copy's marker out: no
+    report for RS."""
+    if not have_gate(e, "dirtysnd"):
+        return
+    s0, t0 = settled(e)
+    ev, t = _pool_bd(220)
+    ev += [(t, "press", "RS"), (t + 200, "press", "RECORD"), (t + 400, "press", "T1:400M"), (t + 900, "press", "T9"),
+           (t + 1000, "press", "RECORD"), (t + 1200, "press", "PLAY")]
+    nudge = ["--nudge", f"8:1@{t0 + t + 460}Mx4/40M"]   # LEVEL / DATA while T1 is held: the lock list, to pool entry 1
+    ch, rs, g, bd = _rs(e, "dsnd", s0, t0, ev, t + 1200 + 900, nosweep(e, s0) + nudge)
+    play = [c for c in ch if c[1] in (bd, 0)]
+    print(f"    BD's word 0 {bd:04x}; RS's word 0 in the trig array {ch[:6]}; RS's reports {rs[:6]}; sfx_missed {g['missed']}")
+    ck("dirtysnd: (the recipe) RS's word 0 becomes BD's (the pool sound's) and its own again while playing",
+       bd != 0 and any(v == bd for _, v in ch) and any(v != bd for _, v in ch), (hex(bd), ch[:6]))
+    pairs = [(c, next((r for r in rs if r[1] == c[1] and 0 <= r[0] - c[0] <= 4), None)) for c in ch]
+    ck("dirtysnd: every change of RS's word 0 is reported within 4 blocks, the sweep off; sfx_missed 0",
+       ch and all(r for _, r in pairs) and g["missed"] == 0, (pairs[:4], g["missed"]))
+    ch, rs, g, bd = _rs(e, "dsnd-ctl", s0, t0, ev, t + 1200 + 900, nosweep(e, s0) + nudge + unpatch(e, s0, "sfx_copy_det"))
+    late = [c for c in ch if not any(r[1] == c[1] and 0 <= r[0] - c[0] <= 4 for r in rs)]
+    ck("dirtysnd: (control) without the block copy's marker and without the sweep a step's change is not reported in "
+       "time (the locked step still is: the p-lock overlay's marker marks RS too; the plain step's is not)",
+       ch and late, (ch[:3], rs[:3]))
+
+
+def t_dirtyload(e):
+    """A sound load (SOUND MANAGER's LOAD TO TRACK: the per-track sound copy, through the block copy's marker): BD's
+    sound, its word 0 turned up, stored to the sound pool, then loaded onto RS, stopped; the load reaches the trig
+    array at RS's next trig (its pad). The sweep off: RS's word 0 is reported as BD's within 4 blocks of the trig
+    array's write; sfx_missed 0. Control: the marker out: no report."""
+    if not have_gate(e, "dirtyload"):
+        return
+    s0, t0 = settled(e)
+    ev, t = _pool_bd(220)
+    ld, t2 = U.sound_manager(t + 300, True, load=True)
+    ev += [(t + 150, "press", "RS")] + ld + [(t2 + 150, "press", "RS")]   # (the load reaches the trig array at RS's next trig)
+    ch, rs, g, bd = _rs(e, "dload", s0, t0, ev, t2 + 500, nosweep(e, s0))
+    print(f"    BD's word 0 {bd:04x}; RS's word 0 in the trig array {ch[:4]}; RS's reports {rs[:4]}; sfx_missed {g['missed']}")
+    ck("dirtyload: (the recipe) the load wrote BD's word 0 into RS's", bd != 0 and ch and ch[-1][1] == bd, (hex(bd), ch[:4]))
+    ck("dirtyload: reported within 4 blocks of the write, the sweep off; the last report is the loaded word; sfx_missed 0",
+       ch and rs and 0 <= rs[0][0] - ch[0][0] <= 4 and rs[-1][1] == bd and g["missed"] == 0, (ch[:2], rs[:2], g["missed"]))
+    ch, rs, g, bd = _rs(e, "dload-ctl", s0, t0, ev, t2 + 500, nosweep(e, s0) + unpatch(e, s0, "sfx_copy_det"))
+    ck("dirtyload: (control) without the block copy's marker and without the sweep the load is not reported",
+       ch and not rs, (ch[:3], rs[:3]))
+
+
 TESTS = {"report": t_report, "migrate": t_migrate, "sendlock": t_sendlock, "fx38": t_fx38, "stock": t_stock,
-         "reload": t_reload, "kitswitch": t_kitswitch, "nokit": t_nokit}
+         "reload": t_reload, "kitswitch": t_kitswitch, "nokit": t_nokit, "gate": t_gate, "sweep": t_sweep,
+         "resend": t_resend, "dirtyknob": t_dirtyknob, "dirtytrig": t_dirtytrig, "dirtykm": t_dirtykm, "dirtyfx": t_dirtyfx, "dirtykm2": t_dirtykm2, "dirtysnd": t_dirtysnd,
+         "dirtyload": t_dirtyload}
 
 # named only, never in "all" (a probe of stock's cap, not a regression test; it also runs on TAG stock = no mods)
 NAMED = {"fxfull": t_fxfull}
@@ -744,6 +1189,7 @@ def main():
         fn = TESTS.get(t) or NAMED[t]
         print(f"-- {t}: {fn.__doc__.splitlines()[0]}")
         fn(e)
+    U.check_sfx_missed()
     print(f"\n{'ALL PASS' if not U.fails else 'FAILED: ' + ', '.join(U.fails)}")
     sys.exit(1 if U.fails else 0)
 

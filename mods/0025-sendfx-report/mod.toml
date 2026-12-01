@@ -17,8 +17,10 @@ Every audio block, the words the trig loop last wrote to the per-track
 trig array (after p-locks, before the LFO): sound index 0 of tracks 1..12 and FX
 words 0, 29, 38..41 of the FX track. A changed track goes to the USB host as
 host-link SysEx F0 7D 52 54 20 01 <track> <hi lo>... F7 (rytm-teensy
-sim/protocol.py SENDFX), so a p-lock arrives in the block its trig plays; one
-track in turn is resent every `rr` blocks. Sent only when the OS's USB MIDI
+sim/protocol.py SENDFX), so a p-lock arrives in the block its trig plays; every
+track is sent again when the port comes up or the host asks (0026's hello). It
+compares only tracks a writer marked (the dirty gate, design.md) and all 13 every
+16th block. Sent only when the OS's USB MIDI
 sender is safe from the interrupt (0021's tests). The values are the Sidecar's
 per-track SEND FX 1/2 levels (index 0 bits 8..14 / 1..7) and its send-FX knobs.
 Since M1b (2026-10-16) FX words 38..41 are stored: kit storage 0x816..0x81D (FX loader/saver detours) and
@@ -32,9 +34,9 @@ next trig copies them into the trig array (2026-10-30, design.md "Kits").
 stub = "stub.s"      # generated from sfx.c by build.sh
 
 [params]
-rr   = 115   # a track resent every rr audio blocks (115: ~77 ms, all 13 in ~1 s; was 64: 23 messages a second); 0 never; 0..127
 maxb = 4     # at most maxb messages an audio block, 1..8
 
 [requires]
 shared = false
 symbols = ["trig_sound_array"]
+mods = ["0021-ext"]   # the dirty gate's line is 0021's hook_gate (slots=1)

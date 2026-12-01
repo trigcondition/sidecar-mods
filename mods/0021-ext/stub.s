@@ -33,30 +33,206 @@ ext_pvt:
 	  .section .us1,"ax"
   .globl ext_mix_det
 ext_mix_det:
+  tst.b hook_gate
+  beq.s 1f
   jsr ext_smute_apply
-  jsr 0x4010ea2c
+1:jsr 0x4010ea2c
   jmp 0x40121234
 
-	  .section .us1,"ax"
-  .globl ext_sr_mac
+	  .set IDLE_K, 4
+  .ifne P_IDLEAUDIT
+  .section .usr,"aw"
+  .balign 4
+  .globl ext_aud_n, ext_aud_bad_n, ext_aud_bad, ext_aud_p, ext_aud_pend
+ext_aud_n: .zero 4
+ext_aud_bad_n: .zero 4
+ext_aud_bad: .zero 4
+ext_aud_p: .zero 128
+ext_aud_pend: .zero 4
+  .endif
+  .section .us1,"ax"
+  .globl ext_sr_mac, ext_sr_idle
 ext_sr_mac:
   movel %sp@(88),%d1
-  mvzb ext_smute,%d0
+  mvzb hook_gate,%d0
   btst %d1,%d0
-  bnes 1f
-  movel %a3@(12),%d5
+  bnew 19f
+  lea ext_idle,%a1
+  tstb %a3@(40)
+  beqs 6f
+  movel %a3@,%d0
+  cmpl 0x41329e70,%d0
+  bnes 8f
+6:movel %a3@(44),%d0
+  orl %a3@(48),%d0
+  orl %a3@(52),%d0
+  orl %a3@(56),%d0
+  orl %a3@(60),%d0
+  orl %a3@(64),%d0
+  orl %a3@(68),%d0
+  orl %a3@(72),%d0
+  orl %a3@(76),%d0
+  orl %a3@(80),%d0
+  orl %a3@(84),%d0
+  orl %a3@(88),%d0
+  .ifne P_IDLEAUDIT
+  bnes 13f
+  .else
+  bnes 8f
+  .endif
+  mvzb %a1@(0,%d1:l),%d0
+  moveq #IDLE_K,%d2
+  cmpl %d2,%d0
+  bccs 9f
+  addql #1,%d0
+  moveb %d0,%a1@(0,%d1:l)
+  bras 5f
+  .ifne P_IDLEAUDIT
+13:mvzb ext_aud_pend,%d0
+  btst %d1,%d0
+  beqs 8f
+  addql #1,ext_aud_bad_n
+  moveq #8,%d0
+  orl %d0,ext_aud_bad
+  .endif
+8:clrb %a1@(0,%d1:l)
+5:bclr %d1,%a1@(8)
+  .ifne P_IDLEAUDIT
+  bclr %d1,ext_aud_pend
+  .endif
+7:movel %a3@(12),%d5
   movel %d5,%d2
   jmp 0x4011cbb4
+9:
+ext_sr_idle:
+  .ifne P_IDLEAUDIT
+  lea ext_aud_p,%a2
+  movel %d1,%d0
+  lsll #4,%d0
+  addal %d0,%a2
+  mvzb ext_aud_pend,%d0
+  btst %d1,%d0
+  beqs 15f
+  movel %d1,%d0
+  lsll #7,%d0
+  addil #0x800067f8,%d0
+  moveal %d0,%a1
+  moveq #31,%d2
+  clrl %d0
+16:orl %a1@+,%d0
+  subql #1,%d2
+  bpls 16b
+  tstl %d0
+  beqs 17f
+  addql #1,ext_aud_bad_n
+  moveq #1,%d0
+  orl %d0,ext_aud_bad
+17:movel 0x80005868,%d0
+  btst %d1,%d0
+  bnes 15f
+  movel %a3@(16),%d0
+  cmpl %a2@(12),%d0
+  beqs 15f
+  addql #1,ext_aud_bad_n
+  moveq #2,%d0
+  orl %d0,ext_aud_bad
+15:lea ext_idle,%a1
+  .else
+  tstb %a1@(9)
+  bnes 5b
+  addql #1,%a1@(12)
+  .endif
+  bset %d1,%a1@(8)
+  movel %a3@(12),%d5
+  movel %d5,%d2
+  moveq #22,%d0
+  asrl %d0,%d2
+  moveq #10,%d0
+  lsll %d0,%d5
+  movel %a3@(28),%d3
+  moveq #0,%d4
+  addl %d5,%d3
+  addxl %d2,%d4
+  .ifne P_IDLEAUDIT
+  movel %d3,%a2@
+  movel %d4,%a2@(4)
+  movel %a3@(4),%a2@(8)
+  braw 7b
+  .else
+  movel %d3,%a3@(28)
+  movel %d4,%a3@(32)
+  addl %d4,%a3@(4)
+  .endif
 1:jmp 0x4011cc56
+19:lea ext_idle,%a1
+  clrb %a1@(0,%d1:l)
+  bras 1b
   .globl ext_sr_filt
 ext_sr_filt:
   movel %sp@(88),%d1
-  mvzb ext_smute,%d0
+  mvzb hook_gate,%d0
   btst %d1,%d0
-  bnes 2f
-  lea %a3@(44),%a0
+  bnew 2f
+  mvzb ext_idle+8,%d0
+  btst %d1,%d0
+  bnes 10f
+18:lea %a3@(44),%a0
   movel %a0,%sp@-
   jmp 0x4011cce0
+10:
+  .ifne P_IDLEAUDIT
+  lea ext_aud_p,%a2
+  movel %d1,%d0
+  lsll #4,%d0
+  addal %d0,%a2
+  movel %a3@(28),%d0
+  cmpl %a2@,%d0
+  bnes 19f
+  movel %a3@(32),%d0
+  cmpl %a2@(4),%d0
+  bnes 19f
+  addl %a2@(8),%d0
+  cmpl %a3@(4),%d0
+  beqs 20f
+19:addql #1,ext_aud_bad_n
+  moveq #4,%d0
+  orl %d0,ext_aud_bad
+20:
+  .endif
+  lea 0x40290dd8,%a0
+  mvzb %a0@(0,%d1:l),%d0
+  addql #1,%d0
+  moveq #84,%d2
+  mulsl %d2,%d0
+  moveal %d0,%a1
+  addal #0x8000f776,%a1
+  movel %a3@(16),%d7
+  mvsw %a1@(14),%d5
+  tstb %a3@(40)
+  beqs 11f
+  movel 0x8000586c,%d0
+  btst %d1,%d0
+  seq %d0
+  mvsb %d0,%d0
+  andl %d0,%d5
+11:mulsl %d5,%d5
+  addl %d5,%d5
+  tstb %a3@(41)
+  beqs 12f
+  tstb %a1@(12)
+  bnes 12f
+  movel %d7,%d5
+  asrl #2,%d5
+12:
+  .ifne P_IDLEAUDIT
+  movel %d5,%a2@(12)
+  bset %d1,ext_aud_pend
+  addql #1,ext_aud_n
+  braw 18b
+  .else
+  movel %d5,%a3@(16)
+  jmp 0x4011ceee
+  .endif
 2:clrb %a3@(40)
   lea %a3@(44),%a0
   moveq #11,%d0
@@ -1652,7 +1828,7 @@ us_kit_sound:
 us_untag:
 	move.l %d2,-(%sp)
 #APP
-| 2180 "ext.c" 1
+| 2390 "ext.c" 1
 	move.w %sr,%d2
 	move.l %d2,%d1
 	ori.l #0x0700,%d1
@@ -1687,7 +1863,7 @@ us_untag:
 	clr.b (%a0)
 .L225:
 #APP
-| 2188 "ext.c" 1
+| 2398 "ext.c" 1
 	move.w %d2,%sr
 | 0 "" 2
 #NO_APP
@@ -3747,7 +3923,7 @@ us_defaults:
 	move.b 6(%a2),%d3
 .L619:
 #APP
-| 2209 "ext.c" 1
+| 2419 "ext.c" 1
 	move.w %sr,%d5
 	move.l %d5,%d1
 	ori.l #0x0700,%d1
@@ -3767,7 +3943,7 @@ us_defaults:
 	move.b %d1,1(%a6,%d0.l)
 .L620:
 #APP
-| 2214 "ext.c" 1
+| 2424 "ext.c" 1
 	move.w %d5,%sr
 | 0 "" 2
 #NO_APP
@@ -3791,7 +3967,7 @@ us_defaults:
 	cmp.l %a4,%a5
 	jne .L623
 #APP
-| 2243 "ext.c" 1
+| 2453 "ext.c" 1
 	move.w %sr,%d3
 	move.l %d3,%d1
 	ori.l #0x0700,%d1
@@ -3823,7 +3999,7 @@ us_defaults:
 	move.b %d6,1(%a0)
 .L624:
 #APP
-| 2251 "ext.c" 1
+| 2461 "ext.c" 1
 	move.w %d3,%sr
 | 0 "" 2
 #NO_APP
@@ -3851,7 +4027,7 @@ md_store.constprop.0:
 	addq.l #1,%d0
 	move.b %d0,md_wr
 #APP
-| 3019 "ext.c" 1
+| 3229 "ext.c" 1
 	move.w %sr,%d0
 	move.l %d0,%d1
 	ori.l #0x0700,%d1
@@ -3871,7 +4047,7 @@ md_store.constprop.0:
 	jne .L635
 	move.l %a2,%d1
 #APP
-| 3027 "ext.c" 1
+| 3237 "ext.c" 1
 	move.w %d1,%sr
 | 0 "" 2
 #NO_APP
@@ -3922,7 +4098,7 @@ md_store.constprop.0:
 	addq.l #1,%a0
 	move.b #77,(%a0)
 #APP
-| 3027 "ext.c" 1
+| 3237 "ext.c" 1
 	move.w %d1,%sr
 | 0 "" 2
 #NO_APP
@@ -3973,7 +4149,7 @@ md_store.constprop.0:
 	cmp.l %a2,%d0
 	jne .L643
 #APP
-| 3031 "ext.c" 1
+| 3241 "ext.c" 1
 	move.w %sr,%d0
 	move.l %d0,%d1
 	ori.l #0x0700,%d1
@@ -3995,7 +4171,7 @@ md_store.constprop.0:
 .L644:
 	move.l %a2,%d0
 #APP
-| 3033 "ext.c" 1
+| 3243 "ext.c" 1
 	move.w %d0,%sr
 | 0 "" 2
 #NO_APP
@@ -4139,7 +4315,7 @@ md_tick.constprop.0:
 	cmp.l %d0,%d7
 	jne .L668
 #APP
-| 3081 "ext.c" 1
+| 3291 "ext.c" 1
 	move.w %sr,%d7
 	move.l %d7,%d1
 	ori.l #0x0700,%d1
@@ -4171,7 +4347,7 @@ md_tick.constprop.0:
 	move.w %d0,(%a0,%d6.l*2)
 .L670:
 #APP
-| 3086 "ext.c" 1
+| 3296 "ext.c" 1
 	move.w %d7,%sr
 | 0 "" 2
 #NO_APP
@@ -4450,7 +4626,7 @@ dsp_descriptors2:
 	lea (16,%sp),%sp
 	move.l %d0,1076396832
 #APP
-| 850 "ext.c" 1
+| 856 "ext.c" 1
 	movel #P_DIAG,%d0
 | 0 "" 2
 #NO_APP
@@ -4608,9 +4784,9 @@ ext_layer_kept:
 	.type	ext_smute_apply, @function
 ext_smute_apply:
 	clr.b %d1
-	mvz.b ext_smute,%d0
+	mvz.b hook_gate,%d0
 	move.l %d2,-(%sp)
-	move.b %d1,ext_smute
+	move.b %d1,hook_gate
 	move.l #-536864258,%d1
 .L742:
 	tst.l %d0
@@ -4738,10 +4914,10 @@ ext_render_body:
 	cmp.l %d0,%d1
 	jcs .L755
 	mov3q.l #1,%d0
-	move.b ext_smute,%d1
+	move.b hook_gate,%d1
 	lsl.l %d2,%d0
 	or.l %d1,%d0
-	move.b %d0,ext_smute
+	move.b %d0,hook_gate
 .L755:
 	move.w %d2,%d5
 	mvz.b -81(%fp),%d7
@@ -6648,7 +6824,7 @@ ext_steps:
 	cmp.l #444,%d1
 	jne .L1141
 #APP
-| 2666 "ext.c" 1
+| 2876 "ext.c" 1
 	movel #P_DIAG,%d0
 | 0 "" 2
 #NO_APP
@@ -6893,11 +7069,18 @@ us_ar:
 	.size	us_tag, 26
 us_tag:
 	.zero	26
-	.globl	ext_smute
-	.type	ext_smute, @object
-	.size	ext_smute, 1
-ext_smute:
-	.zero	1
+	.globl	ext_idle
+	.align	16
+	.type	ext_idle, @object
+	.size	ext_idle, 16
+ext_idle:
+	.zero	16
+	.globl	hook_gate
+	.align	16
+	.type	hook_gate, @object
+	.size	hook_gate, 16
+hook_gate:
+	.zero	16
 	.section	.usd
 	.type	us_flag_tab, @object
 	.size	us_flag_tab, 18
@@ -9562,7 +9745,7 @@ dsp_descriptors2:
 	jsr (%a2)
 	lea (16,%sp),%sp
 #APP
-| 850 "ext.c" 1
+| 856 "ext.c" 1
 	movel #P_DIAG,%d0
 | 0 "" 2
 #NO_APP

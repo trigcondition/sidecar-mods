@@ -73,6 +73,9 @@ diag = 0
 # Default 0 so that no hardware command gains the user slots without asking for them (FLASHING.md:
 # the hardware builds say slots=0, the user-slot builds us1 / hwus1 slots=1).
 slots = 0
+# idleaudit: tests only, never a release. 1: the idle sample skip skips nothing; every block it would have skipped runs
+# stock's loops and is compared with what the skip would have left (ext.c "The idle skip"; us_emu.py smpaudit).
+idleaudit = 0
 
 [requires]
 shared = false

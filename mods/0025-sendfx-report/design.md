@@ -24,7 +24,7 @@ plan; FX words 29/38/39 are SEND FX 1's knobs and 0/40/41 SEND FX 2's.
   rytm-teensy core's `host_sysex` passes 0x20 to `voice_report`, which returns for anything but 0x03/0x04 [code].
 - **Per trig:** a p-lock reaches the host in the audio block its trig plays (measured below: the BD and FX reports of
   one step land in the same 5M-instruction window, 25 ms).
-- **Round robin:** one track in turn is marked unsent every `rr` blocks (default 115, ~77 ms, all 13 in ~1 s; 64 until browse-lag: 23 messages a second while idle), so all 13 go out again
+- **Round robin (until the dirty gate, below: gone):** one track in turn is marked unsent every `rr` blocks (default 115, ~77 ms, all 13 in ~1 s; 64 until browse-lag: 23 messages a second while idle), so all 13 go out again
   every ~0.55 s: a host that attaches late or lost a message has every value within that time (~24 messages/s,
   ~250 B/s).
 - At most `maxb` messages a block (default 4); a track not sent stays pending (its shadow keeps the old value) and the
@@ -56,7 +56,6 @@ call, nothing re-enters. No EMAC use (soft-float C); d0/d1/a0/a1 saved around th
 
 | param | default | |
 |---|---|---|
-| `rr` | 115 | a track resent every `rr` audio blocks; 0 never; 0..127 (the assembler refuses others) |
 | `maxb` | 4 | at most `maxb` messages an audio block, 1..8 |
 
 ## Builds
@@ -202,3 +201,78 @@ pool sound, 0x401205e2 stores -1 in trig_kit_copied [code, not run].
 `sfx_emu.py kitswitch` also covers (tag `sfxr2`, DTEMU_STRICT=1, `sfx_emu.py all`: 39 checks pass): A01 -> A02 -> A01 stopped
 (kit 0's values again), a switch while playing (A02 queued), BD's trigs after PLAY on A02 (lock 7700, then kit 1's
 4400) and UI edits of FX 38 / 40 (SEND FX 1 knob 3, SEND FX 2 knob 4) after a switch, reported with no revert.
+
+## The dirty gate (slots=1 builds, emulator only)
+
+Until here `sfx_block` compared all 13 tracks every audio block (2755 cycles a call in the cycle model). Now the stub
+calls it only with a reason, and it compares only the tracks that have one.
+
+**The gate** is in 0021's `hook_gate` line (one cache line for all per-block hooks; zero at boot):
+
+| Byte | What |
+|---|---|
+| +5 | the active kit last seen, its low byte |
+| +6 | `sfx_missed`, held at 255 (0026's STATUS answer: flags bit 2 when not 0) |
+| +8 (long) | the marks: bit t = look at track t; bit 16 + t = send track t whatever was sent before; bit 15 = a track is held |
+| +12 (long) | blocks to the next sweep |
+
+The stub (`sfx_hook`, 0x401213a0 as before): the sweep's count down, the active kit (0x800067b8) against +5, the marks.
+All quiet: the three displaced instructions and back. Else `sfx_block`.
+
+**Who marks** (each one `or.l Dn` into +8, atomic against the audio interrupt, which alone clears):
+
+| Writer of the 18 words | Marker | Site (1.73 / 1.74) |
+|---|---|---|
+| the trig array's only block copy `(src, track)`: every kit load, reload, paste, sound load, the trig loop's kit and sound-lock copies | `sfx_copy_det`, at its entry | 0x4011da62 / 0x4011dace, `lea -16(%sp),%sp; moveq #12,%d0` |
+| the trig loop's p-lock overlay, per lock record | `sfx_lock_det` | 0x40120968 / 0x401209d4, `move.w (%a0),%d6; move.w 4(%a0),%d4` |
+| the knob word writer `(value, track, index)`: a knob, a CC, an NRPN, 0021's SET_PARAM | `sfx_knob_det`, at its entry | 0x4011f3fa / 0x4011f466, `move.l 8(%sp),%d0; moveq #42,%d1` |
+| 0029's FX 38..41 writer (`fx_write_hi`) | its own `or.l` (the FX track) | - |
+| a pattern on another kit | the stub's kit compare | - |
+| the port came up; 0026's hello and re-hello (`SFX_RESEND`) | all 13 marks and all 13 resend bits | - |
+
+Each site is 6 bytes of two whole instructions with nothing pc-relative; the stub re-emits them. A track value above
+12 marks nothing (the mark is masked to 13 bits). Registers: d0 / d1 are free at the two C entries; in the overlay d7
+is loaded by the next instruction.
+
+**What `sfx_block` does with a mark.** It compares the marked tracks. A changed one is sent (same block, as before).
+A marked track with no change yet is *held*: the mark is taken (cleared) and the track is looked at for a while more,
+because the two entry markers mark before the store, and a track that reads the live kit (`km`, after a pattern on
+another kit) gets its value only when the UI task's bank drain writes the live kit. A new mark on a held track starts
+the hold again (review M1: with one bit for both, a second knob inherited the first hold's time left).
+
+- `HOT` = 4 blocks: a marked track, and every track after a kit change (the kit is there already).
+- `HOT_KM` = 3000 blocks (2 s): a marked track that reads the live kit. **This is not the design note's 64 blocks.**
+  Measured: the bank drain runs on a 675-block grid (0.45 s), so a knob's value reaches the live kit 0 to 675 blocks
+  after the knob writer ran. 64 would have left most of those edits to the sweep. Cost: after any knob on such a track
+  (the FX track in a project whose FX track never trigs) one track is compared every block for 2 s.
+
+**The sweep.** Every 16th block all 13 tracks are compared. A change found on a track that was neither marked nor
+held is sent then (at most 10.7 ms late) and counted in `sfx_missed`. So a writer nobody knows cannot lose a value,
+and it shows: the suites want `sfx_missed` 0.
+
+**Resend.** The round robin is gone (param `rr` removed). Every track is sent again when the port comes up (0025 sees
+the port itself) and at each hello and re-hello of 0026. A host that lost one SysEx gets the value at its next
+re-hello, not within a second as before.
+
+**The two writers the research could not bound.** The three stores at `base + 18 + 2 i` (1.74 0x4011f3d8, 0x4011f40c,
+0x4011f45c) copy the kit's words at +10 + 2 i, the 16 words before the sounds: below the trig array. The flat writer
+1.74 0x4011f704 (`base[idx] = value`) has one caller, a setter thunk reached through a table; its index is not bounded
+statically. Evidence instead: `tools/emu/sfxmiss.py` read `sfx_missed` after every run of the whole sfx suite (67
+runs) and the whole sfu suite (141 runs): it went up in one, the sweep's own test. The sweep covers what is left.
+
+**Cost** [measured, OS 1.74, cycle model, on top of the idle sample skip]: 12 tracks playing 85.4 -> 83.8 % busy,
+stopped 83.4 -> 81.8 %; 4 tracks 84.0 -> 82.4 % / 81.7 -> 80.0 %. `sfx_block` runs in about 380 of 6000 blocks, stopped
+or with 12 tracks playing (0.5.2: 6000). `modcost_emu`: the mods' total over stock -19.96 M -> -21.63 M instructions
+a second. (The model's absolute shares are upper bounds, 0021 design.md.)
+
+**Tests** (`tools/emu/sfx_emu.py`; each new one has a control that shows what it would see without its subject):
+`gate` (stopped and 12 tracks playing: the compare at the sweeps and around trigs only; control: the stub's gate forced
+open, every block), `sweep` (the knob writer's marker taken out: still reported within 16 blocks, counted), `resend`
+(30 s with nothing sent; a re-hello: all 13 within 2 blocks; control: 0026's resend marks nopped, nothing comes),
+`dirtyknob`, `dirtytrig`, `dirtyfx` (the sweep off: reported in the blocks of the write; control: the marker out, no
+report), `dirtykm` (the lp52 load research's case: another kit, stopped, no trig: the gate is 0 again within 0.5 s;
+then a knob on the FX track is reported as the drain writes it), `dirtykm2` (review M1, fails on the build before the
+fix: no report with the sweep off, `sfx_missed` 1 with it on). `report`, `reload`, `kitswitch`, `nokit` check reports
+that come once a change, and `sfx_missed` 0; the sfx and sfu suites check it at the end of every saved run.
+Not written: a sound-lock step and a kit dump over USB MIDI (both end in the block copy, which `dirtytrig`'s control
+and `reload` / `nokit` / `kitswitch` exercise from the trig loop and from kit_push).
