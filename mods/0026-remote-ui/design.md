@@ -3467,6 +3467,14 @@ change of a reported word that no writer had marked (0025 design.md "The dirty g
 
 ## 0.5.3 quiet: nothing sent until a Sidecar speaks (emulator only)
 
+> **As released (0.5.3 has the per-block gates too).** Where this section says 0025 sets `pend = 0x1fff`, keeps a
+> round robin, or that reports flow "as 0.5.2": 0025 now has the dirty gate (its design.md). While quiet it treats
+> the link as a port that is down: nothing compared, nothing sent, its marks dropped. At the wake the tick also asks
+> 0025 for all 13 tracks (`SFX_RESEND`) and wakes the gated QUICK PERF compare (`rin_wake`); 0025 marks them itself
+> as well when it sees the link up again. After that a track is reported when it changes; there is no round robin.
+> The tests: `quietwake` checks the full report at the wake, that a later change is still reported, and that no
+> report repeats its track's last value; `quietback` checks the port-up's full report.
+
 **Problem.** A Rytm with the mods on a computer's USB (OVERBRIDGE mode, a DAW, no Sidecar) got 15-17 messages a second for
 as long as the cable was in: 0025's SENDFX round robin (13/s) and 0021's `19 ASK` retries (2.2/s), plus on-change reports
 (49, 4B ACTIVE, 10, 23, 25, 50). Every sender tested only that the port is configured (0x413db254 == 1), which a computer's
@@ -3490,7 +3498,7 @@ answers any hello is never quiet. While it is 1:
   never ticks and `rui_quiet` keeps whatever it last was (the port-down 1 when the task stuck before the port came up).
   It goes at most every 5 s and only while the UI task is stuck (`sq_emu.py freezeprobe`, failing on qn2).
   The beacon hello (fix round 1, below) is the other one: `send_any`.
-- 0025 `sfx_block`: after the active-kit test (kept, so `km` is what 0.5.2 would have), `pend = 0x1fff` and return: no
+- 0025 `sfx_block`: after the active-kit test (kept, so `km` is what 0.5.2 would have), the link counts as down (the marks dropped, return): no
   compare, no send. The first blocks after the wake send every track (4 a block), from the trig array or the live kit as
   usual, so the host's first values are complete and current.
 - 0021 `ext_ui_lock()` (every UI-task send: 19 ASK, write-backs, names, the slot menu) "not now"; `ext_try_send()` (the

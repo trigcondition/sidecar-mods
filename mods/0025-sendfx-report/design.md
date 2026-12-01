@@ -290,8 +290,9 @@ Tests: `sfx_emu.py quiet quietwake quietback`.
 ## 0.5.3: quiet and the dirty gate together
 
 While 0026 is quiet (no Sidecar host has spoken on this link) `sfx_block` treats the link as a port that is down:
-nothing compared, nothing sent, the marks dropped, so the stub is back on its fast path and 0025 costs the gate's
-test and one early return in 16 blocks. When the host speaks, 0025 sees the link as up again and marks all 13 tracks
+nothing compared, nothing sent, the marks dropped, so the stub is back on its fast path. What is left: the gate's
+test every block, and an early return from `sfx_block` at each sweep and in each block a writer marked a track (a
+playing project's trigs). Measured in `sfx quiet`: the mods' instructions stay below stock's. When the host speaks, 0025 sees the link as up again and marks all 13 tracks
 to be sent whatever was sent before (as at a port-up), and 0026's wake hello asks for the same (`SFX_RESEND`): one
 full report, each track's current value, then the gate (a track is reported when it changes). Tests: `sfx quiet`
 (no SysEx and no per-block loop while quiet), `sfx quietwake` (the full report at once at the wake; after it no

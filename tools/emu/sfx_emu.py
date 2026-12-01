@@ -1244,11 +1244,9 @@ def cmds(msgs):
 def qrun(e, name, length, s, clock, card, events=(), fw=None, extra=(), every=200, count=()):
     # A run from a snapshot whose link is up starts with the emulator's host attaching again: the port is down for
     # under 1 M (5 ms) [measured], which 0026's 50 ms tick sees or not by the phase of the snapshot; unseen, there is
-    # no new link, no hello and no quiet to test. So the host is gone for 0.3 s at the run's start (a replug), unless
-    # the test takes the host away itself.
-    extra = list(extra)
-    if "--usb-host-gone" not in extra:
-        extra += ["--usb-host-gone", f"{clock + 2}M:{clock + 62}M"]
+    # no new link, no hello and no quiet to test. So the host is gone for 0.3 s at the run's start (a replug), in
+    # every run (dtboot takes several --usb-host-gone: quietback takes the host away again later).
+    extra = list(extra) + ["--usb-host-gone", f"{clock + 2}M:{clock + 62}M"]
     e.run(name, length, events, snap=s, start=clock, card=card, fw=fw, env={"DTBOOT_PEEK": f"{PORT_ST:x}"}, count=count,
           extra=["--every", f"{every}M"] + extra, host=False)   # (a host that speaks only in the events)
     return timed(e, name)
@@ -1341,7 +1339,8 @@ def t_quietwake(e):
     host's first message brings the full report once, then gating."""
     s, clock, c = busy(e)
     ev = [(3400, "press", "BD"), (3450, "press", "AMP"), (3600, "turn", ("0:+20", 5, 20)),
-          (4000, "usb", KEEPALIVE)]   # busy() left AMPLITUDE 1 up: AMP once is page 2, knob A SFX1 (BD's sound index 0)
+          (4000, "usb", KEEPALIVE),   # busy() left AMPLITUDE 1 up: AMP once is page 2, knob A SFX1 (BD's sound index 0)
+          (5000, "turn", ("0:-20", 3, 20))]   # and 5 s after the wake the same knob again: a change under the dirty gate
     rows = qrun(e, "quietwake", 8000, s, clock, c, ev, every=4)
     quiet = ours(rows, clock + 3000, clock + 4000)
     U.check("quietwake: 15 .. 20 s, before the host speaks: no sysex", not quiet, f"{len(quiet)}: {cmds(quiet)}")
@@ -1350,6 +1349,19 @@ def t_quietwake(e):
     U.check("quietwake: BD's first report after it is the value turned in the quiet (not the last one sent before)",
             0 in first and bool(bd_before) and first[0] != bd_before[-1],
             f"before {fmt(bd_before[-1]) if bd_before else '-'}, after {fmt(first[0]) if 0 in first else '-'}")
+    # a change after the wake is still reported (review: the wake's full report alone would also pass with the reporter
+    # stuck off): BD's SFX1 turned again at 25 s
+    bd_late = [w for tr, w in sendfx_by_track(ours(rows, clock + 5001, clock + 5400)) if tr == 0]
+    U.check("quietwake: BD's SFX1 turned 5 s after the wake: a new BD report within 2 s, another value than the wake's",
+            bool(bd_late) and 0 in first and bd_late[-1] != first[0],
+            f"wake {fmt(first[0]) if 0 in first else '-'}, after the turn {[fmt(w) for w in bd_late[:3]]}")
+    if gsym(e, "sfx_st"):   # control: the knob writer's marker out and the sweep off: that turn is not reported
+        rc = qrun(e, "quietwake-ctl", 5400, s, clock, c, ev, every=4, extra=nosweep(e, s) + unpatch(e, s, "sfx_knob_det"))
+        ctl = [w for tr, w in sendfx_by_track(ours(rc, clock + 5001, clock + 5400)) if tr == 0]
+        woke_c = {tr for tr, w in sendfx_by_track(ours(rc, clock + 4001, clock + 4400))}
+        U.check("quietwake: (control) without the knob writer's marker and without the sweep the wake's full report still "
+                "comes (13 tracks) but the later turn is not reported", len(woke_c) == 13 and not ctl,
+                f"{len(woke_c)} tracks at the wake; after the turn {[fmt(w) for w in ctl[:3]]}")
     # the dirty gate after the wake's full report: a track is reported when its value changes (the playing project's
     # locked steps), never again with the value it was last reported with (no round robin)
     cur, again, n = dict(first), [], 0

@@ -92,7 +92,7 @@ _Static_assert(__builtin_offsetof(struct sfx_st, km) == 40 && __builtin_offsetof
 static const uint8_t fxw[6] = {0, 29, 38, 39, 40, 41};
 
 /* 0.5.3 (0026 design.md "quiet"): 1 while no Sidecar host has spoken on the USB link (0026's UI tick writes it): the
-   loop below stops and every track is marked to send, so the first report after a host speaks is complete. */
+   link counts as down (sfx_block below); when the host speaks every track is sent again (st.port, 0026's resend). */
 extern volatile uint32_t rui_quiet;
 
 static int can_send(void) {
