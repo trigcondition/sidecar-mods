@@ -180,6 +180,7 @@ void sfx_block(void) {
       if (G_MISS != 255) G_MISS++;
     }
     G_SFX |= bit;                             /* (it stays marked should the send below be refused) */
+    st.kch &= (uint16_t)~bit;                 /* (a change: the kit-change mark has served, sent now or next block) */
     if (sent >= maxb || !can_send())
       break;                                  /* marked: retried next block */
     m[0] = 0xf0; m[1] = 0x7d; m[2] = 0x52; m[3] = 0x54; m[4] = 0x20; m[5] = 1; m[6] = t;
@@ -188,7 +189,6 @@ void sfx_block(void) {
     for (i = 0; i < n; i++)
       s[i] = m[7 + i];
     st.hotm &= (uint16_t)~bit;
-    st.kch &= (uint16_t)~bit;
     G_SFX &= ~(bit | bit << 16);
     sent++;
   }

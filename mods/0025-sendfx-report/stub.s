@@ -133,7 +133,7 @@ sfx_ksave:
 	.globl	sfx_block
 	.type	sfx_block, @function
 sfx_block:
-	lea (-84,%sp),%sp
+	lea (-88,%sp),%sp
 	movem.l #31996,(%sp)
 	move.l -2147457096,%d4
 	addq.l #1,sfx_st+88
@@ -166,7 +166,7 @@ sfx_block:
 	move.w %d0,sfx_st+92
 .L1:
 	movem.l (%sp),#31996
-	lea (84,%sp),%sp
+	lea (88,%sp),%sp
 	rts
 .L3:
 	addq.l #1,sfx_st+84
@@ -197,7 +197,7 @@ sfx_block:
 	moveq #P_MAXB,%d0
 | 0 "" 2
 #NO_APP
-	move.l %d0,56(%sp)
+	move.l %d0,60(%sp)
 	moveq #13,%d6
 	mvz.w #2531,%d1
 	move.l %d5,%d0
@@ -209,8 +209,8 @@ sfx_block:
 	mvz.b sfx_st+50,%d3
 	lea fxw,%a5
 	lea sfx_st,%a3
-	move.l %d1,60(%sp)
-	move.l %d0,52(%sp)
+	move.l %d1,64(%sp)
+	move.l %d0,56(%sp)
 .L30:
 	mov3q.l #1,%d2
 	lsl.l %d3,%d2
@@ -241,7 +241,7 @@ sfx_block:
 	and.l %d0,%d1
 	move.l %d1,sfx_st+40
 .L14:
-	lea (71,%sp),%a1
+	lea (75,%sp),%a1
 	clr.l %d0
 .L18:
 	move.l %d0,%d1
@@ -263,14 +263,14 @@ sfx_block:
 	move.l %d3,%d0
 	sub.l %a0,%a0
 	add.l %d0,%d0
-	move.l 52(%sp),%d1
+	move.l 56(%sp),%d1
 	lsr.l %d3,%d1
 	move.l %d0,%a4
 	mov3q.l #1,%d0
 	and.l %d0,%d1
 	add.l #sfx_st,%a4
 .L19:
-	move.b 71(%a0,%sp.l),%d0
+	move.b 75(%a0,%sp.l),%d0
 	move.b (%a4,%a0.l),%d6
 	addq.l #1,%a0
 	move.w %d0,%a1
@@ -340,7 +340,7 @@ sfx_block:
 	jlt .L34
 	move.w #20,%a0
 .L17:
-	move.l 60(%sp),%a4
+	move.l 64(%sp),%a4
 	lea 42(%a4,%d0.l),%a1
 	add.l %a1,%a0
 	add.l #1092966627,%a0
@@ -368,7 +368,7 @@ sfx_block:
 	jra .L11
 .L20:
 	mvz.w %d0,%d0
-	or.l 52(%sp),%d0
+	or.l 56(%sp),%d0
 	or.l %d5,%d0
 	and.l %d2,%d0
 	tst.l %d0
@@ -381,8 +381,13 @@ sfx_block:
 	addq.l #1,%d0
 	move.b %d0,hook_gate+6
 .L24:
+	move.w sfx_st+94,%d1
+	move.l %d2,%d0
+	not.l %d0
 	or.l %d2,hook_gate+8
-	cmp.l 56(%sp),%d7
+	and.l %d0,%d1
+	move.w %d1,sfx_st+94
+	cmp.l 60(%sp),%d7
 	jge .L27
 	tst.l 1123449384
 	jne .L27
@@ -400,34 +405,31 @@ sfx_block:
 	move.l 52(%a0),%a0
 	tst.l %a0
 	jeq .L27
-	move.l 52(%a0),%d0
+	moveq #-9,%d6
+	move.l 52(%a0),%d1
 	move.l #-260222380,%a0
-	moveq #-9,%d1
-	move.w #8193,%d0
-	move.b %d3,70(%sp)
-	move.l %a0,64(%sp)
-	move.b %d1,71(%sp,%a2.l)
-	move.w %d0,68(%sp)
-	pea 64(%sp)
+	move.w #8193,%d1
+	move.b %d3,74(%sp)
+	move.l %a0,68(%sp)
+	move.b %d6,75(%sp,%a2.l)
+	move.w %d1,72(%sp)
+	pea 68(%sp)
 	pea 8(%a2)
+	move.l %d0,60(%sp)
 	jsr 1073752544
 	addq.l #8,%sp
-	clr.l %d0
+	clr.l %d1
+	move.l 52(%sp),%d0
 .L28:
-	lea 71(%sp,%d0.l),%a0
-	move.b (%a0),(%a4,%d0.l)
-	addq.l #1,%d0
-	cmp.l %d0,%a2
+	lea 75(%sp,%d1.l),%a0
+	move.b (%a0),(%a4,%d1.l)
+	addq.l #1,%d1
+	cmp.l %d1,%a2
 	jne .L28
 	move.w sfx_st+92,%d1
-	move.l %d2,%d0
-	not.l %d0
 	addq.l #1,%d7
-	and.l %d0,%d1
-	move.w %d1,sfx_st+92
-	move.w sfx_st+94,%d1
 	and.l %d1,%d0
-	move.w %d0,sfx_st+94
+	move.w %d0,sfx_st+92
 	move.l %d2,%d0
 	swap %d0
 	clr.w %d0
