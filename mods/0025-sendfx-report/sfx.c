@@ -59,8 +59,9 @@ extern volatile uint8_t hook_gate[16];               /* 0021's gate line (ext.c 
                                                                      the shadow says (a resend) */
 #define G_DIV   (*(volatile int32_t *)(void *)(hook_gate + 12))   /* blocks to the next sweep (the stub counts it down) */
 #define SWEEP   16
-#define HOT     2                                    /* looks at a marked track that shows no change before its bit goes
-                                                        (a writer marks at its entry: the store follows) */
+#define G_HOLD  0x8000u                              /* in G_SFX: some track is held (st.hotm not 0): the stub looks */
+#define HOT     4                                    /* blocks a marked track that shows no change is looked at again (a
+                                                        writer marks at its entry: the store follows) */
 #define HOT_KM  3000                                 /* the same for a track that reads the live kit: the UI task's bank
                                                         drain writes it up to half a second after the knob writer ran
                                                         [measured: 670 blocks]; 2 s */
@@ -73,11 +74,17 @@ extern volatile uint8_t hook_gate[16];               /* 0021's gate line (ext.c 
 /* Written at run time: the shadows (the message bytes last sent: track t < 12 at 2 t, two; the FX track at 24,
    twelve); the active kit last seen and the tracks that read it (bit t) instead of the trig array; the track the scan
    starts at; port: the host's port was up at the last look; nosweep: tests only (--poke), the sweep off; hot: per
-   track, the looks left before a marked track's bit goes; missed: changes only the sweep found; sweeps, runs: counts.
+   track, the looks left while it is held; missed: changes only the sweep found; sweeps, runs: counts.
    (pend, rr_div, rr_t: the round robin's, gone with the dirty gate; kept so the fields after them stay.) */
 struct sfx_st { uint8_t sh[24 + 12]; uint32_t pend, km; int32_t kit; uint8_t rr_div, rr_t, next_t;
-                uint8_t port, nosweep; uint16_t hot[13]; uint32_t missed, sweeps, runs; };
-struct sfx_st sfx_st = {{0}, 0, 0, 0, 1, 0, 0, 0, 0, {0}, 0, 0, 0};
+                uint8_t port, nosweep; uint16_t hot[13]; uint32_t missed, sweeps, runs;
+                uint16_t hotm, kch; };   /* hotm: the tracks held (bit t: hot[t] looks left); kch: marked by a kit change */
+struct sfx_st sfx_st = {{0}, 0, 0, 0, 1, 0, 0, 0, 0, {0}, 0, 0, 0, 0, 0};
+/* the tests and tools/emu/sfxmiss.py read these by offset */
+_Static_assert(__builtin_offsetof(struct sfx_st, km) == 40 && __builtin_offsetof(struct sfx_st, port) == 51 &&
+               __builtin_offsetof(struct sfx_st, nosweep) == 52 && __builtin_offsetof(struct sfx_st, missed) == 80 &&
+               __builtin_offsetof(struct sfx_st, sweeps) == 84 && __builtin_offsetof(struct sfx_st, runs) == 88 &&
+               __builtin_offsetof(struct sfx_st, hotm) == 92, "sfx_st offsets (sfx_emu.py SFX_ST, sfxmiss.py)");
 #define st sfx_st
 #define sh st.sh
 #define next_t st.next_t
@@ -133,16 +140,17 @@ void sfx_block(void) {
     G_KIT = (uint8_t)kit;
     st.km = 0x1fff;                           /* every track reads the new kit until its trig */
     G_SFX |= 0x1fff;
-    for (t = 0; t <= FX; t++) st.hot[t] = HOT;   /* (the kit is there already: the short hold, not the drain's) */
+    st.kch = 0x1fff;                          /* (the kit is there already: the short hold, not the drain's) */
   }
   if (PORT_STATE != 1) {                      /* nobody to tell: when the port comes up every track is sent */
     st.port = 0;
+    st.hotm = 0;
     G_SFX = 0;
     return;
   }
   if (!st.port) { st.port = 1; G_SFX |= 0x1fff1fffu; }
   g = G_SFX;
-  scan = sweep ? 0x1fff : (g | g >> 16) & 0x1fff;
+  scan = sweep ? 0x1fff : ((g | g >> 16) & 0x1fff) | st.hotm;
   __asm__("moveq #P_MAXB,%0" : "=d"(maxb));   /* build param, range-checked in stub */
   t = next_t;
   for (k = 0; k <= FX; k++, t = (t == FX ? 0 : t + 1)) {
@@ -155,17 +163,23 @@ void sfx_block(void) {
     for (i = 0; i < n; i++)
       if (s[i] != m[7 + i]) d = 1;
     if (!d) {
-      if (g & bit) {                          /* marked, nothing yet: a few more looks, then the bit goes */
-        if (!st.hot[t]) st.hot[t] = (st.km & bit) ? HOT_KM : HOT;
-        else if (!--st.hot[t]) G_SFX &= ~bit;
+      if (g & bit) {                          /* a mark, nothing yet: the mark is taken and the track held: looked at
+                                                 for a while more. A new mark while it is held starts the hold again
+                                                 (review M1: one bit for both let the second mark inherit the time left) */
+        G_SFX &= ~bit;
+        st.hotm |= (uint16_t)bit;
+        st.hot[t] = (st.kch & bit) ? HOT : (st.km & bit) ? HOT_KM : HOT;
+        st.kch &= (uint16_t)~bit;
+      } else if ((st.hotm & bit) && !--st.hot[t]) {
+        st.hotm &= (uint16_t)~bit;
       }
       continue;
     }
-    if (!((g | g >> 16) & bit)) {             /* only the sweep saw it: a writer without a mark */
+    if (!((g | g >> 16 | st.hotm) & bit)) {   /* only the sweep saw it: a writer without a mark */
       st.missed++;
       if (G_MISS != 255) G_MISS++;
-      G_SFX |= bit;                           /* (it stays marked should the send below be refused) */
     }
+    G_SFX |= bit;                             /* (it stays marked should the send below be refused) */
     if (sent >= maxb || !can_send())
       break;                                  /* marked: retried next block */
     m[0] = 0xf0; m[1] = 0x7d; m[2] = 0x52; m[3] = 0x54; m[4] = 0x20; m[5] = 1; m[6] = t;
@@ -173,11 +187,13 @@ void sfx_block(void) {
     USB_MIDI_SEND(8 + n, m);
     for (i = 0; i < n; i++)
       s[i] = m[7 + i];
-    st.hot[t] = 0;
+    st.hotm &= (uint16_t)~bit;
+    st.kch &= (uint16_t)~bit;
     G_SFX &= ~(bit | bit << 16);
     sent++;
   }
   next_t = t;                                 /* round robin over refused sends */
+  if (st.hotm) G_SFX |= G_HOLD; else G_SFX &= ~G_HOLD;
 }
 
 /* The detour at 0x401213a0 (addql #4,%sp; clrl %d1; lea 0x8000e508,%a1). The gate first, on one data line
@@ -211,29 +227,6 @@ __asm__(
 "	clr.l	%d1\n"
 "	lea	0x8000e508,%a1\n"
 "	jmp	0x401213aa\n"
-"sfx_copy_det:\n"
-"	move.l	8(%sp),%d0\n"
-"	moveq	#1,%d1\n"
-"	lsl.l	%d0,%d1\n"
-"	or.l	%d1,hook_gate+8\n"
-"	lea	-16(%sp),%sp\n"                       /* displaced, verbatim */
-"	moveq	#12,%d0\n"
-"	jmp	0x4011da68\n"
-"sfx_lock_det:\n"
-"	move.w	(%a0),%d6\n"                         /* displaced, verbatim */
-"	move.w	4(%a0),%d4\n"
-"	moveq	#1,%d7\n"
-"	lsl.l	%d6,%d7\n"                           /* (the count is d6's low 6 bits: the track) */
-"	or.l	%d7,hook_gate+8\n"
-"	jmp	0x4012096e\n"
-"sfx_knob_det:\n"
-"	move.l	8(%sp),%d0\n"
-"	moveq	#1,%d1\n"
-"	lsl.l	%d0,%d1\n"
-"	or.l	%d1,hook_gate+8\n"
-"	move.l	8(%sp),%d0\n"                        /* displaced, verbatim */
-"	moveq	#42,%d1\n"
-"	jmp	0x4011f400\n"
 "1:	move.l	(%sp)+,%d0\n"
 "	lea	-16(%sp),%sp\n"
 "	movem.l	%d0-%d1/%a0-%a1,(%sp)\n"
@@ -243,7 +236,33 @@ __asm__(
 "	addq.l	#4,%sp\n"                          /* displaced, verbatim */
 "	clr.l	%d1\n"
 "	lea	0x8000e508,%a1\n"
-"	jmp	0x401213aa\n");
+"	jmp	0x401213aa\n"
+"sfx_copy_det:\n"
+"	move.l	8(%sp),%d0\n"
+"	moveq	#1,%d1\n"
+"	lsl.l	%d0,%d1\n"
+"	and.l	#0x1fff,%d1\n"                       /* (a track above 12 marks nothing: the routine refuses it itself) */
+"	or.l	%d1,hook_gate+8\n"
+"	lea	-16(%sp),%sp\n"                       /* displaced, verbatim */
+"	moveq	#12,%d0\n"
+"	jmp	0x4011da68\n"
+"sfx_lock_det:\n"
+"	move.w	(%a0),%d6\n"                         /* displaced, verbatim */
+"	move.w	4(%a0),%d4\n"
+"	moveq	#1,%d7\n"
+"	lsl.l	%d6,%d7\n"                           /* (the count is d6's low 6 bits: the track) */
+"	and.l	#0x1fff,%d7\n"
+"	or.l	%d7,hook_gate+8\n"
+"	jmp	0x4012096e\n"
+"sfx_knob_det:\n"
+"	move.l	8(%sp),%d0\n"
+"	moveq	#1,%d1\n"
+"	lsl.l	%d0,%d1\n"
+"	and.l	#0x1fff,%d1\n"
+"	or.l	%d1,hook_gate+8\n"
+"	move.l	8(%sp),%d0\n"                        /* displaced, verbatim */
+"	moveq	#42,%d1\n"
+"	jmp	0x4011f400\n");
 
 /* ---------------------------------------------------------------------------
  * Persistent FX words 38..41 (M1b-b, rytm-teensy 2026-10-16-sidecar-send-fx-storage.md): the four live-only FX words
