@@ -129,7 +129,7 @@ SPLITS = {
         (["fx38", "stock"], 619),   # stock reads fx38's result: same shard (fx38 alone is ~470 s)
         (["nokit", "report", "migrate", "sendlock", "reload", "kitswitch"], 394),
         (["gate", "sweep", "resend", "dirtyknob", "dirtytrig"], 500),   # 0025's dirty gate
-        (["dirtykm", "dirtykm2", "dirtyfx"], 400),
+        (["dirtykm", "dirtykm2", "dirtyfx", "dirtysnd", "dirtyload"], 600),
     ],
     "md": [
         (["fresh", "nohost", "kitload", "convert", "hold", "dspold"], 503),
@@ -386,6 +386,29 @@ def pool(jobs, n, fn):
         t.join()
 
 
+def audit_tag(tag, emu, env, plan):
+    """us smpaudit runs on an audit build of the same sources (0021 idleaudit=1: the idle sample skip audits instead of
+    skipping). Its tag is TAGx: used as it is when its manifest says idleaudit and is not older than TAG's and its base
+    exists; else built here from the tree as it stands (tools/build_rui.sh, tools/emu/us_base.sh: one emulator
+    process, before the suites start), so run the suites on the sources TAG was built from. US_AUDIT=<tag> in the
+    environment names another."""
+    aud = tag + "x"
+    man = lambda t: os.path.join(ROOT, "build", f"manifest_{t}.json")   # noqa: E731
+    try:
+        ok = json.load(open(man(aud)))["params"]["0021-ext"].get("idleaudit") == 1 and \
+            os.path.getmtime(man(aud)) >= os.path.getmtime(man(tag)) and \
+            os.path.exists(os.path.join(emu, "sections", f"us_{aud}.snap"))
+    except (OSError, KeyError, ValueError):
+        ok = False
+    if ok or plan:
+        print(f"us smpaudit: the audit build {aud}" + ("" if ok else " (not there: it would be built first)"))
+        return aud
+    print(f"us smpaudit: building the audit build {aud} (0021-ext:idleaudit=1) and its base", flush=True)
+    subprocess.run([os.path.join(ROOT, "tools", "build_rui.sh"), aud, "--param", "0021-ext:idleaudit=1"], cwd=ROOT, env=env, check=True)
+    subprocess.run([os.path.join(ROOT, "tools", "emu", "us_base.sh"), aud], cwd=ROOT, env=env, check=True)
+    return aud
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("tag")
@@ -435,6 +458,8 @@ def main():
     emu = os.path.expanduser(env0["RYTM_EMU"])
     py = os.path.join(ROOT, ".venv", "bin", "python")
     py = py if os.path.exists(py) else sys.executable
+    if "us" in why and not env0.get("US_AUDIT"):
+        env0["US_AUDIT"] = audit_tag(a.tag, emu, env0, a.plan)
     jobs = []
     for s in why:
         for name, tests, env, est in shards(s, emu, not a.no_shard, notes):

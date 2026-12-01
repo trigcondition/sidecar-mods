@@ -1103,9 +1103,76 @@ def t_dirtyfx(e):
            wblk is not None and not fx, (wblk, fx[:3]))
 
 
+def _pool_bd(at):
+    """BD's SFX1 (sound word 0) turned up, then BD's sound stored to the project's sound pool, entry 1 (SOUND MANAGER,
+    as `us tagpool`): (events, the time they end)"""
+    ev = [(at, "press", "BD"), (at + 50, "press", "AMP"), (at + 100, "press", "AMP"), (at + 250, "turn", ("0:+20", 5, 20))]
+    sm, t = U.sound_manager(at + 450, True, load=False)
+    return ev + sm, t + 100
+
+
+def _rs(e, name, s0, t0, ev, length, extra):
+    """a run watching RS's word 0 in the trig array: (the blocks it changed [(block, word)], RS's reports, the gate at
+    the end, BD's word 0 at the end)"""
+    w = TRIG + 84 * 2
+    s1, rows, got = wrun(e, name, length, ev, w, snap=s0, start=t0, extra=extra)
+    ch = [(blk, v >> 16) for (blk, v, n), (_, pv, _) in zip(rows[1:], rows) if v != pv and blk > rows[0][0] + LEAD]
+    return ch, [(blk, ws[0]) for blk, tr, ws in got if tr == 2], gate_state(e, s1), int.from_bytes(e.peek(s1, TRIG, 2), "big")
+
+
+def t_dirtysnd(e):
+    """A sound-lock step (the trig loop's sound-lock pool copy, through the block copy's marker): BD's sound, its word
+    0 turned up, stored to the sound pool; RS's step 1 locked to that pool sound (GRID REC, T1 held, LEVEL / DATA),
+    a plain trig on step 9; PLAY, the sweep off: RS's word 0 is reported as BD's at step 1 and as RS's own again at
+    step 9, each within 4 blocks of the trig array's write; sfx_missed 0. Control: the block copy's marker out: no
+    report for RS."""
+    if not have_gate(e, "dirtysnd"):
+        return
+    s0, t0 = settled(e)
+    ev, t = _pool_bd(220)
+    ev += [(t, "press", "RS"), (t + 200, "press", "RECORD"), (t + 400, "press", "T1:400M"), (t + 900, "press", "T9"),
+           (t + 1000, "press", "RECORD"), (t + 1200, "press", "PLAY")]
+    nudge = ["--nudge", f"8:1@{t0 + t + 460}Mx4/40M"]   # LEVEL / DATA while T1 is held: the lock list, to pool entry 1
+    ch, rs, g, bd = _rs(e, "dsnd", s0, t0, ev, t + 1200 + 900, nosweep(e, s0) + nudge)
+    play = [c for c in ch if c[1] in (bd, 0)]
+    print(f"    BD's word 0 {bd:04x}; RS's word 0 in the trig array {ch[:6]}; RS's reports {rs[:6]}; sfx_missed {g['missed']}")
+    ck("dirtysnd: (the recipe) RS's word 0 becomes BD's (the pool sound's) and its own again while playing",
+       bd != 0 and any(v == bd for _, v in ch) and any(v != bd for _, v in ch), (hex(bd), ch[:6]))
+    pairs = [(c, next((r for r in rs if r[1] == c[1] and 0 <= r[0] - c[0] <= 4), None)) for c in ch]
+    ck("dirtysnd: every change of RS's word 0 is reported within 4 blocks, the sweep off; sfx_missed 0",
+       ch and all(r for _, r in pairs) and g["missed"] == 0, (pairs[:4], g["missed"]))
+    ch, rs, g, bd = _rs(e, "dsnd-ctl", s0, t0, ev, t + 1200 + 900, nosweep(e, s0) + nudge + unpatch(e, s0, "sfx_copy_det"))
+    late = [c for c in ch if not any(r[1] == c[1] and 0 <= r[0] - c[0] <= 4 for r in rs)]
+    ck("dirtysnd: (control) without the block copy's marker and without the sweep a step's change is not reported in "
+       "time (the locked step still is: the p-lock overlay's marker marks RS too; the plain step's is not)",
+       ch and late, (ch[:3], rs[:3]))
+
+
+def t_dirtyload(e):
+    """A sound load (SOUND MANAGER's LOAD TO TRACK: the per-track sound copy, through the block copy's marker): BD's
+    sound, its word 0 turned up, stored to the sound pool, then loaded onto RS, stopped; the load reaches the trig
+    array at RS's next trig (its pad). The sweep off: RS's word 0 is reported as BD's within 4 blocks of the trig
+    array's write; sfx_missed 0. Control: the marker out: no report."""
+    if not have_gate(e, "dirtyload"):
+        return
+    s0, t0 = settled(e)
+    ev, t = _pool_bd(220)
+    ld, t2 = U.sound_manager(t + 300, True, load=True)
+    ev += [(t + 150, "press", "RS")] + ld + [(t2 + 150, "press", "RS")]   # (the load reaches the trig array at RS's next trig)
+    ch, rs, g, bd = _rs(e, "dload", s0, t0, ev, t2 + 500, nosweep(e, s0))
+    print(f"    BD's word 0 {bd:04x}; RS's word 0 in the trig array {ch[:4]}; RS's reports {rs[:4]}; sfx_missed {g['missed']}")
+    ck("dirtyload: (the recipe) the load wrote BD's word 0 into RS's", bd != 0 and ch and ch[-1][1] == bd, (hex(bd), ch[:4]))
+    ck("dirtyload: reported within 4 blocks of the write, the sweep off; the last report is the loaded word; sfx_missed 0",
+       ch and rs and 0 <= rs[0][0] - ch[0][0] <= 4 and rs[-1][1] == bd and g["missed"] == 0, (ch[:2], rs[:2], g["missed"]))
+    ch, rs, g, bd = _rs(e, "dload-ctl", s0, t0, ev, t2 + 500, nosweep(e, s0) + unpatch(e, s0, "sfx_copy_det"))
+    ck("dirtyload: (control) without the block copy's marker and without the sweep the load is not reported",
+       ch and not rs, (ch[:3], rs[:3]))
+
+
 TESTS = {"report": t_report, "migrate": t_migrate, "sendlock": t_sendlock, "fx38": t_fx38, "stock": t_stock,
          "reload": t_reload, "kitswitch": t_kitswitch, "nokit": t_nokit, "gate": t_gate, "sweep": t_sweep,
-         "resend": t_resend, "dirtyknob": t_dirtyknob, "dirtytrig": t_dirtytrig, "dirtykm": t_dirtykm, "dirtyfx": t_dirtyfx, "dirtykm2": t_dirtykm2}
+         "resend": t_resend, "dirtyknob": t_dirtyknob, "dirtytrig": t_dirtytrig, "dirtykm": t_dirtykm, "dirtyfx": t_dirtyfx, "dirtykm2": t_dirtykm2, "dirtysnd": t_dirtysnd,
+         "dirtyload": t_dirtyload}
 
 # named only, never in "all" (a probe of stock's cap, not a regression test; it also runs on TAG stock = no mods)
 NAMED = {"fxfull": t_fxfull}
