@@ -1369,9 +1369,9 @@ def t_quietback(e):
     s, clock, c = busy(e)
     ev = [(200, "usb", KEEPALIVE), (9000, "usb", KEEPALIVE)]
     rows = qrun(e, "quietback", 12000, s, clock, c, ev, extra=["--usb-host-gone", f"{clock + 4000}M:{clock + 4400}M"], every=4)
-    up = sendfx_by_track(ours(rows, clock + 3000, clock + 4000))
-    U.check("quietback: a Sidecar host (spoke at 1 s): 15 .. 20 s the playing project's changes are reported (SENDFX "
-            "flows; no round robin since the dirty gate)", len(up) > 0, f"{len(up)} reports, tracks {sorted({t for t, _ in up})}")
+    up = sendfx_by_track(ours(rows, clock, clock + 4000))
+    U.check("quietback: a Sidecar host (spoke at 1 s): every track's SENDFX in the first 20 s (the port-up's full report; "
+            "no round robin since the dirty gate)", len({t for t, _ in up}) == 13, str(sorted({t for t, _ in up})))
     back = ours(rows, clock + 4400, clock + 6000)
     U.check("quietback: the host back at 22 s: the port-up hellos (35 x 3)", sum(1 for m in back if m[4] == 0x35) == 3,
             cmds(back))
