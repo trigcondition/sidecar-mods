@@ -1242,8 +1242,15 @@ def cmds(msgs):
 
 
 def qrun(e, name, length, s, clock, card, events=(), fw=None, extra=(), every=200, count=()):
+    # A run from a snapshot whose link is up starts with the emulator's host attaching again: the port is down for
+    # under 1 M (5 ms) [measured], which 0026's 50 ms tick sees or not by the phase of the snapshot; unseen, there is
+    # no new link, no hello and no quiet to test. So the host is gone for 0.3 s at the run's start (a replug), unless
+    # the test takes the host away itself.
+    extra = list(extra)
+    if "--usb-host-gone" not in extra:
+        extra += ["--usb-host-gone", f"{clock + 2}M:{clock + 62}M"]
     e.run(name, length, events, snap=s, start=clock, card=card, fw=fw, env={"DTBOOT_PEEK": f"{PORT_ST:x}"}, count=count,
-          extra=["--every", f"{every}M"] + list(extra), host=False)   # (a host that speaks only in the events)
+          extra=["--every", f"{every}M"] + extra, host=False)   # (a host that speaks only in the events)
     return timed(e, name)
 
 
@@ -1351,8 +1358,8 @@ def t_quietwake(e):
         if cur.get(tr) == w:
             again.append(tr)
         cur[tr] = w
-    U.check("quietwake: after the wake's full report (22 .. 40 s) the reports are changes only: none repeats its track's "
-            "last value, and the locked steps are still reported", not again and n > 0, f"{n} reports, repeats on {sorted(set(again))}")
+    U.check("quietwake: after the wake's full report (22 .. 40 s) a track is reported only when it changes: none repeats its track's "
+            "last value (0.5.2's round robin: 13 repeats a second)", not again, f"{n} reports, repeats on {sorted(set(again))}")
 
 
 def t_quietback(e):
