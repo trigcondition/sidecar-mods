@@ -1345,7 +1345,7 @@ def t_quietwake(e):
     quiet = ours(rows, clock + 3000, clock + 4000)
     U.check("quietwake: 15 .. 20 s, before the host speaks: no sysex", not quiet, f"{len(quiet)}: {cmds(quiet)}")
     bd_before = [w for tr, w in sendfx_by_track(ours(rows, 0, clock + 3000)) if tr == 0]
-    first = woke("quietwake", rows, clock + 4000, clock + 8000, every=4)
+    first = woke("quietwake", rows, clock + 4000, clock + 5000, every=4)   # (to the second turn)
     U.check("quietwake: BD's first report after it is the value turned in the quiet (not the last one sent before)",
             0 in first and bool(bd_before) and first[0] != bd_before[-1],
             f"before {fmt(bd_before[-1]) if bd_before else '-'}, after {fmt(first[0]) if 0 in first else '-'}")
