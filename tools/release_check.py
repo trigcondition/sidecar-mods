@@ -66,6 +66,17 @@ def check(ok, what):
     return ok
 
 
+# Build params that exist for tests only: a release image must carry every one at 0 (0021 idleaudit: the idle sample
+# skip audits instead of skipping; 0021 diag; 0014 test).
+TEST_ONLY_PARAMS = (("0021-ext", "idleaudit"), ("0021-ext", "diag"), ("0014-hidden-machines", "test"))
+
+
+def test_only_params(manifest):
+    """the test-only params a build manifest carries with a value other than 0: [(mod, param, value)]"""
+    params = manifest.get("params", {})
+    return [(m, p, params[m][p]) for m, p in TEST_ONLY_PARAMS if params.get(m, {}).get(p, 0) != 0]
+
+
 def elek(*args, ok_codes=(0,)):
     """python -m <elekloader module> ... at the pinned checkout -> (returncode, output)."""
     env = dict(os.environ, ELEKLOADER_CROSS="m68k-elf-")
@@ -207,6 +218,10 @@ def main():
     check(sha256(STOCK_SYX.read_bytes()) == want[STOCK_SYX.name], f"stock: {STOCK_SYX.name} as stock/SHA256SUMS")
     stock_secs = sections(STOCK_SYX, work / "x-stock")
     expect_main = args.expect.read_bytes()
+    man = args.expect.with_name(args.expect.name.replace("mainos_", "manifest_").replace(".bin", ".json"))
+    bad = test_only_params(json.loads(man.read_text())) if man.exists() else None
+    check(bad == [], f"{man.name}: no test-only build param is set ({', '.join('%s:%s' % x for x in TEST_ONLY_PARAMS)})"
+          + (f": {bad}" if bad else "" if bad == [] else ": no manifest beside --expect"))
     results = {"files": {n: sums[n] for n in elemods}}
 
     # 2. the command line
