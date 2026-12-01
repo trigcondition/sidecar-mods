@@ -91,6 +91,10 @@ _Static_assert(__builtin_offsetof(struct sfx_st, km) == 40 && __builtin_offsetof
 
 static const uint8_t fxw[6] = {0, 29, 38, 39, 40, 41};
 
+/* 0.5.3 (0026 design.md "quiet"): 1 while no Sidecar host has spoken on the USB link (0026's UI tick writes it): the
+   loop below stops and every track is marked to send, so the first report after a host speaks is complete. */
+extern volatile uint32_t rui_quiet;
+
 static int can_send(void) {
   const volatile uint32_t *h;
   int n = 2;
@@ -142,7 +146,10 @@ void sfx_block(void) {
     G_SFX |= 0x1fff;
     st.kch = 0x1fff;                          /* (the kit is there already: the short hold, not the drain's) */
   }
-  if (PORT_STATE != 1) {                      /* nobody to tell: when the port comes up every track is sent */
+  if (PORT_STATE != 1 || rui_quiet) {         /* nobody to tell: the port is down, or 0026 is quiet (0.5.3: no Sidecar host has
+                                                 spoken on this link). Nothing compared, nothing sent, the marks dropped:
+                                                 the stub is back on its fast path. When the port comes up, or the host
+                                                 speaks, every track is sent (st.port, and 0026's resend at its hello) */
     st.port = 0;
     st.hotm = 0;
     G_SFX = 0;

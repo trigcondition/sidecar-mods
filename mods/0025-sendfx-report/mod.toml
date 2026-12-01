@@ -39,4 +39,6 @@ maxb = 4     # at most maxb messages an audio block, 1..8
 [requires]
 shared = false
 symbols = ["trig_sound_array"]
-mods = ["0021-ext"]   # the dirty gate's line is 0021's hook_gate (slots=1)
+# the dirty gate's line is 0021's hook_gate (slots=1); 0.5.3: 0026's rui_quiet (no Sidecar host: the reporter is off;
+# 0026 design.md "0.5.3 quiet")
+mods = ["0021-ext", "0026-remote-ui"]

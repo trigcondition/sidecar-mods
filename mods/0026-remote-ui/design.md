@@ -3464,3 +3464,121 @@ dump wait.
 pm STATUS answer's flags byte carries bit 2 while 0025's `sfx_missed` (hook_gate + 6) is not 0: its sweep found a
 change of a reported word that no writer had marked (0025 design.md "The dirty gate").
 
+
+## 0.5.3 quiet: nothing sent until a Sidecar speaks (emulator only)
+
+**Problem.** A Rytm with the mods on a computer's USB (OVERBRIDGE mode, a DAW, no Sidecar) got 15-17 messages a second for
+as long as the cable was in: 0025's SENDFX round robin (13/s) and 0021's `19 ASK` retries (2.2/s), plus on-change reports
+(49, 4B ACTIVE, 10, 23, 25, 50). Every sender tested only that the port is configured (0x413db254 == 1), which a computer's
+host is too. And 0025's per-block compare ran in the audio interrupt with or without a host: +1.8 M instr/s of the
++2.48 M/s the 0.5.2 set costs over stock 1.74 (busy 12-track project).
+
+**How "a Sidecar is there" is decided.** The UI tick: a valid host message on this link (0026's `rx`, which every valid
+30..3F, 28, 2E, 2F, 45..48, 4A, 4F, 5A counts) since the port last dropped (`st.q_rx`) sets `st.q_host`. The Pi always
+speaks to 0026 first: it answers the port-up hello with 3C (or its splash, 38 / 39 / 36), and a host that missed the hellos
+asks with 3C 01 (re-hello). A port drop clears it. A link is judged by the port only, not by a timeout: the Pi sends no
+idle keepalive (its 3C every 250 ms is only for an open page, the SRC view or a popup).
+
+**`rui_quiet`** (a global word in 0026's .bss; the UI tick is its only writer): 1 while the port is down, and once
+QUIET_TICKS (200 ticks, 10 s) have passed since the port came up with no host message on this link; 0 otherwise. So the
+first 10 s of every link are exactly 0.5.2 (the three hellos at 0.5 / 1.5 / 2.5 s, the link-up burst), and a host that
+answers any hello is never quiet. While it is 1:
+
+- 0026 `send()` and `isr_send()`: "not now", as with the port down (callers keep what they owe and try again); `qp_isr`
+  returns before its compare (qp.last kept, so a change made in the quiet is reported at the wake).
+  The one exception is the freeze report (4E, `fp_check`, `isr_send_any`): it tests the port only, since a stuck UI task
+  never ticks and `rui_quiet` keeps whatever it last was (the port-down 1 when the task stuck before the port came up).
+  It goes at most every 5 s and only while the UI task is stuck (`sq_emu.py freezeprobe`, failing on qn2).
+  The beacon hello (fix round 1, below) is the other one: `send_any`.
+- 0025 `sfx_block`: after the active-kit test (kept, so `km` is what 0.5.2 would have), `pend = 0x1fff` and return: no
+  compare, no send. The first blocks after the wake send every track (4 a block), from the trig array or the live kit as
+  usual, so the host's first values are complete and current.
+- 0021 `ext_ui_lock()` (every UI-task send: 19 ASK, write-backs, names, the slot menu) "not now"; `ext_try_send()` (the
+  audio interrupt's trig / 11 / 45 / 10) drops the message as the sender does with the port down (no stale trig at the
+  wake; the wake's hello owes the 45s again, the next trig carries every word). Both only with EXT_SLOTS (area builds).
+- 0029 and 0030 `try_send()`: "not now".
+- Not gated: 0023 (a cave mod; it sends only on the user's file-browser actions on the Sidecar drive) and 0022's looper
+  reports (looper mode, keys=1 only, never in a 0026 build).
+
+**The wake.** When a host speaks after the quiet began (`st.q_host` set while `rui_quiet` is 1), the tick clears
+`rui_quiet` and queues what a re-hello queues (the hello, `mr.all`, `mr.kit_owed`, `ar.owed`, `sq_forget()`,
+`ls_host_p13 = 0`; `hello_n = 3`, no fade of param modulation). A re-hello request in the same tick collapses into it.
+The Pi (firmware 0.5.3, core/ui/remote.cpp `remote_link_state`) now also asks for a re-hello when the Rytm's link comes
+up and no hello was heard, since a quiet Rytm no longer produces the traffic that used to start its asking. An older Pi
+(0.5.2) that missed the port-up hellos stays unanswered until the next port-up (a replug): the hellos themselves still go.
+
+**Fields** at the end of `st`: `q_rx`, `q_host`, `q_beacon` (the tick of the last beacon, or the quiet's start),
+`q_beacons` (beacons sent). The global `rui_qn[2]`: quiet periods begun, ended by a host (fix round 1: moved out of
+`st`, so the tests read them by symbol).
+
+**Fix round 1 (review 2026-11-27).**
+- The beacon (MED-1): while quiet, one hello (35, the hello's bytes only, through `send_any`, which tests the port but
+  not the quiet) every BEACON_TICKS (600 ticks, 30 s) from the quiet's start. Any Pi that is alive answers a hello
+  (3C or its splash), including a 0.5.2 Pi whose engine missed the window, and the answer wakes the link as above (its
+  own hello, the owed reports). It costs a computer's host 2 x 11 B a minute. `sfx_emu.py quietlate`.
+- `rui_quiet` is 2 (not 1) while the port is down; every sender tests "not 0". 0021's slot-prints scan takes only 1
+  as "no Sidecar" (LOW-3). At a port-up the flag is stale for up to one tick, and with 1 there the first scan after a
+  link-up waited a second (sp_emu `prints`: 230M, limit 210M).
+- The host-only ticks (LOW-4): `dp_tick`, `pj_tick`, `kd_tick`, `qp_tick` and `pmo_tick` also need `!rui_quiet`, so
+  `pj_drain` runs while quiet. The 4B ring keeps nothing stale for the wake: one LOST, then the hello's LIST.
+- A host must speak to 0026 first (LOW-9): only what 0022's LP_RUI routes to 0026 counts (30..3F, 28, 2E, 2F, 45..48,
+  4A, 4F, 5A). A host that spoke only to 0021 (1A-1D), 0029 (21/22/24/51) or 0030 (26) would not wake the Rytm. Every
+  Sidecar answers the hello through its remote UI, so this holds.
+- Order at the wake (LOW-7, accepted): `rui_quiet` clears before the UI task's flush sends the hello, so 0025's 13
+  SENDFX (and 0021's, the 2D) can reach the host before the 35, as at a 0.5.2 port-up. A merely slow Pi that answers a
+  window hello after 10 s gets a second 35 from the wake. Harmless.
+- Tests (fix round 1): `quietlate` (the beacons at 40 and 70 s, nothing else in 15..75 s; a 3C 100 ms after the first
+  one wakes everything); `quietwake`, `quietback` and `quietlate` require all 13 tracks' SENDFX within 40 ms of the first
+  one after the wake (MED-2: without 0025's `pend = 0x1fff` 2 of 13 come); `quiet` counts 0021's scans (at most 35 in
+  30 s; 153 before). Every saved host=True run of us_emu's harness asserts `rui_qn` == {0, 0} (LOW-6). It found sfu
+  `xreset-load`: after a project load the stand-in's single keepalive was spent and the link went quiet and woke, so the
+  stand-in (tools/emu/sidecar_host.py) now speaks every 8 s of a run, as a Sidecar would within any link's window.
+- A host that never reads (LOW-8, accepted): the window's burst stays queued (about 436 B, 16 of 30 requests) while
+  it never drains. It does not grow; the senders need 2-4 free requests, so they still work. A class-compliant host polls
+  the endpoint whether or not an application has the port open.
+
+**Tests** (`sfx_emu.py quiet quietwake quietback`, the research's busy 12-track project, cold booted, PLAY, a host that
+reads and does not answer; all fail on the 0.5.2 bytes, tag qn0, and pass on qn1):
+- `quiet`: the three hellos in the window; 15 .. 45 s after the link came up no sysex at all (0.5.2: 558 in 30 s with a
+  player's pads and turns), and the mods' executed instructions in that span at most 0.8 M/s above stock's
+  (0.5.2 +2.48, qn1 +0.69).
+- `quietwake`: silent to 20 s (BD's SFX1 turned at 17 s), then one plain 3C 1: the hello within 1 s, SENDFX of all 13 tracks
+  within 2 s with their current values (BD the turned one), 19 ASK, 45 and 2D after it, the round robin to 40 s.
+- `quietback`: a Sidecar speaks at 1 s (reports as 0.5.2), VBUS off 20 .. 22 s, back silent: the port-up hellos, quiet
+  35 .. 45 s, a 3C at 45 s wakes everything as above.
+
+## Stock's USB request queue after a port reset (usbq_link)
+
+Stock keeps the USB requests in a ring of 16 slots (64 B apart; once the ring has been used, each slot's +52 holds its
+successor, the last pointing back to the first; stock's add never initialises it) with a list on it: head 0x402d7394,
+tail 0x402d7390. The add at 0x40005a00 either starts the list (type 2: head = tail = the request) or appends
+(`movea.l tail,%a1; move.l %a0,tail; move.l %a0,52(%a1)`). The transfer loop (0x40005e9c) walks from the head,
+re-queues each finished request with an append (0x400060d8), steps to `+52` and at its end stores the slot it
+stopped at as the new head (0x40006110). The port reset at 0x40005c3c clears 0x402d73c4, then head and tail to 0:
+after it, until the host's next list start, **head and tail are 0** and the loop is idle. A transfer loop that was
+already walking when the reset came appends in that window, finds the tail 0 and writes its address to 52(0): the
+strict fault `pc 40005ab6 write page 00000000 first 00000034` on a host brown-out or re-plug. On hardware that write
+lands in low memory instead.
+
+Whether the append falls in that window depends on timing, and the timing moves with the layout of the mods' code: the
+same code with about 2.8 KB more before 0025 hits it at most brown-out offsets, whether or not the area's end crosses
+a 4 KB page, and the release layout does not hit it at the offsets scanned. It is a stock race that layout exposes,
+not a fault of the shifted code, so the test forces it (below).
+
+usbq_link (detour at 0x40005aaa, the 6-byte `movea.l 0x402d7390,%a1`) does the append as stock when the tail is set.
+When the tail is 0 (usbq_link_null) it clears the request's +52, sets head then tail to the request (a type 2
+start's order) and rejoins stock at 0x40005aba (`tst.l %d1`, the type test, then the hardware prime 0x40003d24 as
+before). The loop that appended then walks its old list into the request, stops at its cleared +52 and stores the
+slot it stopped at as the head: head 0 (the request already completed) or the request (still in flight, a one-element
+list the next completion walks). During the outage the loop is idle or has that one request, and the tail is the
+request; the host's next list start sets head and tail again. Without the clear the loop stops one slot further and
+leaves head on a ring slot no add queued (measured: head = tail + 64, tail+52 = head), which it would take as
+pending. Only %a0 and %a1 are used, as stock does. It runs on the USB path only, never in the audio interrupt.
+
+Tests (frz): `usbq` forces the race on any layout: a first run lets the host enumerate and the stream run, the next
+runs load its snapshot and poke the tail to 0 (the state the reset leaves for an append of a loop already walking).
+Strict, no fault at pc 40005ab6; usbq_link_null runs; the tail is a request afterwards; then a brown-out: after the host
+is back the UI renders, play steps, a key reaches the UI, transfers complete at stock's rate, the port-up hello comes
+again and head is the tail or the tail's +52. It fails on a build without the guard. `gone` (six brown-outs at
+2000..2350 ms, strict) keeps the race (pc 40005ab6) apart from other strict accesses; where the race shows on the
+layout it also checks, at 2500 ms after the guarded append, head 0 or the request, tail the request, its +52 0.

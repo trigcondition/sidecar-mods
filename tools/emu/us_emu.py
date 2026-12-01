@@ -26,6 +26,8 @@ EMU = os.environ.get("RYTM_EMU", "../rytm-emu")
 TEENSY = os.environ.get("RYTM_TEENSY", "../rytm-teensy")
 sys.path.insert(0, os.path.join(TEENSY, "sim"))
 import protocol as P   # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sidecar_host as SH   # noqa: E402
 
 UI = json.load(open(os.path.join(ROOT, "tools", "emu", "us_ui.json")))
 fails = []
@@ -61,6 +63,17 @@ def sym(name, mod="0021-ext"):
         if len(f) == 3 and f[2] == name:
             return int(f[0], 16)
     raise KeyError(name)
+
+
+_QUIET = []
+
+
+def quiet_fields():
+    """(quiets, wakes) addresses: 0026's rui_qn[0], rui_qn[1] (rui.c, "0.5.3 quiet"), or None for a build without 0026."""
+    if not _QUIET:
+        a = json.load(open(os.path.join(OBJ, "manifest.json"))).get("elek", {}).get("symbols", {}).get("rytm-0026-remote-ui:rui_qn")
+        _QUIET.append((a, a + 4) if a is not None else None)
+    return _QUIET[0]
 
 
 def ret_of_call(fn, target, mod="0021-ext"):
@@ -101,10 +114,11 @@ class Emu:
         self.params = json.load(open(man))["params"]
 
     def run(self, name, length, events=(), count=(), save=False, snap=None, start=None, extra=(), env=None, card=None, fw=None,
-            cold=False):
+            cold=False, host=True):
         """length M instructions from the base (or from snap, whose clock is start); returns the saved
         snapshot (save) else None. After it: self.sent the Rytm's USB MIDI messages, self.counts the
-        visits of each `count` address, build/emu/<tag>/<name>.png the screen."""
+        visits of each `count` address, build/emu/<tag>/<name>.png the screen. host: the host is a Sidecar that
+        speaks (sidecar_host.py); False: a host that never speaks unless the events say so."""
         start = (0 if cold else self.clock) if start is None else start
         cmd = [os.path.join(EMU, "target", "release", "dtboot"), fw or self.fw] + ([] if cold else ["--load", snap or self.snap]) + \
               ["--card", card or self.card, "--instr", f"{length}M", "--every", f"{length}M", "--usb-host", "--usb-midi-real"]
@@ -121,6 +135,8 @@ class Emu:
                 with open(f, "wb") as fh:
                     fh.write(val)
                 cmd += ["--usb-midi-file", f"{f}@{t}M"]
+        if host:
+            cmd += SH.args(start, length, self.clock)
         for a in count:
             cmd += ["--count", f"{a:x}"]
         out_snap = os.path.join(self.tmp, f"{name}.snap") if save else None
@@ -145,6 +161,11 @@ class Emu:
                 self.sfx_st = elek_sym(self, "rytm-sidecar:sfx_st") or 0
             if self.sfx_st:
                 SFX_MISS.append((name, int.from_bytes(self.peek(out_snap, self.sfx_st + 80, 4), "big")))
+        qf = quiet_fields() if host and save and fw in (None, self.fw) and os.path.exists(out_snap) else None
+        if qf:   # (review LOW-6) the stand-in Sidecar is one throughout: never quiet, so no wake resync hides a lost report
+            q, w = (int.from_bytes(self.peek(out_snap, a, 4), "big") for a in qf)
+            check(f"{name}: a Sidecar host throughout (0026 quiet never began: rui_qn 0, 0)", q == 0 and w == 0,
+                  f"quiets {q}, wakes {w}")
         return out_snap
 
     def peek(self, snap, addr, n, fw=None):

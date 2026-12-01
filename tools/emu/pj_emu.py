@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sidecar_host as SH   # noqa: E402  (0.5.3: the host speaks)
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -212,7 +214,8 @@ class Emu:
         subprocess.run(["cp", "-c", card or self.card, img], check=True)
         save = os.path.join(self.out, f"pj_{name}.snap")
         cmd = [DTBOOT, self.fw, "--load", snap or self.snap, "--card", img, "--card-save", "--instr", f"{end - start}M",
-               "--every", "100000M"] + (["--usb-host", "--usb-midi-real", "--ob-link", f"127.0.0.1:{port}"] if host else []) + \
+               "--every", "100000M"] + (["--usb-host", "--usb-midi-real", "--ob-link", f"127.0.0.1:{port}",
+                                     *SH.args(start, end - start)] if host else []) + \
               ["--save", save] + p
         for c in counts:   # PCs visited (dtboot --count): the last status line's counts -> self.counts
             cmd += ["--count", f"{c:x}"]

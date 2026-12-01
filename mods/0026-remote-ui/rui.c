@@ -135,6 +135,10 @@ typedef void (*bmctor_fn)(void *bmp, int32_t w, int32_t h, void *pixels, void *m
 #define TIMEOUT_TICKS 20                            /* 1 s of the 20 Hz tick without a host message */
 #define HELLO_TICKS 10                              /* 35 this long after the port came up (the host reads by then) */
 #define HELLO_UP    60                              /* 0.4.4: and not before the UI loop has run 3 s (the host's splash rule) */
+#define QUIET_TICKS 200                             /* 0.5.3 quiet: no host message this long after the port came up (10 s,
+                                                       past the hellos and their burst): the mods send nothing */
+#define BEACON_TICKS 600                            /* 0.5.3 quiet: one hello every 30 s while quiet, so a host that missed the
+                                                       window (any Pi version) answers it and wakes the link: 2 x 11 B a minute */
 #define K_NAV0 0x40       /* LEFT RIGHT UP DOWN YES NO 0x40..0x45 */
 #define K_NAV1 0x45
 #define K_PAD0 0x90       /* the 12 pads 0x90..0x9b */
@@ -173,6 +177,13 @@ static volatile uint32_t commits __attribute__((aligned(4)));     /* frames comm
 static volatile uint32_t rx __attribute__((aligned(4)));        /* valid host messages */
 static volatile uint32_t rx_bad __attribute__((aligned(4)));      /* malformed / out of range */
 static volatile uint8_t host_open, host_close;
+/* 0.5.3 quiet (design.md "quiet"): 1 while no Sidecar host has spoken on this link and QUIET_TICKS have passed since the
+   port came up, and while the port is down: every sender of the mods (0021, 0025, 0026, 0029, 0030) then sends nothing
+   and 0025's per-block loop stops. The UI task's tick is its only writer; the audio interrupt and the other mods read it.
+   1: quiet on a link that is up; 2: the port down (stale for up to one tick after the port comes up: 0021's slot prints
+   take only 1 as "no Sidecar", so a port-up's first scan retries as soon as with a host). */
+volatile uint32_t rui_quiet __attribute__((aligned(4)));
+uint32_t rui_qn[2] __attribute__((aligned(4)));   /* quiet periods begun, ended by a host (global: the tests read them by symbol) */
 static volatile uint32_t host_rehello;   /* 0.5.2 re-hello: 3C with flags bit 0 counted (the MIDI task is the only writer; the UI task's tick compares it with st.rh_seen: a request is never lost) */
 #define REHELLO_TICKS 20   /* at most one answer a second (50 ms ticks) */
 static volatile uint32_t t_commit __attribute__((aligned(4)));    /* TIMER at the last commit */
@@ -249,6 +260,9 @@ struct rui {
   /* 0.5.2 re-hello (after every field the tests read by offset) */
   uint32_t rehellos, rh_t;                         /* re-hellos answered; the tick of the last answer (0: none yet) */
   uint32_t rh_seen, pm_hello;                      /* host_rehello as the tick last saw it; a port-up hello is to fade param modulation (a re-hello's is not) */
+  /* 0.5.3 quiet (after every field the tests read by offset) */
+  uint32_t q_rx, q_host;                           /* rx at the port's last drop; a host spoke on this link */
+  uint32_t q_beacon, q_beacons;                    /* the tick of the last beacon hello (or the quiet's start); beacons sent */
 };
 static struct rui st __attribute__((aligned(4)));
 /* 1037b: TRK + TRIG / TRK + LFO used this TRK hold (cleared at TRK's release); YES on the page they opened is the page's
@@ -679,7 +693,7 @@ static int32_t txsx_wait(void) {
   txsx_over++;
   return 0;
 }
-static int32_t send(const uint8_t *m, int32_t n) {
+static int32_t send_any(const uint8_t *m, int32_t n) {   /* also while quiet: the beacon hello */
   if (PORT_STATE != 1) return 0;   /* the sender returns at once on its own tests (this, 0xfc0b01c4) */
   if (txsx_wait()) { st.tx_busy++; return 0; }
   if (!MUTEX_TRY(MIDI_MUTEX)) { st.tx_busy++; return 0; }
@@ -693,6 +707,14 @@ static int32_t send(const uint8_t *m, int32_t n) {
   st.tx_ok++;
   return 1;
 }
+static int32_t send(const uint8_t *m, int32_t n) {
+  return rui_quiet ? 0 : send_any(m, n);   /* quiet: as a port that is down (the caller tries again) */
+}
+static void hello_bytes(uint8_t *h) {   /* 35 1 <uptime 14 bits> <caps> <caps2> */
+  uint32_t up = st.ticks < 16383 ? st.ticks : 16383;
+  h[0] = 0xf0; h[1] = 0x7d; h[2] = 0x52; h[3] = 0x54; h[4] = 0x35; h[5] = 0x01;
+  h[6] = (uint8_t)(up >> 7); h[7] = (uint8_t)(up & 0x7f); h[8] = 127; h[9] = 63; h[10] = 0xf7;
+}
 
 static int32_t send3(uint8_t cmd, uint8_t a, uint8_t b, uint8_t c) {
   uint8_t m[10] = {0xf0, 0x7d, 0x52, 0x54, cmd, 0x01, a, b, c, 0xf7};
@@ -705,8 +727,8 @@ static void kq_owed_in(void);
 static void flush(void) {
   uint32_t i, k;
   if (st.pend_hello) {
-    uint32_t up = st.ticks < 16383 ? st.ticks : 16383;
-    uint8_t h[11] = {0xf0, 0x7d, 0x52, 0x54, 0x35, 0x01, (uint8_t)(up >> 7), (uint8_t)(up & 0x7f), 127, 63, 0xf7};
+    uint8_t h[11];
+    hello_bytes(h);
     ms.on = 0;                         /* ms (morph v2): every hello clears the arm, a re-hello too: the host arms again after each hello (an older host that does not leaves PAGE + T15 / T16 stock's, not swallowed) */
     if (st.pm_hello) {                 /* a port-up hello (a new link) also clears the owed reports and a held gesture, before it goes */
       ms.qn = 0;
@@ -2090,8 +2112,9 @@ void sq_fire(int32_t t, int32_t p, int32_t step) {
   sq_push(t, (int32_t)pv, sq_len(p, t), SQ_SPEED(t));
 }
 
-/* 1: sent (the sequencer interrupt, level 2: 0021's rules, at IPL 5) */
-static int32_t isr_send(const uint8_t *m, int32_t n) {
+/* 1: sent (the sequencer interrupt, level 2: 0021's rules, at IPL 5). isr_send_any: also while quiet (the freeze
+   report: a stuck UI task never ticks, so rui_quiet keeps the value it had) */
+static int32_t isr_send_any(const uint8_t *m, int32_t n) {
   uint32_t sr;
   int32_t ok = 0;
   if (PORT_STATE != 1) return 0;
@@ -2103,6 +2126,9 @@ static int32_t isr_send(const uint8_t *m, int32_t n) {
   ipl_restore(sr);
   if (!ok) sq.busy++;
   return ok;
+}
+static int32_t isr_send(const uint8_t *m, int32_t n) {
+  return rui_quiet ? 0 : isr_send_any(m, n);
 }
 
 static void fp_word(uint8_t *o, uint32_t v) {
@@ -2124,7 +2150,7 @@ static void fp_check(void) {   /* the audio interrupt: the UI task has not ticke
   m[6] = (uint8_t)run; m[7] = (uint8_t)(s > 127 ? 127 : s);
   for (i = 0; i < 9; ++i) fp_word(m + 8 + 5 * i, w[i]);
   m[53] = 0xf7;
-  if (isr_send(m, 54)) { fp.sent_look = fp.looks; fp.probes++; }
+  if (isr_send_any(m, 54)) { fp.sent_look = fp.looks; fp.probes++; }
 }
 
 static void sq_event(uint8_t kind, uint8_t a, uint8_t b, int32_t nargs, uint32_t blk) {
@@ -2976,9 +3002,30 @@ static void tick_body(void *ctrl) {
         ls_host_p13 = 0;                /* TBLB: the host announces again after this hello (not after the port-up repeats: they would race it) */
       }
     }
+    if (r != st.q_rx) st.q_host = 1;    /* 0.5.3 quiet: a valid host message on this link: a Sidecar */
+    if ((uint32_t)(!st.q_host && st.port_ticks >= QUIET_TICKS) != rui_quiet) {
+      rui_quiet = !rui_quiet;
+      if (rui_quiet) { rui_qn[0]++; st.q_beacon = st.ticks; }
+      else if (st.q_host && st.port_ticks >= QUIET_TICKS) {   /* the host spoke after this link's quiet began: the hello and
+                                           the owed reports, as a re-hello (not at a port-up: its own hellos follow) */
+        rui_qn[1]++;
+        st.hello_n = 3;
+        st.pend_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; SFX_RESEND(); rin_wake(); sq_forget();   /* (0025's
+                                           13 tracks again; the QUICK PERF compare, held while quiet, runs again) */
+        ls_host_p13 = 0;
+      }
+    }
+    if (rui_quiet && st.ticks - st.q_beacon >= BEACON_TICKS) {   /* the beacon: only the hello's bytes (a host that answers
+                                           wakes the link, and the wake's own hello does the hello's work) */
+      uint8_t h[11];
+      hello_bytes(h);
+      if (send_any(h, 11)) { st.q_beacon = st.ticks; st.q_beacons++; }
+    }
     if (st.pend_hello && sv.on) { sv.pend29 = 1; sv.p_track = sv.track; sv.p_on = 1; sv.vals_all = 1; }   /* 1027 */
   } else {
     if (st.port_ticks) { pmo.lost_n++; G_PMO = 1; }   /* pm: the port dropped: the modulation fades out (once a drop) */
+    st.q_rx = r; st.q_host = 0;        /* 0.5.3 quiet: the next link starts without a host, quiet until its port-up */
+    rui_quiet = 2;
     st.port_ticks = 0;
     st.hello_n = 0;
     st.pend_hello = 0;
@@ -4462,7 +4509,7 @@ static int32_t qp_isr(void) {
   uint8_t m[13];
   if (!qp.init) { qp.init = 1; qp.pos0 = pos; qp.stamp0 = QP_STAMP; qp.moved = pos != 0; qp.last = 0xffffffffu; }
   if (!qp.moved && (pos != qp.pos0 || QP_STAMP != qp.stamp0)) qp.moved = 1;
-  if (!qp.live) return 0;
+  if (!qp.live || rui_quiet) return 0;   /* quiet: compared again at the wake (qp.last kept) */
   pos &= 0xffu;
   v = qp_word(pos);
   if (v == qp.last && o == qp.owes) return 0;
@@ -5153,12 +5200,12 @@ void rui_tick(void *ctrl) {
   tick_body(ctrl);
   if (st.init) wr_tick();     /* 1036 */
   cu_defs_tick();             /* 1051 */
-  if (st.init && PORT_STATE == 1 && st.hellos) dp_tick();   /* 1036b: after the first hello went out */
-  if (st.init && PORT_STATE == 1 && st.hellos) pj_tick();   /* 1052: the project slot reports, after the first hello */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) dp_tick();   /* 1036b: after the first hello went out */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) pj_tick();   /* 1052: the project slot reports, after the first hello */
   else pj_drain();                                          /* 1052b: no host: nothing stale kept for one later */
-  if (st.init && PORT_STATE == 1 && st.hellos) kd_tick();   /* round 6: keys dropped / dump waits run out */
-  if (st.init && PORT_STATE == 1 && st.hellos) qp_tick();   /* 0.5.0: the scene, the knob's macros, the answers */
-  if (st.init && PORT_STATE == 1 && st.hellos) pmo_tick();  /* pm: 07's answer, the "full" notice */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) kd_tick();   /* round 6: keys dropped / dump waits run out */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) qp_tick();   /* 0.5.0: the scene, the knob's macros, the answers */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) pmo_tick();  /* pm: 07's answer, the "full" notice */
   dt = TIMER - t0;
   st.ui_sum += dt; st.ui_calls++;
   if (dt > st.ui_max) st.ui_max = dt;
@@ -6001,4 +6048,31 @@ __asm__(
     "kt_all_orig:\n"
     "  .short 0x4fef,0xffe4,0x48d7,0x3c1c\n"
     "  jmp 0x400b1322\n"
+    );
+
+/* Stock's USB request-queue add (0x40005a00), its append: `movea.l tail,%a1; move.l %a0,tail; move.l %a0,52(%a1)`.
+   Stock's port reset (0x40005c3c) clears the queue's head (0x402d7394) and tail (0x402d7390) to 0, and a request the
+   USB code appends after that reset, before the next list start (type 2), finds the tail 0 and writes 52(0): the
+   strict fault "pc 40005ab6 write page 00000000 first 00000034" of a host brown-out (frz gone). usbq_link appends as
+   stock does; with the tail 0 it clears the request's +52 (its ring successor) and starts the list as a type 2 add
+   does (head, then tail = the request), then rejoins stock at 0x40005aba. The transfer loop that appended (0x400060d8)
+   then walks its old list into the request, ends at the cleared +52 and stores head 0 (0x40006110): the queue idle
+   until the host's next list start, as stock's reset leaves it (frz gone-outage). Not in the audio
+   interrupt: the USB task's and the USB interrupt's queue only. */
+__asm__(
+    "  .text\n"
+    "  .align 2\n"
+    "  .globl usbq_link, usbq_link_null\n"
+    "usbq_link:\n"
+    "  movea.l 0x402d7390,%a1\n"
+    "  tst.l %a1\n"
+    "  beq.s usbq_link_null\n"
+    "  move.l %a0,0x402d7390\n"
+    "  move.l %a0,52(%a1)\n"
+    "  jmp 0x40005aba\n"
+    "usbq_link_null:\n"
+    "  clr.l 52(%a0)\n"
+    "  move.l %a0,0x402d7394\n"
+    "  move.l %a0,0x402d7390\n"
+    "  jmp 0x40005aba\n"
     );

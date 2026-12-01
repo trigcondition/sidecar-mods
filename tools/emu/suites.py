@@ -130,6 +130,7 @@ SPLITS = {
         (["nokit", "report", "migrate", "sendlock", "reload", "kitswitch"], 394),
         (["gate", "sweep", "resend", "dirtyknob", "dirtytrig"], 500),   # 0025's dirty gate
         (["dirtykm", "dirtykm2", "dirtyfx", "dirtysnd", "dirtyload"], 600),
+        (["quiet", "quietwake", "quietback", "quietlate"], 700),   # 0.5.3 quiet: they share busy()'s cold-booted project
     ],
     "md": [
         (["fresh", "nohost", "kitload", "convert", "hold", "dspold"], 503),
@@ -173,7 +174,7 @@ ALL_PATHS = ("mods/0000-shared/", "mods/0027-elekloader/", "mods/0028-elek-hello
              "re/os/",   # the OS ports' address maps: every suite runs on a ported tree
              
              "stock/", "tools/build.py", "tools/layout.py", "tools/symbols.py", "Makefile", "tools/emu/us_base.sh",
-             "tools/emu/us_ui.json", "tools/emu/us_window.py", "build/suites/run.sh", "VERSION",
+             "tools/emu/us_ui.json", "tools/emu/us_window.py", "tools/emu/sidecar_host.py", "build/suites/run.sh", "VERSION",
              "re/os/")   # the port's address map: every 1.74 suite runs through it
 
 NONE_PATHS = ("docs/", "re/subsystems/", "re/ghidra/", "tools/comp/", "tools/test_", "tools/cavescan.py",

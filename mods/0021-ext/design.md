@@ -1279,3 +1279,12 @@ Fix-round additions to the idle skip's tests:
   fltr_E_func, `pm morph_timeout`, `sfu ext`, `rui pass`) and pass, with their whole suites, on a base of the same
   image taken 8 M instructions (40 ms) later; a build that never skips fails `sfu ext` and `rui frame` on a base
   shifted by 3.37 M. `pm morph_timeout`: the same fade, 1 to 5 ms later against a bound with no margin.
+
+## 0.5.3 quiet
+
+While 0026's `rui_quiet` is 1 (no Sidecar host has spoken on the USB link: the port down, or 10 s after the port came up
+with no host message; mods/0026-remote-ui/design.md "0.5.3 quiet") this mod's sends are held: see that section for which
+helper does what. Tests: `sfx_emu.py quiet quietwake quietback`.
+Fix round 1 (review LOW-3): the slot-prints scan (`sp_tick`) treats quiet (`rui_quiet == 1`; 2 is the port down) as no host. A refused `ext_ui_lock` while
+quiet waits for the next scan (20 ticks), not 4, so the 128-kit scan runs once a second in the quiet, as with no host,
+not 5 times.
