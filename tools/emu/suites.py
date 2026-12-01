@@ -128,7 +128,8 @@ SPLITS = {
     "sfx": [
         (["fx38", "stock"], 619),   # stock reads fx38's result: same shard (fx38 alone is ~470 s)
         (["nokit", "report", "migrate", "sendlock", "reload", "kitswitch"], 394),
-        (["gate", "sweep", "resend", "dirtyknob", "dirtytrig", "dirtykm", "dirtyfx"], 600),   # 0025's dirty gate
+        (["gate", "sweep", "resend", "dirtyknob", "dirtytrig"], 500),   # 0025's dirty gate
+        (["dirtykm", "dirtykm2", "dirtyfx"], 400),
     ],
     "md": [
         (["fresh", "nohost", "kitload", "convert", "hold", "dspold"], 503),

@@ -81,6 +81,7 @@ class Emu:
 
     def __init__(self, tag):
         self.tag = tag
+        self.sfx_st = None
         self.fw = os.path.join(EMU, "fw", f"AR173_us_{tag}.syx")
         self.card = os.path.join(EMU, "sections", f"us_{tag}.img")
         self.snap = os.path.join(EMU, "sections", f"us_{tag}.snap")
@@ -139,6 +140,11 @@ class Emu:
             check(f"{name}: no strict access (DTEMU_STRICT=1)", not bad, "; ".join(bad[:3]))
         self.sent = sysex(open(usb, "rb").read()) if os.path.exists(usb) else []
         self.counts = {int(a, 16): int(n) for a, n in re.findall(r"\b([0-9a-f]{8}):(\d+)\b", self.log)}
+        if out_snap and fw is None and os.path.exists(out_snap):   # 0025's sfx_missed at the end of every saved run
+            if self.sfx_st is None:
+                self.sfx_st = elek_sym(self, "rytm-sidecar:sfx_st") or 0
+            if self.sfx_st:
+                SFX_MISS.append((name, int.from_bytes(self.peek(out_snap, self.sfx_st + 80, 4), "big")))
         return out_snap
 
     def peek(self, snap, addr, n, fw=None):
@@ -155,6 +161,17 @@ class Emu:
     def asks(self):
         """The Rytm's 19 messages (decoded) in the last run."""
         return [P.decode_ask(m[5:-1]) for m in self.sent if len(m) > 5 and m[4] == P.ASK]
+
+
+SFX_MISS = []   # (run, 0025's sfx_missed at its end) of every saved run on a build with the dirty gate
+
+
+def check_sfx_missed(allow=("sweep-",)):
+    """0025's sweep found no change of a reported word that nobody marked, in any saved run (a writer the dirty gate
+    does not know would show here); runs whose name starts with one of `allow` leave a marker out on purpose."""
+    bad = [(n, v) for n, v in SFX_MISS if v and not n.startswith(allow)]
+    if SFX_MISS:
+        check(f"sfx_missed 0 at the end of every saved run ({len(SFX_MISS)} read)", not bad, str(bad[:6]) if bad else "")
 
 
 def walk_list(at, downs, confirm=True):
@@ -2116,92 +2133,101 @@ def t_smpaudit(e):
     Over each case: audited voice-blocks above a floor, not one failed check. The cases: every slot OFF with a
     pattern playing; samples on four tracks; TUN at both ends and LOP; a slot locked on one trig of a track whose slot
     is OFF; the slot turned to OFF while a loop rings; the machine changed while it rings; RELOAD KIT while it rings;
-    mute and unmute while playing; STOP / PLAY; a pattern on another kit."""
+    mute and unmute while playing; STOP / PLAY; a pattern on another kit; a voice back from a Sidecar machine
+    (PLAITS) to its stock machine, then a sample trigged on it."""
     global OBJ
     tag, own = os.environ.get("US_AUDIT"), OBJ
     if tag:
         e = Emu(tag)   # (sym() reads the audit build's objects from here on; put back at the end)
     try:
-        sym("ext_aud_n")
-    except KeyError:
-        OBJ = own
-        print("    (skipped: not an audit build; build one with --param 0021-ext:idleaudit=1 and set US_AUDIT=<tag>)")
-        return
-    base = aud(e, e.snap)
+        try:
+            sym("ext_aud_n")
+        except KeyError:
+            # (review: a suites run without an audit build passed here without a single check)
+            ck("smpaudit: an audit build to run on (build one with --param 0021-ext:idleaudit=1 and set US_AUDIT=<its tag>)",
+               False, f"{tag or e.tag} has no ext_aud_n")
+            return
+        base = aud(e, e.snap)
 
-    def pattern(t, tracks=range(12)):
-        ev = [(t, "press", "RECORD")]
-        t += 40
-        for i in tracks:
-            ev.append((t, "press", PADS12[i]))
+        def pattern(t, tracks=range(12)):
+            ev = [(t, "press", "RECORD")]
             t += 40
-            for n in sorted({1 + (i % 4), 5 + (i % 3), 9, 13 - (i % 2) * 2}):
-                ev.append((t, "press", f"T{n}"))
-                t += 30
-            t += 20
-        return ev + [(t, "press", "RECORD")], t + 40
+            for i in tracks:
+                ev.append((t, "press", PADS12[i]))
+                t += 40
+                for n in sorted({1 + (i % 4), 5 + (i % 3), 9, 13 - (i % 2) * 2}):
+                    ev.append((t, "press", f"T{n}"))
+                    t += 30
+                t += 20
+            return ev + [(t, "press", "RECORD")], t + 40
 
-    def smpl(t, i, lop=False, tun=0, steps=12):
-        """track i's SMPL page: LOP first, TUN, then the slot (SMPL_LOOP's order)"""
-        ev = [(t, "press", PADS12[i]), (t + 95, "press", "SMPL")]
-        t += 115
-        if lop:
-            ev.append((t, "turn", ("6:+8", 4, 8)))
-            t += 70
-        if tun:
-            ev.append((t, "turn", (f"0:{'+' if tun > 0 else '-'}8", abs(tun), 6)))
-            t += 10 + 6 * abs(tun)
-        if steps:
-            ev.append((t, "turn", ("3:+8", steps, 6)))
-            t += 10 + 6 * steps
-        return ev, t + 20
+        def smpl(t, i, lop=False, tun=0, steps=12):
+            """track i's SMPL page: LOP first, TUN, then the slot (SMPL_LOOP's order)"""
+            ev = [(t, "press", PADS12[i]), (t + 95, "press", "SMPL")]
+            t += 115
+            if lop:
+                ev.append((t, "turn", ("6:+8", 4, 8)))
+                t += 70
+            if tun:
+                ev.append((t, "turn", (f"0:{'+' if tun > 0 else '-'}8", abs(tun), 6)))
+                t += 10 + 6 * abs(tun)
+            if steps:
+                ev.append((t, "turn", ("3:+8", steps, 6)))
+                t += 10 + 6 * steps
+            return ev, t + 20
 
-    def case(nm, ev, length, floor, pk=True):
-        s = e.run(f"smpa-{nm}", length, ev, save=True, extra=smp_pokes() if pk else [])
-        n, bn, bits = aud(e, s)
-        act = [e.peek(s, REC0 + 92 * v + 40, 1)[0] for v in range(8)]
-        print(f"    {nm}: audited voice-blocks {n - base[0]} of {int(length * 7.5) * 8}, failed checks {bn - base[1]} "
-              f"(bits {bits:#x}); +40 at the end {act}")
-        ck(f"smpaudit {nm}: at least {floor} voice-blocks audited", n - base[0] >= floor, n - base[0])
-        ck(f"smpaudit {nm}: not one block where stock's result differs from the skip's", bn == base[1] and bits == base[2],
-           (bn - base[1], hex(bits)))
+        def case(nm, ev, length, floor, pk=True):
+            s = e.run(f"smpa-{nm}", length, ev, save=True, extra=smp_pokes() if pk else [])
+            n, bn, bits = aud(e, s)
+            act = [e.peek(s, REC0 + 92 * v + 40, 1)[0] for v in range(8)]
+            print(f"    {nm}: audited voice-blocks {n - base[0]} of {int(length * 7.5) * 8}, failed checks {bn - base[1]} "
+                  f"(bits {bits:#x}); +40 at the end {act}")
+            ck(f"smpaudit {nm}: at least {floor} voice-blocks audited", n - base[0] >= floor, n - base[0])
+            ck(f"smpaudit {nm}: not one block where stock's result differs from the skip's", bn == base[1] and bits == base[2],
+               (bn - base[1], hex(bits)))
 
-    ck("smpaudit: the base ran audited blocks since boot, none failed", base[0] > 10000 and base[1] == 0, base)
-    pat, t = pattern(20)
-    case("off", pat + [(t, "press", "PLAY")], t + 800, 30000, pk=False)
-    ev, t = pattern(20)
-    for i in (0, 1, 4, 10):
-        x, t = smpl(t, i)
-        ev += x
-    case("smp", ev + [(t, "press", "PLAY")], t + 800, 20000)
-    ev, t = pattern(20)
-    for i, (lop, tun) in ((0, (False, 9)), (1, (False, -14)), (4, (True, 3)), (10, (False, -9)), (7, (True, 14))):
-        x, t = smpl(t, i, lop, tun)
-        ev += x
-    case("tun", ev + [(t, "press", "PLAY")], t + 800, 15000)
-    # BD's slot OFF; GRID REC, T1 placed, T5 held with the SMPL knob turned (the slot's lock on that trig), PLAY
-    ev = [(20, "press", "BD"), (115, "press", "SMPL"), (160, "press", "RECORD"), (200, "press", "T1"), (240, "press", "T9"),
-          (300, "press", "T5:120"), (320, "turn", ("3:+8", 12, 6)), (460, "press", "RECORD"), (520, "press", "PLAY")]
-    case("lock", ev, 520 + 800, 30000)
-    x, t = smpl(20, 0, lop=True)
-    ring = x + [(t, "press", "BD")]
-    case("slotoff", ring + [(t + 200, "turn", ("3:-8", 16, 6))], t + 700, 15000)
-    walk, tw = walk_list(t + 300, UI["downs"]["plaits"])
-    case("machine", ring + [(t + 200, "press", "SRC")] + walk, tw + 400, 10000)
-    km, tk = kit_menu(t + 200, 0)
-    case("reload", ring + km + [(tk + 100, "press", "YES")], tk + 500, 10000)
-    ev, t2 = pattern(20, (0, 1, 4))
-    for i in (0, 1):
-        x, t2 = smpl(t2, i, lop=(i == 1))
-        ev += x
-    ev += [(t2, "press", "PLAY")]
-    mute = [(t2 + 200, "press", "MUTE:12"), (t2 + 202, "press", "BD:4"), (t2 + 400, "press", "MUTE:12"), (t2 + 402, "press", "SD:4"),
-            (t2 + 600, "press", "MUTE:12"), (t2 + 602, "press", "BD:4"), (t2 + 603, "press", "SD:4")]
-    case("mute", ev + mute, t2 + 900, 15000)
-    case("stopstart", ev + [(t2 + 200, "press", "STOP"), (t2 + 300, "press", "PLAY"), (t2 + 500, "press", "STOP"),
-                            (t2 + 560, "press", "PLAY")], t2 + 900, 15000)
-    case("kit", ev + [(t2 + 300, "press", "BANK_A:200M"), (t2 + 350, "press", "T2")], t2 + 900, 15000)
-    OBJ = own
+        ck("smpaudit: the base ran audited blocks since boot, none failed", base[0] > 10000 and base[1] == 0, base)
+        pat, t = pattern(20)
+        case("off", pat + [(t, "press", "PLAY")], t + 800, 30000, pk=False)
+        ev, t = pattern(20)
+        for i in (0, 1, 4, 10):
+            x, t = smpl(t, i)
+            ev += x
+        case("smp", ev + [(t, "press", "PLAY")], t + 800, 20000)
+        ev, t = pattern(20)
+        for i, (lop, tun) in ((0, (False, 9)), (1, (False, -14)), (4, (True, 3)), (10, (False, -9)), (7, (True, 14))):
+            x, t = smpl(t, i, lop, tun)
+            ev += x
+        case("tun", ev + [(t, "press", "PLAY")], t + 800, 15000)
+        # BD's slot OFF; GRID REC, T1 placed, T5 held with the SMPL knob turned (the slot's lock on that trig), PLAY
+        ev = [(20, "press", "BD"), (115, "press", "SMPL"), (160, "press", "RECORD"), (200, "press", "T1"), (240, "press", "T9"),
+              (300, "press", "T5:120"), (320, "turn", ("3:+8", 12, 6)), (460, "press", "RECORD"), (520, "press", "PLAY")]
+        case("lock", ev, 520 + 800, 30000)
+        x, t = smpl(20, 0, lop=True)
+        ring = x + [(t, "press", "BD")]
+        case("slotoff", ring + [(t + 200, "turn", ("3:-8", 16, 6))], t + 700, 15000)
+        walk, tw = walk_list(t + 300, UI["downs"]["plaits"])
+        case("machine", ring + [(t + 200, "press", "SRC")] + walk, tw + 400, 10000)
+        km, tk = kit_menu(t + 200, 0)
+        case("reload", ring + km + [(tk + 100, "press", "YES")], tk + 500, 10000)
+        ev, t2 = pattern(20, (0, 1, 4))
+        for i in (0, 1):
+            x, t2 = smpl(t2, i, lop=(i == 1))
+            ev += x
+        ev += [(t2, "press", "PLAY")]
+        mute = [(t2 + 200, "press", "MUTE:12"), (t2 + 202, "press", "BD:4"), (t2 + 400, "press", "MUTE:12"), (t2 + 402, "press", "SD:4"),
+                (t2 + 600, "press", "MUTE:12"), (t2 + 602, "press", "BD:4"), (t2 + 603, "press", "SD:4")]
+        case("mute", ev + mute, t2 + 900, 15000)
+        case("stopstart", ev + [(t2 + 200, "press", "STOP"), (t2 + 300, "press", "PLAY"), (t2 + 500, "press", "STOP"),
+                                (t2 + 560, "press", "PLAY")], t2 + 900, 15000)
+        case("kit", ev + [(t2 + 300, "press", "BANK_A:200M"), (t2 + 350, "press", "T2")], t2 + 900, 15000)
+        walk, tw = walk_list(40, UI["downs"]["plaits"])            # BD (the slot OFF) to PLAITS and trigged: a Sidecar voice
+        back, tb = walk_list(tw + 150, UI["downs"]["plaits"])      # back up the list to its stock machine
+        back = [(a, k, "UP" if v == "DOWN" else v) for a, k, v in back]
+        x, t3 = smpl(tb + 50, 0)                                    # then the slot filled and a trig
+        case("unplaits", walk + [(tw + 50, "press", "BD")] + back + x + [(t3, "press", "BD")], t3 + 300, 8000)
+    finally:
+        OBJ = own
 
 
 
