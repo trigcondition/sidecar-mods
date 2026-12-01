@@ -76,7 +76,12 @@ dtboot "$FW" --load "$TMP/cold.snap" --card "$CARD" --instr $((END-4400))M --eve
 # fractional clock broke those windows (rui frame). Until 2026-12-01 it was taken at a fixed instruction count, wherever the tick was: a build that changes
 # the boot's timing (the idle sample skip) moved the tick against every test's key and knob times, and tests with no
 # margin for that failed on one build's base and passed on the next (ms padword, pm morph_timeout, sfu ext, rui pass,
-# md's knob checks, us old16, sq fillqueue / mode, sp prints). US_BASE_NOTICK=1: the old base, at ${END}M.
+# md's knob checks, us old16, sq fillqueue / mode, sp prints).
+# NOT THE DEFAULT (2026-12-01): on the 0.5.3 candidate the aligned base fixed seven of those nine and broke others
+# (us dspmod, us taglock, sfx dirtysnd, sfu enum / typelist: their own key and nudge timings; frz: its status rows
+# assume a base at a multiple of 100 M). Each build's own timing during a test matters as much as the base's phase,
+# so the suites stay on the fixed base at ${END}M, where the failing set is the known one. US_BASE_TICK=1: the
+# aligned base (tests with margin should pass on both).
 clock_of() { python3 - "$TMP/log" <<'PY'
 import re, sys
 t = open(sys.argv[1]).read()
@@ -84,10 +89,10 @@ c = int(re.search(r"restored .* at clock (\d+)", t).group(1)) + int(re.search(r"
 print(c)
 PY
 }
-if [ -n "$US_BASE_NOTICK" ]; then
+if [ -z "$US_BASE_TICK" ]; then
   cp "$TMP/end.snap" "$SNAP"
   echo "{\"clock\": $END}" > sections/us_$TAG.json
-  echo "base: $EMU/$SNAP at ${END}M (no tick alignment)"
+  echo "base: $EMU/$SNAP at ${END}M"
 else
   TICK=0x400a2bee
   dtboot "$FW" --load "$TMP/end.snap" --card "$CARD" --instr 40M --every 100000M --break ${TICK#0x} --save "$TMP/tick.snap"
