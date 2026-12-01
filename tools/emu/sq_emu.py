@@ -336,7 +336,9 @@ def t_mode(e):
           ([0, 1] in [a for _, a in reps(r, 6)]), reps(r))
     check("mode: 31 T1 down / up, T5, PAGE down / up, FUNC down / up",
           k == [(0x00, 1), (0x00, 0), (0x04, 1), (0x04, 0), (0x84, 1), (0x84, 0), (0x80, 1), (0x80, 0)], k)
-    check("mode: 32 encoder A +6 while T1 is held", encs(r) == [(0, 6)], encs(r))
+    # (three detents 5 ms apart: one 32 when they fall in one UI tick, two when a tick falls between them)
+    check("mode: 32 encoder A +6 while T1 is held (in one or two messages)", 1 <= len(encs(r)) <= 2 and
+          all(en == 0 for en, _ in encs(r)) and sum(d for _, d in encs(r)) == 6, encs(r))
     lv = e.leds(r["snap"])
     check("mode: T1..T8 red 0x0F, T9..T16 white 0x6F (the host's 34)",
           all(lv[i] == [0x0F] * 4 for i in range(8)) and all(lv[i] == [0x6F] * 4 for i in range(8, 16)),

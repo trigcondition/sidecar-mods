@@ -197,7 +197,8 @@ def t_padword(e):
         ("lfo_A", pg("LFO"), 0, (0, 5)), ("lfo_D", pg("LFO"), 3, (0, 4)), ("lfo_H", pg("LFO"), 7, (0, 8)),
         ("sd_fltr_E", sd("FLTR"), 4, (1, 30)),
         ("amp2_A", [(20, "press", "AMP"), (60, "press", "AMP")], 0, None),   # 0029's AMPLITUDE 2 (SFX1 send)
-        ("fltr_E_func", [(20, "press", "FLTR"), (60, "press", "FUNC", 300)], 4, (0, 30)),
+        ("fltr_E_func", [(20, "press", "FLTR"), (130, "press", "FUNC", 300)], 4, (0, 30)),   # (FUNC two UI ticks after
+        # FLTR: 40 ms after it the two could land in one tick, and the turn then never reached the page: base phase)
         ("trig_A", pg("TRIG"), 0, None), ("trig_B", pg("TRIG"), 1, None), ("trig_E", pg("TRIG"), 4, None),
         # FX alone: the FX track's first page (DELAY); FX then SRC: SRC's second press, 0029's SEND FX 1 (no Rytm word)
         ("fx_dly_A", [(20, "press", "FX")], 0, (12, 9)), ("fx_dly_H", [(20, "press", "FX")], 7, (12, 16)),
