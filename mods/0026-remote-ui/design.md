@@ -3078,7 +3078,7 @@ behaviour of `ls_dsps`; no timed retry); `commits == sv.base` as "the host drew 
 lock: `bk_emu.py tblbnodraw` (the non-drawing close, a re-hello, a new announce, the list opens again).
 
 Tests (OS 1.74): `bk_emu.py tblblist tblbbrowse tblblock tblbold tblbguard tblbcover`, `sv_emu.py tblbview` (the view ends with
-the list: YES, NO, another knob, FLTR; none without the announce), `rui_emu.py rehello` (caps2 = 63 since morph v2; 49 before), `bk_emu.py tblbgate` (the announce ends at a re-hello and at a port drop), `tblbnodraw` (a host that announces but draws nothing, or is silent: knob E is the banked step).
+the list: YES, NO, another knob, FLTR; none without the announce), `rui_emu.py rehello` (caps2 = 127 since the DIRTY bit 6, 63 since morph v2; 49 before), `bk_emu.py tblbgate` (the announce ends at a re-hello and at a port drop), `tblbnodraw` (a host that announces but draws nothing, or is silent: knob E is the banked step).
 ## ms-mute: the QUICK PERF mute in the 0E flags (morph v2 P2 Task 8, emulator only)
 
 FUNC + QUICK PERF mutes the macros on the knob: the toggle at 0x400a6de8 (1.74; `move.l d2,a0@(2495)`) flips the
@@ -3346,3 +3346,42 @@ Every max under 100 us (15 % of the 667 us block). 128 parts (the slots full of 
 much again as 128 plain entries: mean 74.5 us (11 %). The first P3 build (mv5) measured 41.9 us mean for 128 plain
 entries and 117.6 us for the timeout fade: -Os stopped inlining `pmo_step` and the part check sat in the entries' loop;
 mv8 inlines it (`always_inline`) and gives the parts their own pass.
+## hook-throttle: per-block cost
+
+The UI-lag study (12 tracks of 16ths, link up; mods/0025-sendfx-report/design.md "hook-throttle" for the method and the
+0025 change, which is the main one) measured each per-block / per-trig hook by reverting it to stock bytes. 0026's:
+pm's S-pre / S-post 0.12 M instructions a second (idle path already short; unchanged), `rui_render_in` (freeze probe,
+QUICK PERF) 0.08 M (unchanged), `pin_frame` 0.04 M, the UART8 writer 0.03 M, `sq_fire` / `sq_end` / `pmo_vel` < 0.01 M.
+Changed here, behaviour identical: `pin_frame` reads DTCN0 (a peripheral read, slow on the device) only once the frame
+is worked on, after the two early returns that every block of a Rytm without a pinned track takes; `pin`'s timing
+statistic covers the same work.
+
+## 2D 0B DIRTY only when wanted (2E flags bit 3)
+
+The pattern-dirty walk (dk_poll: 4 KB of the active pattern a UI tick, a pass in 1.05 s) runs only while the host wants
+the 0Bs: the host's 2E flags bit 3 set means none wanted (the Sidecar's touch view not fetching the pattern, no pattern
+write running: sidecar-firmware core/seq/seq.cpp, sim/protocol.py SEQ_MASK_NODIRTY), and then there is no walk at all.
+Bit 3 clear - wanted, or an older host that never sets it - the walk as before. Wanted again: a fresh pass (edits made
+meanwhile were never summed), and one 0B when that first pass has summed every chunk (`dk_arm`, about 1.05 s, 21 UI
+ticks; longer when the UI task starves), not at once. Why at the pass's end (review of trigcondition/sidecar-firmware#67):
+an edit without its own 0A (a p-lock, a parameter change) in a chunk the fresh pass has not reached yet changes no sum
+the walk knows, so it would raise no 0B at all; a host that read the pattern at the first 0B, and a FILL started then,
+could write over it and still verify. The host reads after the end-of-pass 0B instead (its patwrite waits for it in
+kArming); every edit after it is in a summed chunk and raises a 0B. While armed, every other 0B (an edit report's, a
+pattern switch's) waits and goes as that one, so the first 0B after the host turns them on is always the pass's end; a
+pattern switch during the pass restarts the pass (its 2D 02 as before). Turned off again while armed: nothing held, as
+before. sq_forget (a hello, the port down): wanted, no 0B owed (an older host's behaviour: the walk
+never stopped). The edit reports (2D 0A) do not depend on it. Why: on a CPU-starved Rytm (12 tracks playing, scene edit)
+the walk, 85 KB every 21 ticks, was 0026's largest UI-task cost. The host's exact rule (sidecar-firmware
+docs/SEQUENCER.md, "When the host wants the DIRTYs"): wanted while its pattern mirror fetches (the touch view's PAT or
+VOICE page, a fetch asked for) or a pattern write runs (FILL's fills and undo: from the start to the end of the job,
+its arming, read, edit guard, the write's own two 0Bs and the verify); not wanted otherwise. Tests: sq_emu.py dirty (not wanted: a trig placed, no
+0B, the done mask 0; wanted again: no 0B within 0.5 s, then exactly one 0B after the first pass, and the walk on; the
+older host's runs before it: always on).
+
+**The hello's caps2 bit 6 (64)** says this build has the rule above (review of trigcondition/sidecar-firmware#67). An older
+Rytm (0.5.2's mods and before) ignores bit 3, walks on and sends no end-of-pass 0B, so a host that set the bit for it
+would hold every FILL / CLEAR / UNDO for its 2.5 s fallback. The host sends bit 3, and waits for that 0B, only when the
+hello has bit 6; for any other Rytm DIRTY stays on as before. The hello's caps2 is 127 now (bits 0..6), and the caps
+byte was full already (127, bit 6 being param modulation): a later feature needs another byte. Test: rui_emu.py
+`rehello` (the port-up hellos say caps2 127); the host's side is in sidecar-firmware core/tests (test_seq, test_lockfill).
