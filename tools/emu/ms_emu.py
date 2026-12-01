@@ -221,6 +221,7 @@ def t_padword(e):
             at = max(x[0] for x in pre) + later
             p = pad_at(e, f"pad_{nm}_{later}", pre + [(at, "turn", f"{enc}:-8", 10, 10)], at + 400)
             if p is not None:
+                print(f"    {nm}: reached with the turn {later} ms after the last key (not at 60{', 140' if later == 240 else ''})")
                 break
         if p is None:
             check(f"padword {nm}: param_apply_delta reached (+0x1c)", False, "no break")
