@@ -197,9 +197,8 @@ def t_padword(e):
         ("lfo_A", pg("LFO"), 0, (0, 5)), ("lfo_D", pg("LFO"), 3, (0, 4)), ("lfo_H", pg("LFO"), 7, (0, 8)),
         ("sd_fltr_E", sd("FLTR"), 4, (1, 30)),
         ("amp2_A", [(20, "press", "AMP"), (60, "press", "AMP")], 0, None),   # 0029's AMPLITUDE 2 (SFX1 send)
-        ("fltr_E_func", [(20, "press", "FLTR"), (60, "press", "FUNC", 300)], 4, (0, 30)),   # (depends on the base's
-        # phase against the UI tick: passes on bases about 8 M after a tick, not 0..6 M after; FUNC two ticks after
-        # FLTR did not change that (2026-12-01). Not traced: with FUNC held the turn may not pass +0x1c at all)
+        ("fltr_E_func", [(20, "press", "FLTR"), (60, "press", "FUNC", 500)], 4, (0, 30)),   # (FUNC held through the
+        # three tries below)
         ("trig_A", pg("TRIG"), 0, None), ("trig_B", pg("TRIG"), 1, None), ("trig_E", pg("TRIG"), 4, None),
         # FX alone: the FX track's first page (DELAY); FX then SRC: SRC's second press, 0029's SEND FX 1 (no Rytm word)
         ("fx_dly_A", [(20, "press", "FX")], 0, (12, 9)), ("fx_dly_H", [(20, "press", "FX")], 7, (12, 16)),
@@ -215,6 +214,14 @@ def t_padword(e):
             continue
         at = max(x[0] for x in pre) + 60
         p = pad_at(e, f"pad_{nm}", pre + [(at, "turn", f"{enc}:-8", 10, 10)], at + 400)
+        for later in (140, 240) if p is None and nm.endswith("_func") else ():
+            # With FUNC held a turn of 10 detents reaches param_apply_delta once or not at all, by when it starts
+            # against the UI tick [measured 2026-12-01, the same on 0.5.2: one call for a turn 60 or 140 ms after
+            # FUNC, none 240 ms after; on 0.5.3 none, none, one]. So the turn is tried at three times.
+            at = max(x[0] for x in pre) + later
+            p = pad_at(e, f"pad_{nm}_{later}", pre + [(at, "turn", f"{enc}:-8", 10, 10)], at + 400)
+            if p is not None:
+                break
         if p is None:
             check(f"padword {nm}: param_apply_delta reached (+0x1c)", False, "no break")
             continue
