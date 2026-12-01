@@ -2055,11 +2055,17 @@ def t_smpstate(e):
     for nm, ev, t, pk in cases:
         pre = e.run(f"smpst-{nm}-pre", t, ev, save=True, extra=pk)
         st = {}
-        for mode in ("on", "off"):   # 60M = 450 blocks, then to the next audio interrupt's entry
-            s = e.run(f"smpst-{nm}-{mode}", 62, [], save=True, snap=pre, start=e.clock + t,
-                      extra=idle_off(mode == "off") + ["--break", f"{AUDIO_ISR:x}", "--break-after", f"{e.clock + t + 60}M"])
+        p0 = (audio_state(e, pre)["blk"], idle_line(e, pre)[3])
+        for mode in ("on", "off"):   # 60M = 450 blocks, then (a second run) to the next audio interrupt's entry.
+            # (Until 2026-12-01 this was one run with --break-after: dtboot applies that before it loads the snapshot,
+            # so both runs stopped at the first interrupt, under a block in, and the compare said nothing.)
+            mid = e.run(f"smpst-{nm}-{mode}-run", 60, [], save=True, snap=pre, start=e.clock + t, extra=idle_off(mode == "off"))
+            s = e.run(f"smpst-{nm}-{mode}", 2, [], save=True, snap=mid, start=e.clock + t + 60, extra=["--break", f"{AUDIO_ISR:x}"])
             st[mode] = audio_state(e, s)
             st[mode]["idle"] = idle_line(e, s)
+        ck(f"smpstate {nm}: the runs are 440 or more blocks long, and the skip took 400 or more voice-blocks in the one "
+           "and none in the other", st["on"]["blk"] - p0[0] >= 440 and st["on"]["idle"][3] - p0[1] >= 400 and
+           st["off"]["idle"][3] == p0[1], (st["on"]["blk"] - p0[0], st["on"]["idle"][3] - p0[1], st["off"]["idle"][3] - p0[1]))
         a, b = st["on"], st["off"]
         bad = [k for k in ("rec", "s", "mix") if a[k] != b[k]]
         dv = [v for v in range(8) if a["rec"][92 * v:92 * v + 92] != b["rec"][92 * v:92 * v + 92]]
