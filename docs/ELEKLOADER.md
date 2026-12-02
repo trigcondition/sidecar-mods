@@ -4,7 +4,7 @@ The Sidecar's mods for the Analog Rytm MKII come as an [elekloader](https://gith
 build your own firmware file from it in the web page at <https://irpina.github.io/elekloader/>, on your own computer,
 from the stock OS file you download from Elektron. Then you flash that file like any OS update.
 
-The Rytm firmware 0.5.2 is built for **OS 1.74 only** (the OS Elektron offers now): there is no 0.5.2 build for
+The Rytm firmware 0.5.3 is built for **OS 1.74 only** (the OS Elektron offers now): there is no 0.5.3 build for
 OS 1.73. A Rytm on OS 1.73 needs Elektron's stock OS 1.74 first (below, "From 1.73 to 1.74"). elekloader refuses a
 module made for another OS. The 0.4.4 release still has builds for both OSes. Read the whole page once before you
 start, the recovery section included.
@@ -15,7 +15,7 @@ start, the recovery section included.
 |---|---|---|
 | `Analog-Rytm_MKII_OS1.74.syx` | the stock OS 1.74, in Elektron's `Analog-Rytm_MKII_OS1.74_dist.zip` | `cb0f99d620edde994fb860c0e79cc2464e427d06882828cfdfb00fc53700e123` |
 | `core-0.1-os1.74.elemod` | elekloader's core-ar2 0.1 for OS 1.74: the boot copier and hook bus every elekloader mod builds on | `89c00065e8f83ce839978c45a32200e09879682b8b95cbff0bdb71ca09dc3c8a` |
-| `rytm-sidecar-0.5.2-os1.74.elemod` | the Sidecar mods, all in one module, for OS 1.74 | `105391f18f6cd548a94d0c2ea65f3177a804f4b20ec3dfa2c7eecd0f03ad6600` |
+| `rytm-sidecar-0.5.3-os1.74.elemod` | the Sidecar mods, all in one module, for OS 1.74 | `283261f853637d72621469d1331d03808e73595482a68602d1442649f7210537` |
 
 The two `.elemod` files are published together, with `SHA256SUMS`, `LICENSE`, `NOTICE`, `TOOLCHAIN.txt` and the
 source of elekloader's parts (`elekloader-13fa795-core-ar2-src.tar.gz`, `elekloader-2bcafa1-src.tar.gz`). Check both
@@ -45,7 +45,7 @@ and they call each other at fixed addresses.
 
 1. Open <https://irpina.github.io/elekloader/>.
 2. Choose your stock firmware: `Analog-Rytm_MKII_OS1.74.syx`. The page knows it by its hash.
-3. Add your own mods: `core-0.1-os1.74.elemod` and `rytm-sidecar-0.5.2-os1.74.elemod`. Use our core file, not
+3. Add your own mods: `core-0.1-os1.74.elemod` and `rytm-sidecar-0.5.3-os1.74.elemod`. Use our core file, not
    one the page lists: the page's Rytm cores are newer ones (0.3 and up), which keep mod storage where the Sidecar keeps
    its settings, and are refused (below).
 4. Tick `rytm-sidecar`. Ticking it ticks the core it requires. The check should say there are no conflicts.
@@ -55,7 +55,7 @@ and they call each other at fixed addresses.
    VERSION CHECK (`docs/FLASHING.md`, "Downgrades"), so either route, USB or the STARTUP menu, may refuse it.
 6. Build, and download the `.syx`. Its sha256, as built from this branch, with version 1.74
 :
-   `2e4ffe079b3723c26ece4406d85c8ff94045020dcaff5f99f849dd1d1b4d1966`.
+   `13d04dfb1bdb460ea1bb29365e1cf13b9fe908219a9b33d1ae48e7dfdb23f4b7`.
 
    If yours differs, do not flash it: see the next section.
 
@@ -71,7 +71,7 @@ build with the command line at the pinned commit instead:
     git clone https://github.com/irpina/elekloader && cd elekloader
     git checkout 2bcafa17c5ebd9a00f33b0e74d6993f37ab18266
     python3 -m elekloader.patch --stock Analog-Rytm_MKII_OS1.74.syx --mod core-0.1-os1.74.elemod \
-        --mod rytm-sidecar-0.5.2-os1.74.elemod --out sidecar.syx --version 1.74
+        --mod rytm-sidecar-0.5.3-os1.74.elemod --out sidecar.syx --version 1.74
 
 and check that `sidecar.syx` has the sha256 above.
 
@@ -122,7 +122,7 @@ your own copy of the 1.73 file if you want to go back to it.
   the same bytes the Sidecar mods already keep their own settings in (0013/0021: the sound's spare bytes; 0025: kit
   FX words 38..41). Both would overwrite each other's settings, silently. The module says so in a way elekloader
   enforces: it claims the first two bytes of each of core 0.2's storage hooks (without changing them), so elekloader
-  refuses the build with *"rytm-sidecar 0.5.2 site ... and core 0.2 site ... overlap"*. The format has no way to say
+  refuses the build with *"rytm-sidecar 0.5.3 site ... and core 0.2 site ... overlap"*. The format has no way to say
   "core 0.1 only" directly (`resources.core` is a minimum). If you see that message, you ticked a newer core: untick
   it and tick `core-0.1.elemod`. The guard has limits: it catches core 0.2's own storage hooks, at those addresses,
   under today's elekloader, whose overlap check counts any shared byte (on 1.74 the cores 0.2 to 0.6 hook the same
@@ -134,11 +134,14 @@ your own copy of the 1.73 file if you want to go back to it.
 
 ## Status
 
-0.5.2 (`rytm-sidecar-0.5.2-os1.74.elemod`, sha256 `105391f18f6cd548a94d0c2ea65f3177a804f4b20ec3dfa2c7eecd0f03ad6600`; OS 1.74) is 0.5.1.1 plus the Rytm side of MORPH, the
-full effect names and further SEND FX pages, the WAVETABLE labels and the re-hello. It has passed the full emulator suites
-(OS 1.74; all ok but stock's own UP+RECORD / UP+PLAY CLASH pair; one run of the polymenu check failed under load and
-passed alone), the sample-skip checks (447 of 447) and flash rehearsals 9/9 three ways (stock 1.74 to 0.5.2 and back, and
-from 0.5.1.1), and it has run on a real Rytm since 2026-11-26, tested by the maintainer with the Sidecar 0.5.2 Pi build.
+0.5.3 (`rytm-sidecar-0.5.3-os1.74.elemod`, sha256 `283261f853637d72621469d1331d03808e73595482a68602d1442649f7210537`; OS 1.74) is 0.5.2 plus the lag fix
+for heavy projects, the quiet until a Sidecar says hello and the stock USB queue guard. It has passed the full emulator suites
+(OS 1.74; all ok but the known ones: stock's own UP+RECORD / UP+PLAY CLASH pair and three timing checks that pass on a
+tick-aligned base) and flash rehearsals 9/9 in all four directions (stock 1.74 to 0.5.3 and back, 0.5.2 to 0.5.3 and back).
+It has run on a real Rytm with the Sidecar 0.5.3 Pi build, and heavy projects were tried with and without a Sidecar attached.
+
+0.5.2 (`rytm-sidecar-0.5.2-os1.74.elemod`, sha256 `105391f18f6cd548a94d0c2ea65f3177a804f4b20ec3dfa2c7eecd0f03ad6600`; OS 1.74) was 0.5.1.1 plus the Rytm side of MORPH, the
+full effect names and further SEND FX pages, the WAVETABLE labels and the re-hello.
 
 0.5.1.1 (`rytm-sidecar-0.5.1.1-os1.74.elemod`, sha256 `01b71f88ffe257d7efd00d82c7f3017117693e432d0dce3961ad752e488d6844`; OS 1.74) is 0.5.0 plus two fixes: the stock sample player skips the voices under a Sidecar
 machine, and the SMPL key never shows the waveform sub-page of a Sidecar machine. It has passed the emulator suites
@@ -150,7 +153,7 @@ builds since 2026-11-04 (0.4.0, then 0.4.4), and flashing back and forth between
 
 ## Source and licence
 
-The mods are GPL-2.0-or-later (`LICENSE`, `NOTICE`). The source of this release is the tag `v0.5.2` of
+The mods are GPL-2.0-or-later (`LICENSE`, `NOTICE`). The source of this release is the tag `v0.5.3` of
 <https://github.com/trigcondition/sidecar-mods>: `make setup` then
 `make release OS=1.74` builds the 1.74 `.elemod` files from it (the tree no longer builds a 1.73 release), byte for byte with the toolchain in `TOOLCHAIN.txt` (GNU
 binutils 2.47 `m68k-elf-as`, Python 3.14; another assembler version may give other bytes). `NOTICE` names the exact
