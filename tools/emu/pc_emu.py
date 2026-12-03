@@ -21,6 +21,8 @@ import os
 import re
 import subprocess
 import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sidecar_host as SH   # noqa: E402  (0.5.3: the host speaks)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EMU = os.environ.get("RYTM_EMU", os.path.join(os.path.dirname(ROOT), "rytm-emu"))
@@ -66,7 +68,7 @@ class Emu:
         cmd += ["--card", cold_card] if cold_card else ["--load", snap[0], "--card", self.card]
         cmd += ["--instr", f"{ms // 5}M", "--every", "100000M", "--save", save]
         if usb:
-            cmd += ["--usb-host", "--usb-midi-real"]
+            cmd += ["--usb-host", "--usb-midi-real", *SH.args(start, ms / 5)]
         if cold_card:
             for p in DIALOGS:
                 cmd += ["--press", p]

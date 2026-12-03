@@ -6533,6 +6533,41 @@ entry  = "sfx_hook"
 rejoin = 0x401213aa
 elek_size = 10        # in elekloader's area: the jmp site covers the whole span (+ 2 nops)
 
+# The dirty gate (0025 design.md "The dirty gate"): the three stock routines that write the reported words of the trig
+# array each mark the track in the gate (hook_gate + 8) before they write. Each site is 6 B of two whole instructions,
+# nothing pc-relative, re-emitted by its stub; no branch lands inside one [code, 1.73 and 1.74].
+# The trig array's only block copy (src, track), its entry: `lea -16(%sp),%sp; moveq #12,%d0`. Every kit load,
+# reload, paste, sound load and the trig loop's kit and sound-lock copies end here.
+[[detour]]
+owner  = "0025-sendfx-report"
+addr   = 0x4011da62
+size   = 6
+expect_len = 6
+expect_sha256 = "b629a72ea64dbd66e20af23de0b811fc379074c0195c598356516633d83bc971"
+entry  = "sfx_copy_det"
+rejoin = 0x4011da68
+
+# The trig loop's p-lock overlay, per lock record (loop 0x40120960..0x401209b8): `move.w (%a0),%d6; move.w 4(%a0),%d4`.
+# The loop branches back to 0x40120960, before the site.
+[[detour]]
+owner  = "0025-sendfx-report"
+addr   = 0x40120968
+size   = 6
+expect_len = 6
+expect_sha256 = "a037881271c306709f58bc01b116af48199400e0571c6a1e4e413e3d2e61fb91"
+entry  = "sfx_lock_det"
+rejoin = 0x4012096e
+
+# The knob word writer (value, track, index), its entry: `move.l 8(%sp),%d0; moveq #42,%d1`. A knob, a CC, an NRPN.
+[[detour]]
+owner  = "0025-sendfx-report"
+addr   = 0x4011f3fa
+size   = 6
+expect_len = 6
+expect_sha256 = "b1c04ef90a4771a05cfac08a581fec4dee19d392ba57574b6c6be6f88c9d655f"
+entry  = "sfx_knob_det"
+rejoin = 0x4011f400
+
 # ---------------------------------------------------------------- 0021-ext: the sound tag out of sound index 0
 # (2026-10-16; rytm-teensy docs/superpowers/specs/2026-10-16-sidecar-send-fx-storage.md). Sound index 0 is the
 # Sidecar's SEND FX 1/2 on every track; the tag moves to the sound's spare bytes +0x6e/+0x6f (live) and stored slot
@@ -6684,6 +6719,19 @@ addr    = 0x401b9e5c
 size    = 8
 section = ".ruim"
 note    = "cave23's free tail after 0029's mailbox: the 8 B mailbox 0022's router (rui=1) calls with the remote UI's 0x30..0x3F; written at run time, nothing at build. 0x401b9e64..0x401b9e6a (6 B): 0030-fx-in's switch."
+
+# Stock's USB request-queue add (0x40005a00), its append: `movea.l 0x402d7390,%a1` (the tail; 6 B), then
+# `move.l %a0,0x402d7390; move.l %a0,52(%a1)`. After stock's port reset (0x40005c3c: head 0x402d7394 and tail
+# 0x402d7390 both 0) an append finds the tail 0 and writes 52(0) (host brown-out, frz gone). usbq_link appends as stock,
+# starts the list when the tail is 0, and rejoins 0x40005aba (past the link store). Not the audio interrupt.
+[[detour]]
+owner     = "0026-remote-ui"
+addr      = 0x40005aaa
+size      = 6
+expect_len = 6
+expect_sha256 = "d840a6ed2f3ac90cf70a4310131c6a7919b1a286293f0b37348e1508c1caed37"
+entry     = "usbq_link"
+rejoin    = 0x40005aba
 
 # 1026: the trig keys' LEDs (34). The UART8 (panel) writer's entry, `lea %sp@(-12),%sp; movem.l %d2-%d4,%sp@`: every
 # byte for the panel MCU passes it (tiles and selectors a byte or a few at a time [code]). rui_uart_det follows the
@@ -7233,6 +7281,24 @@ expect_len = 6
 expect_sha256 = "5cb2061dc8e4b71f74f2b6b6ddf6db701a4167e0047a6e5fced6fac9948bc766"
 entry     = "ms_knob_det"
 rejoin    = 0x4003a602
+
+# Per-block gates (0026 design.md "Per-block gates"): the panel receiver's exit for a finished message
+# (fn.panel_receiver 0x40082084, the panel UART's interrupt), `moveq #1,%d6; move.b %d6,<panel_rx_idle>` (8 B; every
+# message case branches to its first byte, a header byte leaves by 0x400824c4 and passes it by; nothing branches into
+# 0x400824be..0x400824c3 [code, 1.73 and 1.74]). By then the message's data is stored (the QUICK PERF pot's position
+# by the kind-4 case at 0x40082184, a key's state by the button driver), so rin_panel_det re-emits the pair, sets
+# its panel byte and rui_render_in's gate byte (hook_gate + 4, + 2) and rejoins the epilogue at 0x400824c4, which restores d6: the audio
+# block that follows reports the pot or FUNC as before the gate. 0031's panel_rx (the receiver's entry) is 8 B at
+# 0x40082084: no overlap.
+[[detour]]
+owner     = "0026-remote-ui"
+addr      = 0x400824bc
+size      = 6
+expect_len = 8
+expect_sha256 = "f81a0639db8e0ef56ee424b75715bc796f4d80bed25b163f6aa58a2f1839b393"
+entry     = "rin_panel_det"
+rejoin    = 0x400824c4
+elek_size = 8
 
 # pm (0.5.0): the trig velocity. trig_fire where the velocity is final, `movel %sp@(60),%d0; addal %a2,%a3` (6 B,
 # nothing pc-relative); the track at 92(sp), the step's own velocity << 8 at 72(sp) (-1: none) [code]. pmo_vel_det:

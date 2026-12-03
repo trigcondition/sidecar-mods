@@ -148,3 +148,9 @@ NO ANSWER, a SONG dump fail). A stock dump gives the MIDI mutex back between its
 - Test: `fxin_emu.py <tag> dumpcut`: eight pattern dumps asked at once while BD's pan changes every 4 M (a 50 due at
   every tick): every answer whole, the 50s due during the transfer sent after it, and a 26 7F
   asked during the transfer answered (27). Fails on the baseline (2 of 8 cut by `F0 7D 52 54 50`), OS 1.73 and 1.74.
+
+## 0.5.3 quiet
+
+While 0026's `rui_quiet` is 1 (no Sidecar host has spoken on the USB link: the port down, or 10 s after the port came up
+with no host message; mods/0026-remote-ui/design.md "0.5.3 quiet") this mod's sends are held: see that section for which
+helper does what. Tests: `sfx_emu.py quiet quietwake quietback`.

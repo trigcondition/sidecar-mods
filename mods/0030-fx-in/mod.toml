@@ -40,4 +40,5 @@ subscribe = [{ event = "ev_tick", fn = "fxin_tick", order = 75 }]
 shared = false
 symbols = ["fx_return_gain_pre", "fx_return_gain_post", "fx_delay_out", "fx_reverb_out", "ob_in_write", "lfo_track_array"]
 # its switch is written by 0022's router (fxin=1) on a host 26; elekloader's `requires` (with what build.py finds in the bytes; tools/build.py cross_refs)
-mods = ["0022-looper"]
+mods = ["0022-looper", "0026-remote-ui"]
+# 0.5.3: 0026's rui_quiet gates try_send (0026 design.md "0.5.3 quiet")

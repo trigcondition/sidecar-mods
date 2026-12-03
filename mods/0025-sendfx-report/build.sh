@@ -1,6 +1,6 @@
 #!/bin/bash
 # Regenerate stub.s from sfx.c (needs m68k-elf-gcc), as 0021-ext and 0024-ob-mix do.
-# P_RR and P_MAXB are read by the assembler (the build's params rr and maxb).
+# P_MAXB is read by the assembler (the build's param maxb).
 set -e
 cd "$(dirname "$0")"
 m68k-elf-gcc -mcpu=5475 -msoft-float -Os -ffreestanding -fno-builtin -fomit-frame-pointer -fno-tree-loop-distribute-patterns -S sfx.c -o sfx.s.tmp

@@ -1276,7 +1276,60 @@ def t_morph_cost(e):
           d[1]["used"] == 128 and mean < 80 and mx < 100, (d[1]["used"], round(mean, 1), round(mx, 1)))
 
 
-TESTS = dict(caps=t_caps, offset=t_offset, ramp=t_ramp, stack=t_stack, override=t_override,
+BLK_COUNT = 0x419ca2ac          # the OS's audio block counter (1500 a second; re/symbols.toml audio_block_count)
+
+
+def gate_byte(e, snap, i):
+    """byte i of the per-block hooks' gate line (0021's hook_gate: 0 ext_smute, 1 PMO, 2 RIN, 3 PIN), None on a build
+    without it"""
+    a = e.syms.get("rytm-sidecar:hook_gate")
+    return None if a is None else e.peek(snap, a + i, 1)[0]
+
+
+def t_gate(e):
+    """The stage S hook's gate (pmo_lfo_det): while pm has nothing to do (no entry, no record queued, no fade, no hello /
+    port drop / kit reload to take) the stub runs the stock LFO call alone: pmo_pre and pmo_post are not entered.
+    A host connected and silent for 4 s: a handful of runs (the hello's), not 6000. One OFFSET: applied by the next
+    audio block as before the gate (the record's push and the effective word's change at most a block apart), the hook
+    then runs every block until the 250 ms timeout's fade has freed the entry, and stops again. 07 STATUS with nothing
+    modulated: answered with flags bit 1 (the hook ran for the request)."""
+    pre, post = e.sym("pmo_pre"), e.sym("pmo_post")
+    cnt = lambda r, a: r["status"][-1][2].get(a, -1) if r["status"] else -1   # noqa: E731
+    k = kit_of(e)
+    r = e.run("gate-idle", 4000, [], script=[], counts=(pre, post))
+    n, m = cnt(r, pre), cnt(r, post)
+    print(f"    a silent host, 4 s: pmo_pre {n}, pmo_post {m}, gate {gate_byte(e, r['snap'], 1)}")
+    check("gate: a host connected and silent, 4 s: pmo_pre entered a few times (the hello's), not every block (6000)",
+          0 <= n <= 8 and m == n, (n, m))
+    check("gate: its gate byte (hook_gate + 1) is 0 at the end", gate_byte(e, r["snap"], 1) == 0, gate_byte(e, r["snap"], 1))
+    g = g_of(0, W_RES)
+    a_rh, a_eff = e.sym("pmo") + PMO_RH, (EFF + 2 * g) & ~3
+    sh = 16 if g % 2 == 0 else 0
+    base = eff(e, os.path.join(R.EMU, e.snap), 0, W_RES)
+    r = e.run("gate-one", T0 + 1000, [], script=[], counts=(pre, post),
+              extra=usb(e.at(T0), off_msg(k, 0, [(0, W_RES, 64)])) + usb(e.at(T0 + 700), stat_msg()) + ["--every", "0.05M"],
+              env=dict(DTBOOT_PEEK=f"{a_rh:x},{a_eff:x},{BLK_COUNT:x}"))
+    rh, ef, bl = (peek_series(r, a) for a in (a_rh, a_eff, BLK_COUNT))
+    i1 = next((i for i, (c, v) in enumerate(rh) if v != rh[0][1]), None)
+    i2 = next((i for i, (c, v) in enumerate(ef) if (v >> sh & 0xffff) != base), None)
+    lat = None if i1 is None or i2 is None or len(bl) <= max(i1, i2) else bl[i2][1] - bl[i1][1]
+    n, m = cnt(r, pre), cnt(r, post)
+    d = pmo(e, r["snap"])
+    print(f"    one OFFSET: record at line {i1}, eff changed at line {i2}: {lat} blocks apart; pmo_pre {n} in all; "
+          f"used {d and d['used']}, timeouts {d and d['timeouts']}, eff {eff(e, r['snap'], 0, W_RES):#x} (base {base:#x})")
+    check("gate: an OFFSET wakes the hook: the effective word changes within a block of the record's push",
+          lat is not None and 0 <= lat <= 1, (i1, i2, lat))
+    check("gate: the hook ran while the entry lived (250 ms + the 32-block fade: about 410 blocks), then stopped",
+          300 <= n <= 600 and m == n, (n, m))
+    check("gate: the timeout's fade freed the entry, the word is the base again, the gate byte is 0",
+          d and d["used"] == 0 and d["timeouts"] == 1 and eff(e, r["snap"], 0, W_RES) == base and
+          gate_byte(e, r["snap"], 1) == 0, (d and (d["used"], d["timeouts"]), gate_byte(e, r["snap"], 1)))
+    st = stats(r)
+    check("gate: 07 STATUS with nothing modulated: one answer, slots 0, flags bit 1 (the hook ran for the request)",
+          len(st) == 1 and st[0][0] == 0 and st[0][6] & 2, st)
+
+
+TESTS = dict(gate=t_gate, caps=t_caps, offset=t_offset, ramp=t_ramp, stack=t_stack, override=t_override,
              override_plock=t_override_plock, scene=t_scene, scene_first=t_scene_first, ovr_ramp=t_ovr_ramp,
              hello_fade=t_hello_fade, rehello_nofade=t_rehello_nofade, portup_fade=t_portup_fade, clear_then=t_clear_then, slots=t_slots, ring_drop=t_ring_drop, lifetime=t_lifetime, kit=t_kit, kitload=t_kitload,
              never_kit=t_never_kit, velocity=t_velocity, vm=t_vm, refuse=t_refuse, full=t_full, status=t_status,

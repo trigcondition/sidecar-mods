@@ -113,7 +113,8 @@ SPLITS = {
         (["variants", "unused", "junopat", "menu", "load", "window", "taglock", "tagname", "untagged", "install",
           "tagkit1", "freshtrig"], 486),
         (["smplpage_u1", "smplayer", "smpvoices", "smpnoise", "smpswitch", "smpseq", "smplong", "smpcpu", "smpref",
-          "smpshared", "smpall"], 552),   # the sample-layer tests (0.5.2): the table missed them, so us ran as one process (2,661 s)
+          "smpshared", "smpall", "mixgate"], 580),   # the sample-layer tests (0.5.2): the table missed them, so us ran as one process (2,661 s)
+        (["smpidle", "smpstate", "smpwav", "smpaudit"], 340),   # the idle sample skip (smpaudit: an audit build, US_AUDIT; else it only says so)
     ],
     "sfu": [
         (["labels", "locks", "pretick", "save", "stock"], 560),   # stock reads save's (and locks') result: same shard
@@ -127,6 +128,9 @@ SPLITS = {
     "sfx": [
         (["fx38", "stock"], 619),   # stock reads fx38's result: same shard (fx38 alone is ~470 s)
         (["nokit", "report", "migrate", "sendlock", "reload", "kitswitch"], 394),
+        (["gate", "sweep", "resend", "dirtyknob", "dirtytrig"], 500),   # 0025's dirty gate
+        (["dirtykm", "dirtykm2", "dirtyfx", "dirtysnd", "dirtyload"], 600),
+        (["quiet", "quietwake", "quietback", "quietlate"], 700),   # 0.5.3 quiet: they share busy()'s cold-booted project
     ],
     "md": [
         (["fresh", "nohost", "kitload", "convert", "hold", "dspold"], 503),
@@ -137,7 +141,7 @@ SPLITS = {
         (["savereload", "fill", "pause", "stock", "rec", "state", "scale", "dirty", "freezeprobe", "trktrig", "trkyes",
           "playmode", "disp", "seqpage", "upcombo", "upseq", "fillwrite", "fillpersist", "fillqueue", "otherplay_live",
           "otherprobe"], 442),
-        (["recleds", "jump", "ticks", "switch", "mode", "solo", "hello", "pin", "pinvel", "edits", "seqedit", "fetch",
+        (["pingate", "recleds", "jump", "ticks", "switch", "mode", "solo", "hello", "pin", "pinvel", "edits", "seqedit", "fetch",
           "fetchrace", "noreload", "yestime", "trkfx", "lockkeys", "yes", "trigkey", "trkpad", "otherplay",
           "otherfm", "bankcopy"], 455),   # (bankcopy's seconds added)
     ],
@@ -170,7 +174,7 @@ ALL_PATHS = ("mods/0000-shared/", "mods/0027-elekloader/", "mods/0028-elek-hello
              "re/os/",   # the OS ports' address maps: every suite runs on a ported tree
              
              "stock/", "tools/build.py", "tools/layout.py", "tools/symbols.py", "Makefile", "tools/emu/us_base.sh",
-             "tools/emu/us_ui.json", "tools/emu/us_window.py", "build/suites/run.sh", "VERSION",
+             "tools/emu/us_ui.json", "tools/emu/us_window.py", "tools/emu/sidecar_host.py", "build/suites/run.sh", "VERSION",
              "re/os/")   # the port's address map: every 1.74 suite runs through it
 
 NONE_PATHS = ("docs/", "re/subsystems/", "re/ghidra/", "tools/comp/", "tools/test_", "tools/cavescan.py",
@@ -383,6 +387,29 @@ def pool(jobs, n, fn):
         t.join()
 
 
+def audit_tag(tag, emu, env, plan):
+    """us smpaudit runs on an audit build of the same sources (0021 idleaudit=1: the idle sample skip audits instead of
+    skipping). Its tag is TAGx: used as it is when its manifest says idleaudit and is not older than TAG's and its base
+    exists; else built here from the tree as it stands (tools/build_rui.sh, tools/emu/us_base.sh: one emulator
+    process, before the suites start), so run the suites on the sources TAG was built from. US_AUDIT=<tag> in the
+    environment names another."""
+    aud = tag + "x"
+    man = lambda t: os.path.join(ROOT, "build", f"manifest_{t}.json")   # noqa: E731
+    try:
+        ok = json.load(open(man(aud)))["params"]["0021-ext"].get("idleaudit") == 1 and \
+            os.path.getmtime(man(aud)) >= os.path.getmtime(man(tag)) and \
+            os.path.exists(os.path.join(emu, "sections", f"us_{aud}.snap"))
+    except (OSError, KeyError, ValueError):
+        ok = False
+    if ok or plan:
+        print(f"us smpaudit: the audit build {aud}" + ("" if ok else " (not there: it would be built first)"))
+        return aud
+    print(f"us smpaudit: building the audit build {aud} (0021-ext:idleaudit=1) and its base", flush=True)
+    subprocess.run([os.path.join(ROOT, "tools", "build_rui.sh"), aud, "--param", "0021-ext:idleaudit=1"], cwd=ROOT, env=env, check=True)
+    subprocess.run([os.path.join(ROOT, "tools", "emu", "us_base.sh"), aud], cwd=ROOT, env=env, check=True)
+    return aud
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("tag")
@@ -432,6 +459,8 @@ def main():
     emu = os.path.expanduser(env0["RYTM_EMU"])
     py = os.path.join(ROOT, ".venv", "bin", "python")
     py = py if os.path.exists(py) else sys.executable
+    if "us" in why and not env0.get("US_AUDIT"):
+        env0["US_AUDIT"] = audit_tag(a.tag, emu, env0, a.plan)
     jobs = []
     for s in why:
         for name, tests, env, est in shards(s, emu, not a.no_shard, notes):
