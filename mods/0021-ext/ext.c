@@ -146,7 +146,13 @@ struct ext_voice {
 __attribute__((section(".exts"))) struct ext_voice ext_state[8];
 #define SGAIN(v) ((volatile int32_t *)(0x80007000u + 8u * (v)))
 #if EXT_SLOTS
-extern volatile uint8_t ext_smute;   /* voices whose sample layer (S) ext_mix_det zeroes before this block's mix */
+/* The per-block hooks' gate line (design.md "Per-block gates"): 16 bytes on a 16-byte boundary (one cache line of the
+   V4e), every byte "this hook has work this block"; 0 = the hook's stub runs the stock code only. Byte 0 is ext_smute
+   (the voices whose sample layer (S) ext_mix_det zeroes before this block's mix); bytes 1..4 are 0026's (its stubs
+   read 1..3: PMO, RIN, PIN; 4 is its panel-message byte); 5, 6 and 8..15 are 0025's dirty gate (the kit last seen,
+   sfx_missed, the marks, the sweep's count); 7 is free. In .usr: zero at every boot. */
+extern volatile uint8_t hook_gate[16];
+#define ext_smute hook_gate[0]
 #endif
 
 static void ext_project(void);
@@ -172,13 +178,18 @@ __attribute__((section(".exto"), noinline)) int usb_free(int n) {
    MIDI_LOCK pends while another task owns the mutex 0x42f67a28 and the sender spins while its ring is full; so the
    port configured (0x413db254 == 1), the ring's room (+64 <= 4091), 4 free requests, then a try-lock (0x4000119c:
    takes it only when free, never pends [code, 1.73]); 1: held (give it with MIDI_UNLOCK), 0: not now. */
+extern volatile uint32_t rui_quiet;   /* 0.5.3: 0026's (design.md "quiet"): no Sidecar host spoke: send nothing */
 __attribute__((section(".us2"), noinline)) int ext_ui_lock(void) {   /* .us2: cave12 is full */
-  if (*(volatile uint32_t *)0x413db254u != 1 || RING_FILL + 64 > 4091 || !usb_free(4)) return 0;
+  if (*(volatile uint32_t *)0x413db254u != 1 || rui_quiet || RING_FILL + 64 > 4091 || !usb_free(4)) return 0;
   return ((int (*)(void *))0x4000119cu)((void *)0x42f67a28u);
 }
 #endif
 
 __attribute__((section(".ext9"), noinline)) static int ext_try_send(const uint8_t *msg, int len) {
+#if EXT_SLOTS   /* 0.5.3 quiet: area builds only (0026 is in them). Dropped as the sender drops it while the port is down: no
+                    stale trig at the wake; the wake's hello sends the 45s again (0026's ar.owed) and the next trig all words */
+  if (rui_quiet) return 1;
+#endif
   if (SENDER_MUTEX != 0 || SYSEX_STATE != 0 || RING_FILL > 3800 || !usb_free(2)) return 0;
   USB_MIDI_SEND(len, msg);
   return 1;
@@ -1427,7 +1438,8 @@ US1 int32_t ext_layer_kept(int32_t vb, int32_t voice) {
    fixed weight, so SGAIN = 0 never muted it. The mixer's call (0x4012122e, `jsr 0x4010ea2c`, its one argument pushed)
    is detoured here: S of every voice ext_render marked this block is zeroed, then the mixer runs and the interrupt
    resumes after the call. The marks are this block's: a voice that leaves a Sidecar machine is not marked again. */
-USR volatile uint8_t ext_smute;
+USR volatile uint8_t hook_gate[16] __attribute__((aligned(16)));   /* [0] = ext_smute; [1..4] 0026's; [5], [6], [8..15]
+                                                                      0025's dirty gate (its design.md) */
 US1 void ext_smute_apply(void) {
   uint32_t m = ext_smute, v, i;
   ext_smute = 0;
@@ -1439,8 +1451,10 @@ __asm__(
     "  .section .us1,\"ax\"\n"
     "  .globl ext_mix_det\n"
     "ext_mix_det:\n"            /* reached by a jmp: (sp) = the mixer's argument */
+    "  tst.b hook_gate\n"       /* the gate: no voice marked this block (ext_smute 0): the mixer alone */
+    "  beq.s 1f\n"
     "  jsr ext_smute_apply\n"   /* d0/d1/a0/a1 only, which the mixer's call clobbers anyway */
-    "  jsr 0x4010ea2c\n"        /* the displaced call, its argument still on the stack */
+    "1:jsr 0x4010ea2c\n"        /* the displaced call, its argument still on the stack */
     "  jmp 0x40121234\n");
 
 /* 0.5.2 sample skip: the stock sample player does no work for those voices. sample_render (0x4011c64c) runs every voice
@@ -1449,28 +1463,229 @@ __asm__(
    output: two detours in its voice loop (voice = 88(sp), record a3 = 0x80005b30 + 92 v), the DMA bookkeeping between
    them still runs (it feeds the next voice). A skipped voice's sample is stopped (+40 = 0, as the stock stop) and its
    filter state (+44, 48 bytes, what a stock start clears) zeroed, and it rejoins at the voice's two movclrl (ACC0 / ACC1
-   cleared, as after every stock voice); its S is not written, ext_smute_apply zeroes it. */
+   cleared, as after every stock voice); its S is not written, ext_smute_apply zeroes it.
+
+   The idle skip (design.md "The idle sample skip"): the same two detours also skip the loops for a stock voice that
+   plays nothing, without changing what stock would compute. A voice is skipped in a block when, at the resampler site,
+   - it is a candidate: nothing plays (+40 = 0: stock feeds it its silence buffer) or it plays the OFF sample (+0 = the
+     data pointer of sample table entry 0, 0x41329e70: 248 frames of zero, what a trig with the slot OFF starts);
+   - its filter state (+44, 12 longs) is all zero;
+   - both held in each of the IDLE_K blocks before (ext_idle[v] counts them; any other block resets it).
+   Then, instead of the resampler's 64 steps: its state as the steps leave it. They add the 64-bit (rate asr 28 : rate
+   << 4) 64 times into (advance : fraction) from (0 : +28), which is (rate asr 22 : rate << 10) added once: +28, +32
+   stored, +4 += advance, and on to the DMA bookkeeping. Instead of the filter and the output stage: the gain target
+   exactly as 0x4011cdf2..0x4011ce4c sets +16 (the owner's level word squared, twice; 0 while its bit is set in the next block's start mask; a
+   quarter of the old one while the ending flag +41 is set and the kit's byte is 0), then the two movclrl. S is not
+   written: it holds the zeros of the last stock block (the filter state was zero and the input zero for IDLE_K
+   blocks), or the zeros ext_smute_apply wrote. A start is set up in the voice before's pass (+40 = 1, +0 = the new
+   sample), ahead of this site, so the block of a trig runs stock's loops again.
+   ext_idle (one 16-byte line, zero at boot): [0..7] the count per voice, [8] the voices skipped this block (the filter
+   site reads it), [9] not 0: the idle skip is off (tests: --poke; the loops run as on 0.5.2), [12..15] a long: the
+   voice-blocks skipped since boot (a meter build reports its step a window).
+   Build param idleaudit=1 (tests only, never a release): nothing is skipped; where the skip would be taken the stock
+   block runs and its results are compared with what the skip would have left: S all zero (ext_aud_bad bit 0), +16 (bit
+   1; not across a start), +28 / +32 / +4 (bit 2), the filter state still zero while the voice stays a candidate (bit
+   3). ext_aud_n counts the audited voice-blocks, ext_aud_bad_n the failed checks. */
+USR volatile uint8_t ext_idle[16] __attribute__((aligned(16)));
 __asm__(
+    "  .set IDLE_K, 4\n"
+    "  .ifne P_IDLEAUDIT\n"
+    "  .section .usr,\"aw\"\n"
+    "  .balign 4\n"
+    "  .globl ext_aud_n, ext_aud_bad_n, ext_aud_bad, ext_aud_p, ext_aud_pend\n"
+    "ext_aud_n: .zero 4\n"
+    "ext_aud_bad_n: .zero 4\n"
+    "ext_aud_bad: .zero 4\n"
+    "ext_aud_p: .zero 128\n"        /* per voice: the fraction, the advance, the position before, the gain: as the skip */
+    "ext_aud_pend: .zero 4\n"       /* (byte 0) the voices whose last block was audited */
+    "  .endif\n"
     "  .section .us1,\"ax\"\n"
-    "  .globl ext_sr_mac\n"
-    "ext_sr_mac:\n"                 /* 0x4011cbae, before the resampler; d0/d1 are free here */
+    "  .globl ext_sr_mac, ext_sr_idle\n"
+    "ext_sr_mac:\n"                 /* 0x4011cbae, before the resampler; d0-d4 / a1 / a2 are free here (the loop's set-up
+                                       loads them), a0 is the loop's sample pointer */
     "  movel %sp@(88),%d1\n"
-    "  mvzb ext_smute,%d0\n"
+    "  mvzb hook_gate,%d0\n"
     "  btst %d1,%d0\n"
-    "  bnes 1f\n"
-    "  movel %a3@(12),%d5\n"        /* the displaced pair */
+    "  bnew 19f\n"
+    "  lea ext_idle,%a1\n"
+    "  tstb %a3@(40)\n"             /* nothing plays, or the OFF sample does */
+    "  beqs 6f\n"
+    "  movel %a3@,%d0\n"
+    "  cmpl 0x41329e70,%d0\n"
+    "  bnes 8f\n"
+    "6:movel %a3@(44),%d0\n"        /* the filter state: 12 longs, all zero */
+    "  orl %a3@(48),%d0\n"
+    "  orl %a3@(52),%d0\n"
+    "  orl %a3@(56),%d0\n"
+    "  orl %a3@(60),%d0\n"
+    "  orl %a3@(64),%d0\n"
+    "  orl %a3@(68),%d0\n"
+    "  orl %a3@(72),%d0\n"
+    "  orl %a3@(76),%d0\n"
+    "  orl %a3@(80),%d0\n"
+    "  orl %a3@(84),%d0\n"
+    "  orl %a3@(88),%d0\n"
+    "  .ifne P_IDLEAUDIT\n"
+    "  bnes 13f\n"
+    "  .else\n"
+    "  bnes 8f\n"
+    "  .endif\n"
+    "  mvzb %a1@(0,%d1:l),%d0\n"    /* so for IDLE_K blocks before this one? */
+    "  moveq #IDLE_K,%d2\n"
+    "  cmpl %d2,%d0\n"
+    "  bccs 9f\n"
+    "  addql #1,%d0\n"
+    "  moveb %d0,%a1@(0,%d1:l)\n"
+    "  bras 5f\n"
+    "  .ifne P_IDLEAUDIT\n"
+    "13:mvzb ext_aud_pend,%d0\n"    /* audit: the state not zero in the block after an audited one */
+    "  btst %d1,%d0\n"
+    "  beqs 8f\n"
+    "  addql #1,ext_aud_bad_n\n"
+    "  moveq #8,%d0\n"
+    "  orl %d0,ext_aud_bad\n"
+    "  .endif\n"
+    "8:clrb %a1@(0,%d1:l)\n"
+    "5:bclr %d1,%a1@(8)\n"
+    "  .ifne P_IDLEAUDIT\n"
+    "  bclr %d1,ext_aud_pend\n"
+    "  .endif\n"
+    "7:movel %a3@(12),%d5\n"        /* the displaced pair */
     "  movel %d5,%d2\n"
     "  jmp 0x4011cbb4\n"
-    "1:jmp 0x4011cc56\n"            /* past the resampler, to the DMA bookkeeping */
-    "  .globl ext_sr_filt\n"
-    "ext_sr_filt:\n"                /* 0x4011ccda, before the filter; d0/d1 are free here */
-    "  movel %sp@(88),%d1\n"
-    "  mvzb ext_smute,%d0\n"
+    "9:\n"
+    "ext_sr_idle:\n"                /* the idle skip's block */
+    "  .ifne P_IDLEAUDIT\n"
+    "  lea ext_aud_p,%a2\n"         /* audit: the block before was audited: its S and its gain */
+    "  movel %d1,%d0\n"
+    "  lsll #4,%d0\n"
+    "  addal %d0,%a2\n"
+    "  mvzb ext_aud_pend,%d0\n"
     "  btst %d1,%d0\n"
-    "  bnes 2f\n"
-    "  lea %a3@(44),%a0\n"          /* the displaced pair */
+    "  beqs 15f\n"
+    "  movel %d1,%d0\n"
+    "  lsll #7,%d0\n"
+    "  addil #0x800067f8,%d0\n"
+    "  moveal %d0,%a1\n"
+    "  moveq #31,%d2\n"
+    "  clrl %d0\n"
+    "16:orl %a1@+,%d0\n"
+    "  subql #1,%d2\n"
+    "  bpls 16b\n"
+    "  tstl %d0\n"
+    "  beqs 17f\n"
+    "  addql #1,ext_aud_bad_n\n"
+    "  moveq #1,%d0\n"
+    "  orl %d0,ext_aud_bad\n"
+    "17:movel 0x80005868,%d0\n"     /* (a start this block: stock's gain is the start's) */
+    "  btst %d1,%d0\n"
+    "  bnes 15f\n"
+    "  movel %a3@(16),%d0\n"
+    "  cmpl %a2@(12),%d0\n"
+    "  beqs 15f\n"
+    "  addql #1,ext_aud_bad_n\n"
+    "  moveq #2,%d0\n"
+    "  orl %d0,ext_aud_bad\n"
+    "15:lea ext_idle,%a1\n"
+    "  .else\n"
+    "  tstb %a1@(9)\n"              /* (tests: the idle skip off) */
+    "  bnes 5b\n"
+    "  addql #1,%a1@(12)\n"         /* the skipped voice-blocks */
+    "  .endif\n"
+    "  bset %d1,%a1@(8)\n"
+    "  movel %a3@(12),%d5\n"        /* the resampler's state step in one: (advance : fraction) += rate << 10 */
+    "  movel %d5,%d2\n"
+    "  moveq #22,%d0\n"
+    "  asrl %d0,%d2\n"
+    "  moveq #10,%d0\n"
+    "  lsll %d0,%d5\n"
+    "  movel %a3@(28),%d3\n"
+    "  moveq #0,%d4\n"
+    "  addl %d5,%d3\n"
+    "  addxl %d2,%d4\n"
+    "  .ifne P_IDLEAUDIT\n"
+    "  movel %d3,%a2@\n"            /* audit: kept for the filter site, stock's loops run */
+    "  movel %d4,%a2@(4)\n"
+    "  movel %a3@(4),%a2@(8)\n"
+    "  braw 7b\n"
+    "  .else\n"
+    "  movel %d3,%a3@(28)\n"
+    "  movel %d4,%a3@(32)\n"
+    "  addl %d4,%a3@(4)\n"
+    "  .endif\n"
+    "1:jmp 0x4011cc56\n"            /* past the resampler, to the DMA bookkeeping */
+    "19:lea ext_idle,%a1\n"         /* a Sidecar voice: its idle count starts again when it is a stock voice (review:
+                                       the count kept its 4 from before; equal to stock either way, now as documented) */
+    "  clrb %a1@(0,%d1:l)\n"
+    "  bras 1b\n"
+    "  .globl ext_sr_filt\n"
+    "ext_sr_filt:\n"                /* 0x4011ccda, before the filter; every data register and a0 / a1 / a2 are free here
+                                       (the filter and the output stage load them) */
+    "  movel %sp@(88),%d1\n"
+    "  mvzb hook_gate,%d0\n"
+    "  btst %d1,%d0\n"
+    "  bnew 2f\n"
+    "  mvzb ext_idle+8,%d0\n"
+    "  btst %d1,%d0\n"
+    "  bnes 10f\n"
+    "18:lea %a3@(44),%a0\n"         /* the displaced pair */
     "  movel %a0,%sp@-\n"
     "  jmp 0x4011cce0\n"
+    "10:\n"
+    "  .ifne P_IDLEAUDIT\n"
+    "  lea ext_aud_p,%a2\n"         /* audit: the resampler's state as stock left it against the one-step form */
+    "  movel %d1,%d0\n"
+    "  lsll #4,%d0\n"
+    "  addal %d0,%a2\n"
+    "  movel %a3@(28),%d0\n"
+    "  cmpl %a2@,%d0\n"
+    "  bnes 19f\n"
+    "  movel %a3@(32),%d0\n"
+    "  cmpl %a2@(4),%d0\n"
+    "  bnes 19f\n"
+    "  addl %a2@(8),%d0\n"
+    "  cmpl %a3@(4),%d0\n"
+    "  beqs 20f\n"
+    "19:addql #1,ext_aud_bad_n\n"
+    "  moveq #4,%d0\n"
+    "  orl %d0,ext_aud_bad\n"
+    "20:\n"
+    "  .endif\n"
+    "  lea 0x40290dd8,%a0\n"        /* the output stage's gain target, as 0x4011cdf2..0x4011ce4c: the voice's owner */
+    "  mvzb %a0@(0,%d1:l),%d0\n"
+    "  addql #1,%d0\n"
+    "  moveq #84,%d2\n"
+    "  mulsl %d2,%d0\n"
+    "  moveal %d0,%a1\n"
+    "  addal #0x8000f776,%a1\n"     /* its effective words */
+    "  movel %a3@(16),%d7\n"
+    "  mvsw %a1@(14),%d5\n"         /* the level */
+    "  tstb %a3@(40)\n"
+    "  beqs 11f\n"
+    "  movel 0x8000586c,%d0\n"      /* playing: 0 while the voice's bit is set here: the next block's start mask (stock
+                                       ramps to 0 in the block before a retrigger; review: not a mute mask) */
+    "  btst %d1,%d0\n"
+    "  seq %d0\n"
+    "  mvsb %d0,%d0\n"
+    "  andl %d0,%d5\n"
+    "11:mulsl %d5,%d5\n"
+    "  addl %d5,%d5\n"
+    "  tstb %a3@(41)\n"             /* ending: a quarter of the old gain a block */
+    "  beqs 12f\n"
+    "  tstb %a1@(12)\n"
+    "  bnes 12f\n"
+    "  movel %d7,%d5\n"
+    "  asrl #2,%d5\n"
+    "12:\n"
+    "  .ifne P_IDLEAUDIT\n"
+    "  movel %d5,%a2@(12)\n"        /* audit: the gain kept for the next block's check, stock's filter and output run */
+    "  bset %d1,ext_aud_pend\n"
+    "  addql #1,ext_aud_n\n"
+    "  braw 18b\n"
+    "  .else\n"
+    "  movel %d5,%a3@(16)\n"
+    "  jmp 0x4011ceee\n"
+    "  .endif\n"
     "2:clrb %a3@(40)\n"             /* the sample stops */
     "  lea %a3@(44),%a0\n"
     "  moveq #11,%d0\n"
@@ -2755,8 +2970,8 @@ _Static_assert(__builtin_offsetof(struct us_ram, lgen) == 64 && __builtin_offset
  *     if (h != sp.sum) { sp.sum = h; sp.seq = (sp.seq + 1) & 0x7f; sp.rep = SP_REPEAT; }   // RAM starts 0: the first scan too
  *     if (sp.rep < SP_REPEAT && ++sp.rep < SP_REPEAT) return;   // unchanged: every SP_REPEAT scans
  *     sp.left = 4;                                                 // not sent: again in 4 ticks
- *     if (!ext_ui_lock()) { if (*(volatile uint32_t *)0x413db254 != 1) sp.left = SP_SCAN; return; }   // try-lock;
- *                                                                  // no host (port not configured): at the next scan
+ *     if (!ext_ui_lock()) { if (rui_quiet == 1 || *(volatile uint32_t *)0x413db254 != 1) sp.left = SP_SCAN; return; }   // try-lock;
+ *                                                                  // no host (port not configured, or 0026 quiet): at the next scan
  *     if (RING_FILL > 4091 - 200 || !usb_free(8)) { MIDI_UNLOCK(); return; }
  *     // 21 + 73 bytes: room in the ring (the sender spins on a full one, and when it wraps a message over 47 bytes
  *     // while the ring holds wpos - 63 or more, 0x40002a0c) and requests; else not now
@@ -2920,9 +3135,12 @@ __asm__(
 "	tst.l	%d0\n"
 "	bne.s	12f\n"
 "	moveq	#1,%d0\n"
+"	cmp.l	rui_quiet,%d0\n"         /* 0.5.3 quiet (0026: 1, the link up and no Sidecar spoke): as no host */
+"	beq.s	13f\n"
+"	moveq	#1,%d0\n"
 "	cmp.l	0x413db254,%d0\n"         /* the port configured (a host): busy, retry soon */
 "	beq.s	9f\n"
-"	moveq	#20,%d0\n"                /* no host: at the next scan */
+"13:	moveq	#20,%d0\n"                /* no host: at the next scan */
 "	move.b	%d0,8(%a2)\n"
 "	bra.s	9f\n"
 "12:\n"

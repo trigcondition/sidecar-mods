@@ -740,3 +740,9 @@ Area (the release bundle): 23,352 B spare (23,384 on ffx4, 23,828 on ffx3, 24,65
 **Only hardware shows:** the popup's look and timing on the real screen while a knob turns or live record runs, the
 screen after a refused paste (no PASTE message, LOCK MEM FULL!), and that nothing else in the lock path (the step's LED,
 the knob's value text) looks odd when a lock is refused.
+
+## 0.5.3 quiet
+
+While 0026's `rui_quiet` is 1 (no Sidecar host has spoken on the USB link: the port down, or 10 s after the port came up
+with no host message; mods/0026-remote-ui/design.md "0.5.3 quiet") this mod's sends are held: see that section for which
+helper does what. Tests: `sfx_emu.py quiet quietwake quietback`.

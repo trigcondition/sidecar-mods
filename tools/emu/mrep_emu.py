@@ -17,6 +17,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sidecar_host as SH   # noqa: E402  (0.5.3: the host speaks)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EMU = os.environ.get("RYTM_EMU", "../rytm-emu")
@@ -61,7 +63,7 @@ class Emu:
         start = 0 if cold else self.clock if snap is None else snap[1]
         cmd = ["./target/release/dtboot", self.fw] + ([] if cold else ["--load", (snap or (self.snap,))[0]]) + \
               ["--card", card or self.card, "--instr", f"{length}M", "--every", f"{length}M",
-               *(["--usb-host", "--usb-midi-real"] if usb else []), *extra]
+               *(["--usb-host", "--usb-midi-real", *SH.args(start, length)] if usb else []), *extra]
         for at, kind, val in events:
             k, _, hold = val.partition(":")
             cmd += ["--press", f"{k}@{start + at}M" + (f":{hold}" if hold else "")]

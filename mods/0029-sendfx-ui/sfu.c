@@ -473,6 +473,7 @@ static void fx_write_hi(void *set, int32_t c, int32_t w) {
   TRIG_FX[c] = (uint16_t)w;
   pk[0] = (uint8_t)(w >> 8);
   pk[1] = (uint8_t)w;
+  __asm__ volatile("or.l %0,hook_gate+8" : : "d"(0x1000u) : "memory");   /* 0025's dirty gate: look at the FX track */
 }
 int32_t sfu_f_write(void *set, int32_t id, int32_t v, int32_t a, int32_t b) {
   int32_t pk, q = pq(id, &pk);
@@ -989,8 +990,9 @@ static int32_t usb_free(int32_t n) {
 }
 
 /* 1 sent; 0 not now (the port, the mutex, the ring or the request pool): the caller tries again next tick */
+extern volatile uint32_t rui_quiet;   /* 0.5.3: 0026's (design.md "quiet"): no Sidecar host spoke: as a port that is down */
 static int32_t try_send(const uint8_t *m, int32_t n) {
-  if (PORT_STATE != 1) return 0;
+  if (PORT_STATE != 1 || rui_quiet) return 0;
   if (!MUTEX_TRY(MIDI_MUTEX)) { X.tx_busy++; return 0; }
   if (TX_LEVEL + 64 > 4091 || !usb_free(4)) {
     MUTEX_GIVE(MIDI_MUTEX);

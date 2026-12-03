@@ -135,6 +135,10 @@ typedef void (*bmctor_fn)(void *bmp, int32_t w, int32_t h, void *pixels, void *m
 #define TIMEOUT_TICKS 20                            /* 1 s of the 20 Hz tick without a host message */
 #define HELLO_TICKS 10                              /* 35 this long after the port came up (the host reads by then) */
 #define HELLO_UP    60                              /* 0.4.4: and not before the UI loop has run 3 s (the host's splash rule) */
+#define QUIET_TICKS 200                             /* 0.5.3 quiet: no host message this long after the port came up (10 s,
+                                                       past the hellos and their burst): the mods send nothing */
+#define BEACON_TICKS 600                            /* 0.5.3 quiet: one hello every 30 s while quiet, so a host that missed the
+                                                       window (any Pi version) answers it and wakes the link: 2 x 11 B a minute */
 #define K_NAV0 0x40       /* LEFT RIGHT UP DOWN YES NO 0x40..0x45 */
 #define K_NAV1 0x45
 #define K_PAD0 0x90       /* the 12 pads 0x90..0x9b */
@@ -173,6 +177,13 @@ static volatile uint32_t commits __attribute__((aligned(4)));     /* frames comm
 static volatile uint32_t rx __attribute__((aligned(4)));        /* valid host messages */
 static volatile uint32_t rx_bad __attribute__((aligned(4)));      /* malformed / out of range */
 static volatile uint8_t host_open, host_close;
+/* 0.5.3 quiet (design.md "quiet"): 1 while no Sidecar host has spoken on this link and QUIET_TICKS have passed since the
+   port came up, and while the port is down: every sender of the mods (0021, 0025, 0026, 0029, 0030) then sends nothing
+   and 0025's per-block loop stops. The UI task's tick is its only writer; the audio interrupt and the other mods read it.
+   1: quiet on a link that is up; 2: the port down (stale for up to one tick after the port comes up: 0021's slot prints
+   take only 1 as "no Sidecar", so a port-up's first scan retries as soon as with a host). */
+volatile uint32_t rui_quiet __attribute__((aligned(4)));
+uint32_t rui_qn[2] __attribute__((aligned(4)));   /* quiet periods begun, ended by a host (global: the tests read them by symbol) */
 static volatile uint32_t host_rehello;   /* 0.5.2 re-hello: 3C with flags bit 0 counted (the MIDI task is the only writer; the UI task's tick compares it with st.rh_seen: a request is never lost) */
 #define REHELLO_TICKS 20   /* at most one answer a second (50 ms ticks) */
 static volatile uint32_t t_commit __attribute__((aligned(4)));    /* TIMER at the last commit */
@@ -249,6 +260,9 @@ struct rui {
   /* 0.5.2 re-hello (after every field the tests read by offset) */
   uint32_t rehellos, rh_t;                         /* re-hellos answered; the tick of the last answer (0: none yet) */
   uint32_t rh_seen, pm_hello;                      /* host_rehello as the tick last saw it; a port-up hello is to fade param modulation (a re-hello's is not) */
+  /* 0.5.3 quiet (after every field the tests read by offset) */
+  uint32_t q_rx, q_host;                           /* rx at the port's last drop; a host spoke on this link */
+  uint32_t q_beacon, q_beacons;                    /* the tick of the last beacon hello (or the quiet's start); beacons sent */
 };
 static struct rui st __attribute__((aligned(4)));
 /* 1037b: TRK + TRIG / TRK + LFO used this TRK hold (cleared at TRK's release); YES on the page they opened is the page's
@@ -400,8 +414,8 @@ static int32_t usb_free(int32_t n) {
 /* round 5 (M2) / round 6 (N1, N2): the wait is bounded by the sender's progress - the flag seen set at every look for
    TXSX_TICKS (a dump cut by a cable pull or a port reset could leave it set) and 0026 sends anyway, so its output
    never stops for good (txsx_over counts those). The flag is set and cleared per stock message [measured, --watch]; the
-   audio interrupt's entry (rui_render_in, 1500 times a second) notes any moment it is clear (txsx_gap), which restarts
-   the count: back-to-back stock messages (a C6 transfer) are waited out whole, only a flag that stays set runs it out.
+   audio interrupt's entry handler (rin_slow: every block while txsx_wait waits and RIN_TXSX blocks after its last look,
+   see "Per-block gates") notes any moment it is clear (txsx_gap), which restarts the count: back-to-back stock messages (a C6 transfer) are waited out whole, only a flag that stays set runs it out.
    txsx_on: the count running (its own flag: t0 may be any tick, N1). txsx_test (tests, --poke): the flag held this many
    ticks from the next key queued, with no gap (the key queue's overflow and the bound can be driven in rytm-emu). */
 #define TXSX_TICKS 40                 /* 2 s of the 20 Hz tick with the flag never seen clear */
@@ -417,9 +431,41 @@ static uint32_t txsx_test_end, txsx_test_on;
    task: a loop in it) - and sends them to the host from the interrupt, every 5 s while it stays so:
    4E 01 <running 0/1> <stalled s> {<word: 5 x 7 bits>} x 9 (rytm-teensy host_link logs it). fp.test (tests, --poke):
    1 the UI task spins in rui_tick, 2 it sleeps there in a loop (blocked). */
+/* Per-block gates (design.md "Per-block gates"). 0021's hook_gate is one cache line (16 bytes on a 16-byte boundary,
+   zero at boot); byte 0 is 0021's ext_smute, bytes 1..3 are this mod's, one per hook that runs every audio block (4: G_PAN). A
+   byte not 0: the hook has work this block; 0: its stub runs the stock code alone (one test, no call). Who sets one
+   writes its state first and the byte after; the audio interrupt, the only one that clears, writes the byte 0 first
+   and looks at the state after, setting it again when something is there: a wake is never lost. */
+extern volatile uint8_t hook_gate[16];
+/* 0025's dirty gate (its design.md): hook_gate + 8, bit t = look at track t, bit 16 + t = send it whatever was sent
+   before. The host asked for everything again (a hello, a re-hello): one or.l, atomic against the interrupt. */
+#define SFX_RESEND() __asm__ volatile("or.l %0,hook_gate+8" : : "d"(0x1fff1fffu) : "memory")
+#define G_PMO hook_gate[1]           /* pmo_lfo_det: pmo_pre / pmo_post (pm) */
+#define G_RIN hook_gate[2]           /* rui_render_in: rin_slow (the QUICK PERF report, the stock SysEx flag's gaps) */
+#define G_PAN hook_gate[4]           /* a panel message came (the panel receiver's exit, rin_panel_det, writes it before
+                                        G_RIN): rin_slow takes it after clearing G_RIN and lingers. Its own byte: a
+                                        task's wake (rin_wake) writes G_RIN only and cannot wipe it */
+#define G_PIN hook_gate[3]           /* pin_det: pin_frame (the analog pin): a track pinned, a voice pinned last block
+                                        or closing */
+#define SQ_BLK (*(const volatile uint32_t *)0x419ca2acu)   /* the OS's audio block counter: +1 a block in the audio
+                                        interrupt, after every hook of this mod in that block (so one value a block) */
 #define FP_TCB (*(volatile uint32_t *)0x42f67924u)   /* the running task's TCB [code, 0x40000418 / 0x4000044a] */
 #define FP_SLEEP ((void (*)(uint32_t))0x40098c18u)  /* task sleep (0021's US_SLEEP) */
-static struct { volatile uint32_t blocks, tick_blk, ui_tcb, sent_blk, probes, test; } fp __attribute__((aligned(4)));
+/* Per-block gates: the probe no longer counts blocks itself. rui_render_in's stub lets the handler in every 256th audio
+   block (the OS counter's low byte 0: a look, 0.17 s) and fp.looks counts the looks since the UI task last ticked:
+   over FP_LOOKS of them (2.05 s; the report 2.05..2.22 s after the last tick) is "stuck", FP_AGAIN looks between two
+   reports (4.95 s). (looks, sent_look: the fields that were blocks, sent_blk; spare: tick_blk; fp.test stays at + 20.) */
+#define FP_LOOKS 12u
+#define FP_AGAIN 29u
+static struct { volatile uint32_t looks, spare, ui_tcb, sent_look, probes, test; } fp __attribute__((aligned(4)));
+/* rui_render_in's own state (the audio interrupt's, but txsx: the UI task writes it, the interrupt counts it down) */
+#define RIN_LINGER 450u              /* blocks (300 ms) the handler keeps running after a panel message: what the key
+                                        or knob leads to in the UI task (the QUICK PERF mute) is seen per block. A UI
+                                        tick on a loaded unit is 66..84 ms apart and a key's effect can take two */
+#define RIN_TXSX   450u              /* blocks it watches the stock SysEx flag after txsx_wait last found it set (the
+                                        same margin: txsx_wait looks once a UI tick) */
+static struct { uint32_t linger, runs, looks; volatile uint32_t txsx; } rin __attribute__((aligned(4)));
+static void rin_wake(void) { G_RIN = 1; }   /* (a task's: after the state it wants looked at; one store) */
 static void fp_check(void);
 /* 0.5.0 (design.md "0.5.0"): the QUICK PERF knob (2D 01 0E, from the audio interrupt), the Rytm's scene (0F, the UI
    task), the host command (5A, the MIDI task; its 10 answers sent by the UI task). owe_n: the UI task's count of
@@ -538,6 +584,8 @@ static struct {
   int32_t fad, fad_st, fad_tg;
   uint32_t fad_n, mused;
   struct pmo_mph mph[PMO_SLOTS];
+  uint32_t stat_ran;               /* the interrupt's: stat_req as pmo_pre last saw it (07's "the hook ran") */
+  uint32_t stat_def;               /* the UI task's: the 07 whose answer waited a tick for the hook's block */
 } pmo __attribute__((section(".bss"), aligned(4)));
 /* the offsets pm_emu.py peeks (PMO_RH, PMO_RT, PMO_HELLO_N, PMO_SMASK, PMO_RING) */
 _Static_assert(__builtin_offsetof(__typeof__(pmo), rh) == 56 && __builtin_offsetof(__typeof__(pmo), rt) == 80 &&
@@ -547,24 +595,105 @@ _Static_assert(__builtin_offsetof(__typeof__(pmo), rh) == 56 && __builtin_offset
                __builtin_offsetof(__typeof__(pmo), link_drop) == 9228 &&
                __builtin_offsetof(__typeof__(pmo), fad) == 10080 && __builtin_offsetof(__typeof__(pmo), mused) == 10096,
                "pm_emu.py's pmo offsets");
-static void qp_isr(void);
-void rui_render_in(void) {
+static int32_t qp_isr(void);
+/* ev_render_in's handler is the stub rui_render_in (below): it comes here only with the gate set or at a look. The
+   gate byte is cleared first and set again at the end while anything still needs the next block: the QUICK PERF
+   compare holds a change it could not send yet, a panel message was less than RIN_LINGER blocks ago, or txsx_wait is
+   waiting for a gap in a stock dump. Whoever wakes it (the panel receiver's exit, qp_tick, txsx_wait) has written its
+   state before the byte, so the compare below sees it. */
+void rin_slow(void);
+void rin_slow(void) {
+  uint32_t keep = 0;
+  G_RIN = 0;
+  __asm__ volatile("" ::: "memory");
+  rin.runs++;
+  if (G_PAN) { G_PAN = 0; rin.linger = RIN_LINGER; }   /* (a message between the test and the clear set G_RIN again
+                                                          after G_PAN: the next block lingers from there) */
   if (!TX_SYSEX) txsx_gap = 1;
-  fp.blocks++;
-  if (fp.ui_tcb && fp.blocks - fp.tick_blk > 3000u) fp_check();
-  qp_isr();
+  if (rin.txsx) { rin.txsx--; keep = 1; }
+  if (!(SQ_BLK & 0xffu)) {             /* a look */
+    rin.looks++;
+    if (fp.ui_tcb && ++fp.looks > FP_LOOKS) fp_check();
+  }
+  if (qp_isr()) keep = 1;
+  if (rin.linger) { rin.linger--; keep = 1; }
+  if (keep) G_RIN = 1;
 }
+/* The three gated stubs back to back, from a 16-byte boundary: with every gate 0 a block runs 58 bytes of them, in four
+   code lines (apart they were seven), and reads one data line (hook_gate; the OS counter's line is the OS's own later
+   in the block). The paths with work are out of line behind them. */
+__asm__(
+    "  .text\n"
+    "  .balign 16\n"
+    "  .globl rui_render_in, pmo_lfo_det, pin_det\n"
+    /* core's ev_render_in call (the audio interrupt's entry, every block): the gate byte (G_RIN), then the OS block
+       counter's low byte (the look every 256th block; the counter is the OS's own, read here before its increment
+       later in the same interrupt); neither: back to core at once */
+    "rui_render_in:\n"
+    "  tst.b hook_gate+2\n"
+    "  bne.s 9f\n"
+    "  tst.b 0x419ca2ac+3\n"
+    "  beq.s 9f\n"
+    "  rts\n"
+    /* the audio interrupt's `jsr lfo_block` (0x40120fae, 6 B; its argument on the stack). The gate (G_PMO) 0: pm has
+       nothing this block: the stock call alone, returning straight to the site's next instruction. Else S-pre, the
+       LFO with its argument, S-post, back to its `addq.l #4,%sp` (0x40120fb4). d0 / d1 / a0 / a1 are a call's
+       scratch there. */
+    "pmo_lfo_det:\n"
+    "  tst.b hook_gate+1\n"
+    "  bne.s 8f\n"
+    "  pea 0x40120fb4\n"
+    "  jmp 0x4009e790\n"
+    /* 1033: the transport entry's detour (0x4007a538, registry: `lea %sp@(-20),%sp; moveq #1,%d0`, 6 B, nothing
+       pc-relative). The gate (G_PIN) 0: nothing pinned, nothing closing: the two displaced instructions and
+       0x4007a53e. Else pin_frame(frame) from its argument first. */
+    "pin_det:\n"
+    "  tst.b hook_gate+3\n"
+    "  bne.s 7f\n"
+    "6:\n"
+    "  .short 0x4fef,0xffec,0x7001\n"
+    "  jmp 0x4007a53e\n"
+    "9:\n"
+    "  jmp rin_slow\n"
+    "8:\n"
+    "  jsr pmo_pre\n"
+    "  move.l (%sp),-(%sp)\n"
+    "  jsr 0x4009e790\n"
+    "  addq.l #4,%sp\n"
+    "  jsr pmo_post\n"
+    "  jmp 0x40120fb4\n"
+    "7:\n"
+    "  move.l 4(%sp),-(%sp)\n"
+    "  jsr pin_frame\n"
+    "  addq.l #4,%sp\n"
+    "  bra.s 6b\n"
+    /* the panel receiver's exit for a finished message (0x400824bc, registry: `moveq #1,%d6; move.b %d6,<its idle
+       flag>`, 8 B; a header byte leaves by 0x400824c4 and never comes here): every key, knob, pad and QUICK PERF pot
+       message has been stored by now (the pot's position by the kind-4 case, a key's state by the button driver), so
+       the panel byte (G_PAN) and then the gate are set after the state, and the audio block that follows reports it as
+       it did before the gate. d6 is
+       the receiver's own (restored by its epilogue at 0x400824c4); the flags leave as the displaced pair left them
+       (a positive byte moved). */
+    "  .globl rin_panel_det\n"
+    "rin_panel_det:\n"
+    "  moveq #1,%d6\n"
+    "  move.b %d6,0x40285600\n"
+    "  move.b %d6,hook_gate+4\n"
+    "  move.b %d6,hook_gate+2\n"
+    "  jmp 0x400824c4\n");
 static int32_t txsx_wait(void) {
   int32_t held;
   if (txsx_test_on && (int32_t)(st.ticks - txsx_test_end) >= 0) txsx_test_on = 0;
   held = TX_SYSEX != 0 || txsx_test_on;
   if (!held) { txsx_on = 0; txsx_gap = 0; return 0; }
+  rin.txsx = RIN_TXSX;                 /* the audio interrupt watches the flag's gaps while this waits (and RIN_TXSX */
+  rin_wake();                          /* blocks after the last look here) */
   if (!txsx_on || (txsx_gap && !txsx_test_on)) { txsx_on = 1; txsx_t0 = st.ticks; txsx_gap = 0; }
   if ((int32_t)(st.ticks - txsx_t0) < TXSX_TICKS) return 1;
   txsx_over++;
   return 0;
 }
-static int32_t send(const uint8_t *m, int32_t n) {
+static int32_t send_any(const uint8_t *m, int32_t n) {   /* also while quiet: the beacon hello */
   if (PORT_STATE != 1) return 0;   /* the sender returns at once on its own tests (this, 0xfc0b01c4) */
   if (txsx_wait()) { st.tx_busy++; return 0; }
   if (!MUTEX_TRY(MIDI_MUTEX)) { st.tx_busy++; return 0; }
@@ -578,6 +707,14 @@ static int32_t send(const uint8_t *m, int32_t n) {
   st.tx_ok++;
   return 1;
 }
+static int32_t send(const uint8_t *m, int32_t n) {
+  return rui_quiet ? 0 : send_any(m, n);   /* quiet: as a port that is down (the caller tries again) */
+}
+static void hello_bytes(uint8_t *h) {   /* 35 1 <uptime 14 bits> <caps> <caps2> */
+  uint32_t up = st.ticks < 16383 ? st.ticks : 16383;
+  h[0] = 0xf0; h[1] = 0x7d; h[2] = 0x52; h[3] = 0x54; h[4] = 0x35; h[5] = 0x01;
+  h[6] = (uint8_t)(up >> 7); h[7] = (uint8_t)(up & 0x7f); h[8] = 127; h[9] = 63; h[10] = 0xf7;
+}
 
 static int32_t send3(uint8_t cmd, uint8_t a, uint8_t b, uint8_t c) {
   uint8_t m[10] = {0xf0, 0x7d, 0x52, 0x54, cmd, 0x01, a, b, c, 0xf7};
@@ -590,8 +727,8 @@ static void kq_owed_in(void);
 static void flush(void) {
   uint32_t i, k;
   if (st.pend_hello) {
-    uint32_t up = st.ticks < 16383 ? st.ticks : 16383;
-    uint8_t h[11] = {0xf0, 0x7d, 0x52, 0x54, 0x35, 0x01, (uint8_t)(up >> 7), (uint8_t)(up & 0x7f), 127, 63, 0xf7};
+    uint8_t h[11];
+    hello_bytes(h);
     ms.on = 0;                         /* ms (morph v2): every hello clears the arm, a re-hello too: the host arms again after each hello (an older host that does not leaves PAGE + T15 / T16 stock's, not swallowed) */
     if (st.pm_hello) {                 /* a port-up hello (a new link) also clears the owed reports and a held gesture, before it goes */
       ms.qn = 0;
@@ -609,7 +746,7 @@ static void flush(void) {
     st.hellos++;
     qp.owe_n++; qp.scn_owe = 1;        /* 0.5.0: the knob's and the scene's reports again (qp_tick: live) */
     qp.hello = 1;
-    if (st.pm_hello) { st.pm_hello = 0; pmo.hello_n++; }   /* pm: a new link: the old one's modulation fades out (a re-hello: the link is the same, nothing fades) */
+    if (st.pm_hello) { st.pm_hello = 0; pmo.hello_n++; G_PMO = 1; }   /* pm: a new link: the old one's modulation fades out (a re-hello: the link is the same, nothing fades) */
   }
   if (st.pend_open) {
     uint8_t m[10] = {0xf0, 0x7d, 0x52, 0x54, 0x30, 0x01, st.pend_page, st.pend_on, st.pend_reason, 0xf7};
@@ -1882,7 +2019,6 @@ static void pc_tick(void) {
 #define SQ_PAT       (*(const volatile int8_t *)0x405c8d04u)
 #define SQ_SPEED(t)  (((const volatile uint8_t *)0x405c8d25u)[t])
 #define SQ_PREV(t)   (((const volatile uint8_t *)0x405c8ceau)[t])   /* the step starting now (cur - 1) [measured] */
-#define SQ_BLK       (*(const volatile uint32_t *)0x419ca2acu)
 #define SQ_PATD(p)   ((const volatile uint8_t *)(0x407dd8e3u + 85760u * (uint32_t)(p)))   /* as trig_fire's base */
 #define SQ_NEXT      ((const volatile uint8_t *)0x412f3e91u)   /* BE word: the pattern after this one [measured] */
 #define SQ_TEMPO     (*(const volatile uint32_t *)0x40287c9cu)  /* 1/120 BPM [measured, re/subsystems/tempo.md] */
@@ -1976,8 +2112,9 @@ void sq_fire(int32_t t, int32_t p, int32_t step) {
   sq_push(t, (int32_t)pv, sq_len(p, t), SQ_SPEED(t));
 }
 
-/* 1: sent (the sequencer interrupt, level 2: 0021's rules, at IPL 5) */
-static int32_t isr_send(const uint8_t *m, int32_t n) {
+/* 1: sent (the sequencer interrupt, level 2: 0021's rules, at IPL 5). isr_send_any: also while quiet (the freeze
+   report: a stuck UI task never ticks, so rui_quiet keeps the value it had) */
+static int32_t isr_send_any(const uint8_t *m, int32_t n) {
   uint32_t sr;
   int32_t ok = 0;
   if (PORT_STATE != 1) return 0;
@@ -1990,6 +2127,9 @@ static int32_t isr_send(const uint8_t *m, int32_t n) {
   if (!ok) sq.busy++;
   return ok;
 }
+static int32_t isr_send(const uint8_t *m, int32_t n) {
+  return rui_quiet ? 0 : isr_send_any(m, n);
+}
 
 static void fp_word(uint8_t *o, uint32_t v) {
   o[0] = (uint8_t)(v >> 28 & 0x0f); o[1] = (uint8_t)(v >> 21 & 0x7f); o[2] = (uint8_t)(v >> 14 & 0x7f);
@@ -1997,9 +2137,9 @@ static void fp_word(uint8_t *o, uint32_t v) {
 }
 static void fp_check(void) {   /* the audio interrupt: the UI task has not ticked for over 2 s */
   uint8_t m[54];
-  uint32_t tcb = fp.ui_tcb, sp, w[9], s = (fp.blocks - fp.tick_blk) / 1500u;
+  uint32_t tcb = fp.ui_tcb, sp, w[9], s = fp.looks * 256u / 1500u;
   int32_t i, run = FP_TCB == tcb;
-  if (fp.sent_blk && fp.blocks - fp.sent_blk < 7500u) return;   /* every 5 s while it lasts */
+  if (fp.sent_look && fp.looks - fp.sent_look < FP_AGAIN) return;   /* every 5 s while it lasts */
   for (i = 0; i < 9; ++i) w[i] = 0;
   if (!run) {
     sp = *(const volatile uint32_t *)(tcb + 72u);
@@ -2010,7 +2150,7 @@ static void fp_check(void) {   /* the audio interrupt: the UI task has not ticke
   m[6] = (uint8_t)run; m[7] = (uint8_t)(s > 127 ? 127 : s);
   for (i = 0; i < 9; ++i) fp_word(m + 8 + 5 * i, w[i]);
   m[53] = 0xf7;
-  if (isr_send(m, 54)) { fp.sent_blk = fp.blocks ? fp.blocks : 1; fp.probes++; }
+  if (isr_send_any(m, 54)) { fp.sent_look = fp.looks; fp.probes++; }
 }
 
 static void sq_event(uint8_t kind, uint8_t a, uint8_t b, int32_t nargs, uint32_t blk) {
@@ -2102,10 +2242,14 @@ void sq_end(void) {
 #define PIN_ATKTAB    ((const uint32_t *)0x401ee76cu)   /* its ATK rates [code: 0x40109ae2] */
 void pin_frame(uint8_t *f);
 void pin_frame(uint8_t *f) {
-  uint32_t m = pin.mask, sil = pin.silent, now = 0, v, t0 = TIMER, dt;
+  uint32_t m, sil, now = 0, v, t0, dt;
   if ((uint32_t)f != 0x800063c0u) return;   /* the voices' frame only (other callers send test / calibration frames) */
-  pin.calls++;
+  G_PIN = 0;                           /* the gate: the byte first, then the mask a 2E may have written meanwhile */
+  __asm__ volatile("" ::: "memory");
+  m = pin.mask; sil = pin.silent;
+  pin.calls++;                         /* (calls with the gate set: pin_det does not come here while it is 0) */
   if (!m && !pin.was && !pin.closing) return;
+  t0 = TIMER;
   if (!pin.decay) {                    /* the amp consumer's own encodings [code: 0x40109ae2..0x40109b9c] */
     pin.decay = (PIN_DECTAB[40] & 0xfffffu) | 0xb0100000u;
     pin.attack = (PIN_ATKTAB[0] & 0xfffffu) | 0xb0000000u;
@@ -2153,6 +2297,7 @@ void pin_frame(uint8_t *f) {
   }
   if (now) pin.blocks++;
   pin.was = now;
+  if (m | now | pin.closing) G_PIN = 1;   /* work next block too: pinned, or a voice still closing */
   dt = TIMER - t0;
   if (dt > pin.isr_max) pin.isr_max = dt;
 }
@@ -2320,6 +2465,7 @@ static void sq_tick(void) {
       sq.mask = ((uint32_t)q[0] | (uint32_t)q[1] << 7) & 0xfffu;
       sq.ticks = sq.mask | (((uint32_t)q[3] | (uint32_t)q[4] << 7) & 0xfffu);
       pin.mask = ((q[2] & 4) ? 0 : sq.mask) | (((uint32_t)q[5] | (uint32_t)q[6] << 7) & 0xfffu);   /* 1033 */
+      G_PIN = 1;                       /* after the mask: pin_frame looks at the next voice frame */
       if (!sq.on || (q[2] & 2)) { sq.owed = Q_ALL; sq.resyncs++; ed.sc_owed = 0x1fffu; ed.fill_owed = 1; }   /* 1033: + SCALE, FILL */
       sq.on = 1;
     }
@@ -2401,6 +2547,7 @@ static void sq_forget(void) {
   sq.mask = 0;
   pin.mask = 0;                        /* 1033: every pinned voice closes (the transport hook's closing) */
   pin.silent = 0;
+  G_PIN = 1;                           /* pin_frame looks once (and keeps the gate while a voice closes) */
   sq.ticks = 0;
   sq.owed = 0;
   sq.mode = 0;
@@ -2841,9 +2988,9 @@ static void tick_body(void *ctrl) {
       if (st.port_ticks || st.ticks > HELLO_UP - HELLO_TICKS) st.port_ticks++;
       else if (st.active) st.port_ticks = HELLO_TICKS;
     }
-    if (st.port_ticks == HELLO_TICKS) { st.hello_rx = r; st.hello_n = 1; st.pend_hello = 1; st.pm_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; sq_forget(); pm.c_hello = commits; ls_host_p13 = 0; }   /* TBLB: the host announces after every hello */
+    if (st.port_ticks == HELLO_TICKS) { st.hello_rx = r; st.hello_n = 1; st.pend_hello = 1; st.pm_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; SFX_RESEND(); sq_forget(); pm.c_hello = commits; ls_host_p13 = 0; }   /* TBLB: the host announces after every hello */
     else if (st.hello_n && st.hello_n < 3 && st.port_ticks == HELLO_TICKS + 20 * st.hello_n) {
-      if (r == st.hello_rx) { st.hello_n++; st.pend_hello = 1; st.pm_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; } else st.hello_n = 3;
+      if (r == st.hello_rx) { st.hello_n++; st.pend_hello = 1; st.pm_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; SFX_RESEND(); } else st.hello_n = 3;
     }
     uint32_t rq = host_rehello;         /* (read once: the copy below is what was compared, so a request in between is seen next tick) */
     if (rq != st.rh_seen) {             /* 0.5.2: a host that missed the port-up hellos asks again: one hello, as the port-up's, at most 1 s apart */
@@ -2851,13 +2998,34 @@ static void tick_body(void *ctrl) {
       if (st.port_ticks >= HELLO_TICKS && (!st.rh_t || st.ticks - st.rh_t >= REHELLO_TICKS)) {
         st.rh_t = st.ticks; st.rehellos++;
         st.hello_n = 3;   /* no port-up repeat on top of it */
-        st.pend_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; sq_forget();
+        st.pend_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; SFX_RESEND(); sq_forget();
         ls_host_p13 = 0;                /* TBLB: the host announces again after this hello (not after the port-up repeats: they would race it) */
       }
     }
+    if (r != st.q_rx) st.q_host = 1;    /* 0.5.3 quiet: a valid host message on this link: a Sidecar */
+    if ((uint32_t)(!st.q_host && st.port_ticks >= QUIET_TICKS) != rui_quiet) {
+      rui_quiet = !rui_quiet;
+      if (rui_quiet) { rui_qn[0]++; st.q_beacon = st.ticks; }
+      else if (st.q_host && st.port_ticks >= QUIET_TICKS) {   /* the host spoke after this link's quiet began: the hello and
+                                           the owed reports, as a re-hello (not at a port-up: its own hellos follow) */
+        rui_qn[1]++;
+        st.hello_n = 3;
+        st.pend_hello = 1; mr.all = 1; mr.kit_owed = 1; ar.owed = 0xfff; SFX_RESEND(); rin_wake(); sq_forget();   /* (0025's
+                                           13 tracks again; the QUICK PERF compare, held while quiet, runs again) */
+        ls_host_p13 = 0;
+      }
+    }
+    if (rui_quiet && st.ticks - st.q_beacon >= BEACON_TICKS) {   /* the beacon: only the hello's bytes (a host that answers
+                                           wakes the link, and the wake's own hello does the hello's work) */
+      uint8_t h[11];
+      hello_bytes(h);
+      if (send_any(h, 11)) { st.q_beacon = st.ticks; st.q_beacons++; }
+    }
     if (st.pend_hello && sv.on) { sv.pend29 = 1; sv.p_track = sv.track; sv.p_on = 1; sv.vals_all = 1; }   /* 1027 */
   } else {
-    if (st.port_ticks) pmo.lost_n++;   /* pm: the port dropped: the modulation fades out (once a drop) */
+    if (st.port_ticks) { pmo.lost_n++; G_PMO = 1; }   /* pm: the port dropped: the modulation fades out (once a drop) */
+    st.q_rx = r; st.q_host = 0;        /* 0.5.3 quiet: the next link starts without a host, quiet until its port-up */
+    rui_quiet = 2;
     st.port_ticks = 0;
     st.hello_n = 0;
     st.pend_hello = 0;
@@ -4330,22 +4498,29 @@ static void dp_tick(void) {
 #define QP_KSCENE 0x97eu                                      /* kit + 0x97e: the scene 0..11, 0xff none [measured] */
 typedef uint8_t *(*qp_kit_fn)(void *);
 
-/* the audio interrupt (rui_render_in): the knob's report */
-static void qp_isr(void) {
+/* the report's word: what the 0E says (the audio interrupt's compare, and qp_tick's) */
+static uint32_t qp_word(uint32_t pos) {
+  return (pos & 0xffu) << 16 | (qp.mask & 0xfffu) << 4 | (QP_MUTED ? 4u : 0u) | (qp.moved ? 2u : 0u) | (QP_FUNC ? 1u : 0u);
+}
+/* the audio interrupt (rin_slow): the knob's report. 1: a change is waiting (its 8 ms, or the sender): the next block
+   again; 0: nothing to say (rin_slow may close the gate) */
+static int32_t qp_isr(void) {
   uint32_t pos = QP_POS, mk = qp.mask & 0xfffu, v, o = qp.owe_n;
   uint8_t m[13];
   if (!qp.init) { qp.init = 1; qp.pos0 = pos; qp.stamp0 = QP_STAMP; qp.moved = pos != 0; qp.last = 0xffffffffu; }
   if (!qp.moved && (pos != qp.pos0 || QP_STAMP != qp.stamp0)) qp.moved = 1;
-  if (!qp.live) return;
+  if (!qp.live || rui_quiet) return 0;   /* quiet: compared again at the wake (qp.last kept) */
   pos &= 0xffu;
-  v = pos << 16 | mk << 4 | (QP_MUTED ? 4u : 0u) | (qp.moved ? 2u : 0u) | (QP_FUNC ? 1u : 0u);
-  if ((v == qp.last && o == qp.owes) || fp.blocks - qp.blk < QP_GAP) return;
+  v = qp_word(pos);
+  if (v == qp.last && o == qp.owes) return 0;
+  if (SQ_BLK - qp.blk < QP_GAP) return 1;
   m[0] = 0xf0; m[1] = 0x7d; m[2] = 0x52; m[3] = 0x54; m[4] = 0x2d; m[5] = 0x01; m[6] = 0x0e;
   m[7] = (uint8_t)(pos >> 7); m[8] = (uint8_t)(pos & 0x7f); m[9] = (uint8_t)(mk & 0x7f); m[10] = (uint8_t)(mk >> 7);
   m[11] = (uint8_t)(v & 7u); m[12] = 0xf7;
-  if (!isr_send(m, 13)) return;          /* the next block */
-  if (qp.sent && (!qp.gmin || fp.blocks - qp.blk < qp.gmin)) qp.gmin = fp.blocks - qp.blk;
-  qp.last = v; qp.owes = o; qp.blk = fp.blocks; qp.sent++;
+  if (!isr_send(m, 13)) return 1;        /* the next block */
+  if (qp.sent && (!qp.gmin || SQ_BLK - qp.blk < qp.gmin)) qp.gmin = SQ_BLK - qp.blk;
+  qp.last = v; qp.owes = o; qp.blk = SQ_BLK; qp.sent++;
+  return 0;
 }
 
 /* ---- pm (0.5.0): the Sidecar modulates the Rytm's own sound parameters (design.md "pm", and
@@ -4517,6 +4692,7 @@ static int32_t pmo_cmd(const uint8_t *b, int32_t n) {
   if (op == 7) {
     if (n != 1) return 1;
     pmo.stat_req++;
+    G_PMO = 1;                     /* the answer says whether the hook ran: it runs a block for it */
     return 0;
   }
   if (op == 6) {
@@ -4541,7 +4717,7 @@ static int32_t pmo_cmd(const uint8_t *b, int32_t n) {
     }
   } else return 1;                 /* review L2: an op pm does not know is refused here, never stored as a 05 */
   if (b[1] != (ACTIVE_KIT & 127u)) { pmo.kit_drop++; return 0; }   /* a message for the kit before: not a refusal */
-  pmo.last_blk = fp.blocks;
+  pmo.last_blk = SQ_BLK;
   r.op = (uint8_t)op; r.ramp = b[2]; r.pad = b[1];   /* pad: the kit (the drain drops it after a kit change) */
   cnt = op == 6 || op == 10 ? 1 : op == 9 ? b[2] : b[3];
   for (k = 0; k < cnt; ++k) {
@@ -4560,6 +4736,7 @@ static int32_t pmo_cmd(const uint8_t *b, int32_t n) {
     __asm__ volatile("" ::: "memory");   /* the record before the index that publishes it */
     pmo.rh = h + 1;
   }
+  G_PMO = 1;                       /* after the records: the next audio block drains them */
   return 0;
 }
 
@@ -4673,7 +4850,7 @@ static inline __attribute__((always_inline)) void pmo_word(struct pmo_ent *e) { 
   uint32_t g = e->g;
   int32_t v = PMO_EFF[g];
   if (e->mix) {
-    if (PMO_SCN_ON && (pmo.smask[g >> 5] >> (g & 31) & 1)) { pmo.scn_skips++; pmo.scn_blk = fp.blocks; }
+    if (PMO_SCN_ON && (pmo.smask[g >> 5] >> (g & 31) & 1)) { pmo.scn_skips++; pmo.scn_blk = SQ_BLK; }
     else v += ((e->mix >> 8) * ((e->ovr >> 8) - (int32_t)(PMO_STATE[g] >> 16))) >> 15;
   }
   v += e->off >> 8;
@@ -4720,7 +4897,8 @@ void pmo_pre(void) {
   uint32_t mu;
   pmo.t0 = 0;
   pmo.runs++;
-  pmo.ran = fp.blocks;
+  pmo.ran = SQ_BLK;
+  pmo.stat_ran = pmo.stat_req;
   if (kit != pmo.kit || pmo.reload_n != pmo.reload_s) {   /* another kit, or the kit reloaded: all at once */
     pmo.kit = kit; pmo.reload_s = pmo.reload_n;
     if (pmo.used) pmo_free_all();
@@ -4745,7 +4923,7 @@ void pmo_pre(void) {
   if (fmask) { pmo_fade(fmask, framp); faded = 1; }
   if (pmo.fad_n) { if (--pmo.fad_n) pmo.fad += pmo.fad_st; else pmo.fad = pmo.fad_tg; }   /* P3: the fader's ramp */
   if (!pmo.used) { pmo_time(t0); return; }
-  if (!faded && pmo.last_blk != pmo.to_last && fp.blocks - pmo.last_blk > PMO_TIMEOUT) {   /* the host silent 250 ms
+  if (!faded && pmo.last_blk != pmo.to_last && SQ_BLK - pmo.last_blk > PMO_TIMEOUT) {   /* the host silent 250 ms
                                     (else of the other fades: a later block takes it) */
     pmo.to_last = pmo.last_blk;
     pmo.timeouts++;
@@ -4832,6 +5010,12 @@ void pmo_post(void) {
   pmo_time(t0);
   if (pmo.t0 > pmo.t_max) pmo.t_max = pmo.t0;
   pmo.t_sum += pmo.t0; pmo.t_n++;
+  if (!pmo.used && !pmo.fad_n) {   /* nothing lives (no entry, so no VEL word; the fader at rest): the gate closes */
+    G_PMO = 0;
+    __asm__ volatile("" ::: "memory");   /* the byte first, then what a task may have written meanwhile */
+    if (pmo.rt != pmo.rh || pmo.hello_n != pmo.hello_s || pmo.lost_n != pmo.lost_s || pmo.reload_n != pmo.reload_s)
+      G_PMO = 1;
+  }
 }
 /* trig_fire (the sequencer clock's interrupt): the trig's velocity 0..127 with the track's VEL entry, 1..127 (a
    VEL word set turns a velocity 0 trig into 1 at least: the contract's range) */
@@ -4850,7 +5034,9 @@ static void pmo_tick(void) {
   uint32_t q = pmo.stat_req, x;
   if (!qp.hello) return;
   m[0] = 0xf0; m[1] = 0x7d; m[2] = 0x52; m[3] = 0x54; m[4] = 0x2d; m[5] = 0x01;
-  if (q != pmo.stat_t) {
+  if (q != pmo.stat_t && pmo.stat_ran != q && pmo.stat_def != q) pmo.stat_def = q;   /* the request's audio block has
+                                      not come yet (the gate: the hook runs for it): the answer at the next tick */
+  else if (q != pmo.stat_t) {
     m[6] = 0x11;
     m[7] = (uint8_t)(pmo.used > 127 ? 127 : pmo.used);
     x = pmo.ring_drop > 16383 ? 16383 : pmo.ring_drop;
@@ -4858,7 +5044,9 @@ static void pmo_tick(void) {
     x = pmo.kit_drop > 16383 ? 16383 : pmo.kit_drop;
     m[10] = (uint8_t)(x >> 7); m[11] = (uint8_t)(x & 0x7f);
     m[12] = (uint8_t)(pmo.timeouts > 127 ? 127 : pmo.timeouts);
-    m[13] = (uint8_t)((pmo.scn_skips && fp.blocks - pmo.scn_blk < 1500u ? 1 : 0) | (fp.blocks - pmo.ran < 2u ? 2 : 0));
+    m[13] = (uint8_t)((pmo.scn_skips && SQ_BLK - pmo.scn_blk < 1500u ? 1 : 0) |
+                      (SQ_BLK - pmo.ran < 2u || pmo.stat_ran == q ? 2 : 0) |
+                      (hook_gate[6] ? 4 : 0));   /* bit 2: 0025's sweep found a change nobody marked (sfx_missed) */
     m[14] = (uint8_t)(pmo.mused > 127 ? 127 : pmo.mused);   /* P3: the morph parts in use */
     m[15] = 0xf7;
     if (!send(m, 16)) return;
@@ -4873,17 +5061,9 @@ static void pmo_tick(void) {
 }
 __asm__(
     "  .text\n"
-    "  .globl pmo_lfo_det, pmo_vel_det\n"
+    "  .globl pmo_vel_det\n"
     "  .align 2\n"
-    /* the audio interrupt's `jsr lfo_block` (0x40120fae, 6 B; its argument on the stack): S-pre, the LFO with its
-       argument, S-post, back to its `addq.l #4,%sp` (0x40120fb4). d0 / d1 / a0 / a1 are a call's scratch there. */
-    "pmo_lfo_det:\n"
-    "  jsr pmo_pre\n"
-    "  move.l (%sp),-(%sp)\n"
-    "  jsr 0x4009e790\n"
-    "  addq.l #4,%sp\n"
-    "  jsr pmo_post\n"
-    "  jmp 0x40120fb4\n"
+    /* (pmo_lfo_det, the audio interrupt's `jsr lfo_block` detour: with the gated stubs, after rin_slow) */
     "  .align 2\n"
     /* trig_fire where the velocity is final (0x4009afa0, 6 B: `movel %sp@(60),%d0; addal %a2,%a3`): d0 =
        pmo_vel(track 92(sp), velocity 60(sp)) after the two displaced instructions; the step's own velocity 72(sp)
@@ -4966,6 +5146,9 @@ static void qp_tick(void) {
   if (!qp.hello) return;                 /* L4: the port came back, its hello not out yet */
   qp.mask = mk < 0 ? 0u : mk > 0xfff ? 0xfffu : (uint32_t)mk;
   qp.live = 1;                           /* the interrupt's reports from now on, with the kit's mask */
+  if (qp_word(QP_POS) != qp.last || qp.owe_n != qp.owes) rin_wake();   /* the gate: something to report (the mask, the
+                                            hello's owed report, the mute; the pot and FUNC wake it at the panel
+                                            receiver, this is also their net) */
   kit = (*(qp_kit_fn *)(*(uint32_t *)o + 52u))(o);
   s = kit ? kit[QP_KSCENE] : 0xffu;
   s = s < 12 ? s + 1 : 0;
@@ -5009,20 +5192,20 @@ static void kd_tick(void) {
 void rui_tick(void *ctrl) {
   uint32_t t0 = TIMER, dt;
   fp.ui_tcb = FP_TCB;          /* the freeze probe: this task, ticking now */
-  fp.tick_blk = fp.blocks;
-  fp.sent_blk = 0;
+  fp.looks = 0;
+  fp.sent_look = 0;
   while (fp.test == 1) {}      /* (tests: a loop in the UI task) */
   while (fp.test == 2) FP_SLEEP(10000);   /* (tests: the UI task blocked) */
   cu_tick();
   tick_body(ctrl);
   if (st.init) wr_tick();     /* 1036 */
   cu_defs_tick();             /* 1051 */
-  if (st.init && PORT_STATE == 1 && st.hellos) dp_tick();   /* 1036b: after the first hello went out */
-  if (st.init && PORT_STATE == 1 && st.hellos) pj_tick();   /* 1052: the project slot reports, after the first hello */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) dp_tick();   /* 1036b: after the first hello went out */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) pj_tick();   /* 1052: the project slot reports, after the first hello */
   else pj_drain();                                          /* 1052b: no host: nothing stale kept for one later */
-  if (st.init && PORT_STATE == 1 && st.hellos) kd_tick();   /* round 6: keys dropped / dump waits run out */
-  if (st.init && PORT_STATE == 1 && st.hellos) qp_tick();   /* 0.5.0: the scene, the knob's macros, the answers */
-  if (st.init && PORT_STATE == 1 && st.hellos) pmo_tick();  /* pm: 07's answer, the "full" notice */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) kd_tick();   /* round 6: keys dropped / dump waits run out */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) qp_tick();   /* 0.5.0: the scene, the knob's macros, the answers */
+  if (st.init && PORT_STATE == 1 && st.hellos && !rui_quiet) pmo_tick();  /* pm: 07's answer, the "full" notice */
   dt = TIMER - t0;
   st.ui_sum += dt; st.ui_calls++;
   if (dt > st.ui_max) st.ui_max = dt;
@@ -5562,18 +5745,7 @@ __asm__(
     "  jmp 0x400ae61c\n"
     );
 
-/* 1033: the transport entry's detour (0x4007a538, registry: `lea %sp@(-20),%sp; moveq #1,%d0`, 6 B, nothing
-   pc-relative): pin_frame(frame) from its argument, then the two displaced instructions and 0x4007a53e. */
-__asm__(
-    "  .text\n"
-    "  .globl pin_det\n"
-    "  .align 2\n"
-    "pin_det:\n"
-    "  move.l 4(%sp),-(%sp)\n"
-    "  jsr pin_frame\n"
-    "  addq.l #4,%sp\n"
-    "  .short 0x4fef,0xffec,0x7001\n"
-    "  jmp 0x4007a53e\n");
+/* (1033: pin_det, the transport entry's detour at 0x4007a538: with the gated stubs, after rin_slow) */
 
 /* ---- 1052: the project slot reports (4B; rytm-teensy docs/superpowers/specs/2026-10-27-project-slot-keys-design.md) -----
  * The Sidecar keys a project's files by the Rytm's project slot (128 fixed slots, no ID inside a project: the slot is the
@@ -5690,7 +5862,7 @@ void pj_activate(int32_t slot, uint32_t ret, uint32_t caller) {
 void kt_saved(int32_t index, uint32_t pre) {
   pj_push(KT_SAVE, index < 0 ? 0 : index > 127 ? 127 : index, (int32_t)(pre & 127u));
 }
-void kt_reloaded(uint32_t op) { pmo.reload_n++; pj_push((uint8_t)op, (int32_t)(ACTIVE_KIT & 127u), -1); }   /* pm: freed */
+void kt_reloaded(uint32_t op) { pmo.reload_n++; G_PMO = 1; pj_push((uint8_t)op, (int32_t)(ACTIVE_KIT & 127u), -1); }   /* pm: freed */
 /* 1052b: no host - the ring drained into LOST (one LOST at the next hello instead of stale events) */
 static void pj_drain(void) {   /* (a LOAD needs no host: the ACTIVE after the hello says where the Rytm is) */
   uint32_t w = pj.wr;
@@ -5876,4 +6048,31 @@ __asm__(
     "kt_all_orig:\n"
     "  .short 0x4fef,0xffe4,0x48d7,0x3c1c\n"
     "  jmp 0x400b1322\n"
+    );
+
+/* Stock's USB request-queue add (0x40005a00), its append: `movea.l tail,%a1; move.l %a0,tail; move.l %a0,52(%a1)`.
+   Stock's port reset (0x40005c3c) clears the queue's head (0x402d7394) and tail (0x402d7390) to 0, and a request the
+   USB code appends after that reset, before the next list start (type 2), finds the tail 0 and writes 52(0): the
+   strict fault "pc 40005ab6 write page 00000000 first 00000034" of a host brown-out (frz gone). usbq_link appends as
+   stock does; with the tail 0 it clears the request's +52 (its ring successor) and starts the list as a type 2 add
+   does (head, then tail = the request), then rejoins stock at 0x40005aba. The transfer loop that appended (0x400060d8)
+   then walks its old list into the request, ends at the cleared +52 and stores head 0 (0x40006110): the queue idle
+   until the host's next list start, as stock's reset leaves it (frz gone-outage). Not in the audio
+   interrupt: the USB task's and the USB interrupt's queue only. */
+__asm__(
+    "  .text\n"
+    "  .align 2\n"
+    "  .globl usbq_link, usbq_link_null\n"
+    "usbq_link:\n"
+    "  movea.l 0x402d7390,%a1\n"
+    "  tst.l %a1\n"
+    "  beq.s usbq_link_null\n"
+    "  move.l %a0,0x402d7390\n"
+    "  move.l %a0,52(%a1)\n"
+    "  jmp 0x40005aba\n"
+    "usbq_link_null:\n"
+    "  clr.l 52(%a0)\n"
+    "  move.l %a0,0x402d7394\n"
+    "  move.l %a0,0x402d7390\n"
+    "  jmp 0x40005aba\n"
     );

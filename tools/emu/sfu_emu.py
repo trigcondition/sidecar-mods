@@ -2082,6 +2082,7 @@ def main():
         fn = TESTS.get(t) or NAMED[t]
         print(f"-- {t}: {fn.__doc__.splitlines()[0]}")
         fn(e)
+    U.check_sfx_missed()
     print(f"\n{'ALL PASS' if not U.fails else 'FAILED: ' + ', '.join(U.fails)}")
     sys.exit(1 if U.fails else 0)
 

@@ -1185,3 +1185,106 @@ and words 14/15 at 0x4010edc6, 1.74). In smpall no word differs from ss0. In smp
 words between ss0 and ss1/ss2: probably timing (the build changes how many instructions the interrupt runs), not
 proven. smpref compares words 0..7 (the 8 voice columns) only; smpall checks words 0..7 and reports a difference in any word (none). (An earlier
 note here said no CPU touches words 8..15: that `--watch-read` probe could not see SRAM reads, so it proved nothing.)
+
+## Per-block gates: the gate line, and ext_mix_det tests it (slots=1 only, emulator only)
+
+`ext_smute` is now byte 0 of `hook_gate`: 16 bytes on a 16-byte boundary in `.usr` (zero at every boot), one cache line
+of the V4e. Bytes 1..3 belong to 0026 (its three per-block stubs test them: pm, the audio-entry handler, the analog
+pin; 0026's design.md "Per-block gates"); the rest is free. The sample player's two detours (`ext_sr_mac`,
+`ext_sr_filt`) read byte 0 sixteen times a block anyway, so the line is in the cache when the other stubs test theirs:
+four hooks share one data line.
+
+`ext_mix_det` (the mixer call's detour) now tests byte 0 and calls `ext_smute_apply` only when a voice is marked this
+block; with no Sidecar machine playing it runs the displaced mixer call alone. Before, `ext_smute_apply` was entered
+every block (1500 a second) to find the mask 0. Cycle model, OS 1.74: 8 instructions and 135 to 204 cycles a block
+less (0.08 to 0.12 points). Test `us mixgate`: stock machines only, a pad trigged: 1800 blocks, 0 calls (0.5.2: 1800);
+BD on PLAITS and trigged: a call every block and S zero, as before; `hook_gate` on a 16-byte boundary.
+
+## The idle sample skip (slots=1 only, emulator only)
+
+The stock sample player runs its resampler (64 steps) and its filter (16 steps) for all 8 voices every block, whether
+a sample plays or not: a voice with nothing to play resamples a silence buffer. The 0.5.2 skip above took that work
+away for voices on a Sidecar machine; this one takes it away for a stock voice that plays nothing, without changing
+anything stock would compute. Same two detours, no new site.
+
+A voice is skipped in a block when, at the resampler site (`ext_sr_mac`), all of this holds:
+
+- it is a candidate: nothing plays (+40 = 0) or it plays the OFF sample: record +0 equals the data pointer of sample
+  table entry 0, read live from 0x41329e70 (248 frames of zero, what a trig with the sample slot OFF starts; the same
+  address on 1.73 and 1.74, DDR data);
+- its filter state (+44, 12 longs) is all zero;
+- both held in each of the 4 blocks before (`IDLE_K`; `ext_idle[v]` counts them, any other block resets the count).
+
+Instead of the resampler's 64 steps the stub leaves its state as the steps would. Each step adds the 64-bit value
+(rate asr 28 : rate << 4), rate = +12, into (advance : fraction) starting from (0 : +28); 64 of them are (rate asr 22
+: rate << 10) added once. The stub stores the fraction to +28, the advance to +32 and adds the advance to +4, then
+goes on to the DMA bookkeeping (0x4011cc56), which always runs. Instead of the filter and the output stage
+(`ext_sr_filt`) it sets the gain target +16 exactly as 0x4011cdf2..0x4011ce4c does (the owner from the table at
+0x40290dd8, its level word at 0x8000f776 + 84 (owner + 1) + 14, squared and doubled; 0 while the voice plays and its
+bit is set in 0x8000586c, the next block's start mask (stock ramps to 0 in the block before a retrigger); a quarter of the old value while the ending flag +41 is set and the kit's byte
++12 is 0), then jumps to the voice's two movclrl (0x4011ceee). S is not written: it still holds the zeros of the last
+stock block (zero input and zero filter state for 4 blocks) or the zeros `ext_smute_apply` wrote.
+
+A start is set up in the pass of the voice before (+40 = 1, +0 = the new sample, the filter state cleared), ahead of
+this voice's resampler site, so the block of a trig already runs stock's loops. A voice marked for the Sidecar skip
+takes that path first, as before.
+
+`ext_idle` (16 bytes on a 16-byte boundary in `.usr`, zero at boot): [0..7] the count per voice, [8] the voices
+skipped this block (the filter site reads it), [9] not 0 turns the idle skip off (tests only, by `--poke`: the loops
+then run as on 0.5.2), [12..15] a long, the voice-blocks skipped since boot (for a meter build's report).
+
+Build param `idleaudit = 1` (0021's mod.toml; tests only, never a release): nothing is skipped. Where the skip would
+be taken the stock block runs, and its results are compared with what the skip would have left: S all zero
+(`ext_aud_bad` bit 0), +16 (bit 1; not across a start), +28 / +32 / +4 (bit 2), the filter state still zero while the
+voice stays a candidate (bit 3). `ext_aud_n` counts the audited voice-blocks, `ext_aud_bad_n` the failed checks.
+
+Cost [measured, OS 1.74, cycle model and instruction counts; 12 tracks with every sample slot OFF, playing]: 116.10
+to 93.79 M instructions a second, the model's busy share 96.7 to 85.4 %: about 1.4 points of the block for each idle
+voice (2.8 M instructions a second). The 4-track project: 95.3 to 84.0 %. A voice that is not skipped pays the test,
+about 15 instructions a block (all 8: 0.2 points). `modcost_emu` (stock pattern playing): the mods' total over stock
+goes from +2.31 M to -19.96 M instructions a second: with idle voices the build now runs less code than stock.
+The model charges cache refills generously; expect a smaller share on the unit.
+
+Tests [rytm-emu-qperf, OS 1.74]:
+- `us smpidle` (fails on the build before: 512 resampler and 128 filter iterations a block with every slot OFF):
+  slots OFF: 0 iterations, all 8 voices counted idle and skipped; the switch off: 512 again; a trig with a filled slot
+  plays and its voice alone runs (64 a block); after the sample and its tail the voice is idle again; a looped sample
+  keeps its voice running.
+- `us smpstate`: from one snapshot, the skip on against the skip switched off, both stopped at the same audio
+  interrupt: the 8 voice records, S, the mixer ring and the block counter are byte-identical. Cases: slots OFF, a
+  one-shot, a loop, a tuned OFF voice, a tuned one-shot, a muted track.
+- `us smpaudit` (US_AUDIT=<a tag built with idleaudit=1>): 1.44 M audited voice-blocks over ten cases (slots OFF, a
+  sample, tune, a sample lock, a slot set back to OFF, a machine change, a kit reload, mute, stop and start, a kit
+  change): no failed check. The audit itself was checked with a wrong build (the shift 9 for 10 and `IDLE_K` 0): every
+  case failed with bit 2. `IDLE_K` 0 alone raised no other bit in these cases; the 4 blocks are margin.
+- `us smplayer smpvoices smpnoise smpswitch smpseq smplong smpcpu smpref smpshared smpall mixgate` pass; `smpcpu` and
+  `smpshared` count the Sidecar skip with the idle skip switched off, so their numbers are 0.5.2's.
+
+Not covered: 1.73 is not emulated (the sites and the closed form are the same bytes; the port translates the
+addresses); the unit (no meter number yet).
+
+Fix-round additions to the idle skip's tests:
+- `us smpwav`: a pattern playing in the snapshot (BD and SD on a filled slot, CH with the slot OFF), 2 s recorded with
+  `--wav` (every DAC word of the codec's frames) with the skip on and with it off: words 0..13 of all 23,999 frames
+  (the voices, the sends, the digital mix) are byte-identical; 20,806 voice-blocks were skipped in the one run, none
+  in the other. Words 14 / 15 differ by up to 4 of the recording's 16-bit steps: they carry the analog return, and
+  rytm-emu renders the codec's input from the control frame as the SRAM holds it at that instant (its src/bus.rs), so
+  an interrupt that ends earlier moves it. Inferred to be the emulator's model, not proven on a unit.
+- `smpref` (US_REF) cannot compare a build with the idle skip against one without: it reads the mixer's ring at a fixed
+  instruction count, and with the skip the interrupt is further along at that instant (one block of the ring differs).
+  A build of the same source that never takes the skip gives a ring byte-identical to the build before
+  (`US_REF=<before> us smpref` on that build: no word differs); `smpstate` and `smpwav` compare on against off.
+- The emulator base of a build with the skip is taken at another phase of the UI tick than the build before's (the
+  boot runs with less interrupt load). Four tests with no margin for that failed on the first base (`ms padword`
+  fltr_E_func, `pm morph_timeout`, `sfu ext`, `rui pass`) and pass, with their whole suites, on a base of the same
+  image taken 8 M instructions (40 ms) later; a build that never skips fails `sfu ext` and `rui frame` on a base
+  shifted by 3.37 M. `pm morph_timeout`: the same fade, 1 to 5 ms later against a bound with no margin.
+
+## 0.5.3 quiet
+
+While 0026's `rui_quiet` is 1 (no Sidecar host has spoken on the USB link: the port down, or 10 s after the port came up
+with no host message; mods/0026-remote-ui/design.md "0.5.3 quiet") this mod's sends are held: see that section for which
+helper does what. Tests: `sfx_emu.py quiet quietwake quietback`.
+Fix round 1 (review LOW-3): the slot-prints scan (`sp_tick`) treats quiet (`rui_quiet == 1`; 2 is the port down) as no host. A refused `ext_ui_lock` while
+quiet waits for the next scan (20 ticks), not 4, so the 128-kit scan runs once a second in the quiet, as with no host,
+not 5 times.

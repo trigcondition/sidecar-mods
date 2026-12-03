@@ -665,6 +665,68 @@ def t_qperf_flag_moved_since_boot(e):
           all(a[1] != b[1] for a, b in zip(q, q[1:])), q)
 
 
+BLK_COUNT = 0x419ca2ac       # the OS's audio block counter (1500 a second; re/symbols.toml audio_block_count)
+KEY_STATE = 0x418d1344       # the panel key state's long with group 6 (FUNC: 0x00002000) [re/os: panel_key_state]
+
+
+def peek_words(r, addr):
+    """DTBOOT_PEEK's word at each status line: [u32]"""
+    return [int(x, 16) for x in re.findall(rf"\[{addr:08x}\]=([0-9a-f]{{8}})", r["out"])]
+
+
+def t_qpgate(e):
+    """The audio interrupt's entry handler (rui_render_in) behind its gate: with the hello done and the pot, FUNC, the
+    macros and the mute still, the QUICK PERF compare (and the rest of the handler) is not entered every block: only at
+    its look every 256 blocks (the freeze probe's) and when something woke it. The pot's store (the panel parser's
+    exit) wakes it in the same block, so a move's first report is not later than before the gate: the block the store
+    is seen in, or the next. FUNC the same. A second after the last panel message the gate is 0 again."""
+    slow = e.syms.get("rytm-0026-remote-ui:rin_slow") or e.sym("rui_render_in")
+    gl = e.syms.get("rytm-sidecar:hook_gate")
+    cnt = lambda r: r["status"][-1][2].get(slow, -1) if r["status"] else -1   # noqa: E731
+    gate = lambda r: None if gl is None else e.peek(r["snap"], gl + 2, 1)[0]   # noqa: E731
+    r = e.run("qpg-idle", 4000, [], script=[], counts=(slow,))
+    n, q = cnt(r), qps(r)
+    print(f"    a host, nothing touched, 4 s: the handler's body {n} times, {len(q)} 0E report(s), gate {gate(r)}")
+    check("qpgate: a host, nothing touched, 4 s: the hello's one 0E report", len(q) == 1, q)
+    check("qpgate: the handler's body ran at its looks and wakes only (under 100 times; every block is 6000)",
+          0 < n < 100, n)
+    check("qpgate: its gate byte (hook_gate + 2) is 0 at the end", gate(r) == 0, gate(r))
+    a_sent = e.sym("qp") + 40
+    # eight moves 350 ms apart (past the 300 ms the handler lingers after a panel message, so each is a fresh wake), at
+    # odd phases against the audio block; then FUNC down and up (the release 400 ms after the press: a fresh wake too)
+    moves = [(1500 + 350.37 * i, 100 + i) for i in range(8)]
+    r = e.run("qpg-move", 6400, [(4700, "press", "FUNC", 400)], script=[], counts=(slow,),
+              extra=[x for t, v in moves for x in ("--qperf", f"{v}@{e.at(t)}")] + ["--every", "0.05M"],
+              env=dict(DTBOOT_PEEK=f"{QP_POS:x},{BLK_COUNT:x},{a_sent:x},{KEY_STATE:x}"))
+    pos, bl, sent, ks = (peek_words(r, a) for a in (QP_POS, BLK_COUNT, a_sent, KEY_STATE))
+    ln = min(len(pos), len(bl), len(sent), len(ks))
+
+    def lat(i1):
+        """the block counter's steps from line i1 (an input's change first seen) to the line the next report is seen
+        in. The report leaves at the audio interrupt's entry and the counter steps later in the same interrupt, so a
+        report in the first block after the change reads 0 or 1 (where the line falls), one a block later 1 or 2."""
+        if i1 is None:
+            return None
+        i2 = next((i for i in range(i1, ln) if sent[i] != sent[max(i1 - 1, 0)]), None)
+        return None if i2 is None else bl[i2] - bl[i1]
+    lp = [lat(next((i for i in range(ln) if pos[i] == v), None)) for _, v in moves]
+    ifn = next((i for i in range(ln) if ks[i] & 0x2000), None)
+    ifr = next((i for i in range(ifn or ln, ln) if not ks[i] & 0x2000), None)
+    lf, lr = lat(ifn), lat(ifr)
+    q, n = qps(r), cnt(r)
+    print(f"    the pot's 8 moves: reports {lp} block(s) after the store; FUNC down {lf}, up {lr}; "
+          f"{[(x['pos'], x['flags']) for _, x in q]}; the body {n} times; gate {gate(r)}")
+    check("qpgate: each move's 0E in the first audio block after its store, as before the gate (the counter's steps "
+          "0 or 1 for every move, 0 for at least one: a block later would never read 0)",
+          all(x is not None and 0 <= x <= 1 for x in lp) and 0 in lp, lp)
+    check("qpgate: FUNC down and up: each reported within a block too", lf is not None and 0 <= lf <= 1 and
+          lr is not None and 0 <= lr <= 1, (lf, lr))
+    check("qpgate: the reports: the hello's, the 8 positions (moved), FUNC held, FUNC released",
+          [(x["pos"], x["flags"] & 3) for _, x in q] == [(0, 0)] + [(v, 2) for _, v in moves] + [(107, 3), (107, 2)], q)
+    check("qpgate: the body ran only around the panel's messages (under 5200 times in 6.4 s; every block is 9600), "
+          "the gate 0 a second after the last", 0 < n < 5200 and gate(r) == 0, (n, gate(r)))
+
+
 def t_scene_report(e):
     """0F <n>: the hello's (0, none); CC 92 = 3 on the auto channel (DIN): 3; SCNE (a tap: scene mode), then SD: 2;
     CC 92 = 0: 0. (SCNE held + a pad selects nothing [measured, stock].)"""
@@ -950,7 +1012,28 @@ def t_boot(e):
           h and all(t >= h[0]["t"] for t in a), (t_cmd, h[:1], a))
 
 
-TESTS = dict(frame=t_frame, kill=t_kill, escape=t_escape, noread=t_noread, full=t_full, cost=t_cost, pass_=t_pass, splash=t_splash,
+def t_qplinger(e):
+    """After a panel message the audio-entry handler keeps looking every block for RIN_LINGER blocks, so what the key
+    or knob leads to in the UI task (the QUICK PERF mute) still goes out within a block of its store. A UI tick on a
+    loaded Rytm is 66..84 ms apart (measured on a unit), and a key's effect can land two ticks after the key: the
+    handler must linger at least 200 ms (300 blocks), not 100. One pot move, then nothing: the body's runs. The panel
+    receiver's exit notes the message in its own byte (hook_gate + 4), written before the gate byte and taken by the
+    handler: 0 again at the end."""
+    slow = e.syms.get("rytm-0026-remote-ui:rin_slow") or e.sym("rui_render_in")
+    gl = e.syms.get("rytm-sidecar:hook_gate")
+    r = e.run("qpl-one", 3000, [], script=[], counts=(slow,), extra=["--qperf", f"90@{e.at(1500)}"])
+    n = r["status"][-1][2].get(slow, -1) if r["status"] else -1
+    g = None if gl is None else (e.peek(r["snap"], gl + 2, 1)[0], e.peek(r["snap"], gl + 4, 1)[0])
+    q = qps(r)
+    print(f"    one pot move at 1.5 s, 1.5 s more: the handler's body {n} times, gate and panel bytes {g}, reports "
+          f"{[(x['pos'], x['flags']) for _, x in q]}")
+    check("qplinger: the move reported (the hello's 0E, then position 90)", [x["pos"] for _, x in q] == [0, 90], q)
+    check("qplinger: the body ran every block for 300..470 blocks after the panel message (200..313 ms), plus the looks",
+          320 <= n <= 520, n)
+    check("qplinger: the gate byte and the panel byte (hook_gate + 2, + 4) are 0 at the end", g == (0, 0), g)
+
+
+TESTS = dict(qpgate=t_qpgate, qplinger=t_qplinger, frame=t_frame, kill=t_kill, escape=t_escape, noread=t_noread, full=t_full, cost=t_cost, pass_=t_pass, splash=t_splash,
              qperf_report_sweep=t_qperf_report_sweep, qperf_flag_moved_since_boot=t_qperf_flag_moved_since_boot,
              scene_report=t_scene_report, host_cmd_mute_toggles_only_differing=t_host_cmd_mute,
              host_cmd_scene=t_host_cmd_scene, host_cmd_perf=t_host_cmd_perf, host_cmd_ack=t_host_cmd_ack,
