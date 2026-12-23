@@ -39,7 +39,9 @@ public class ApplySymbols extends GhidraScript {
         name(0x400122b6L, "sound_init_defaults", true);
         name(0x4003355cL, "kit_param_changed", true);
         name(0x40035fe8L, "ui_set_title", true);
+        name(0x40036304L, "grid_rec_toggle", true);
         name(0x40036370L, "live_rec_active", true);
+        name(0x4003638aL, "live_rec_set", true);
         name(0x400367c6L, "trig_keys_held", true);
         name(0x40037826L, "page_view_activate", true);
         name(0x400378a6L, "param_apply_delta", true);
@@ -53,6 +55,7 @@ public class ApplySymbols extends GhidraScript {
         name(0x40039f3cL, "param_edit_handler", true);
         name(0x40039f3cL, "page_knob_turn", true);
         name(0x4003a048L, "param_edit_resume", false);
+        name(0x4003ab8cL, "page_cycle_remsl", false);
         name(0x4003ab9cL, "page_cycle_after_invalidate", false);
         name(0x4003b8aaL, "sound_apply_step_locks", true);
         name(0x4003cc94L, "pattern_grid_view_keys", true);
@@ -77,11 +80,13 @@ public class ApplySymbols extends GhidraScript {
         name(0x40081d40L, "button_driver", true);
         name(0x40081fcaL, "panel_encoder_input", true);
         name(0x40082084L, "panel_receiver", true);
+        name(0x400824bcL, "panel_receiver_done", false);
         name(0x400829d4L, "mem_new", true);
         name(0x40083d6cL, "sysex_router", true);
         name(0x4008575eL, "midi_out_port", true);
         name(0x400859acL, "sysex_send", true);
         name(0x40098b54L, "memcpy", true);
+        name(0x40099e70L, "seq_next_pattern_get", true);
         name(0x4009a9bcL, "trig_fire", true);
         name(0x4009aacaL, "trig_fire_euclid_flag_load", false);
         name(0x4009aad2L, "trig_fire_euclid_flag_resume", false);
@@ -181,6 +186,7 @@ public class ApplySymbols extends GhidraScript {
         name(0x40100682L, "static_ctors_run", true);
         name(0x40100a12L, "rtos_idle_wait_pc", true);
         name(0x4010d7e0L, "audio_dsp_block_example", false);
+        name(0x4010e3b4L, "fx_pre_block", true);
         name(0x4010e650L, "fx_generate", true);
         name(0x4010e8a0L, "fx_return_gain_route_site", false);
         name(0x4010ea30L, "voice_output_mix", true);
@@ -237,10 +243,14 @@ public class ApplySymbols extends GhidraScript {
         name(0x40290dd8L, "voice_owner_track", false);
         name(0x405c8c90L, "seq_play_state", false);
         name(0x405c8ceaL, "seq_prev_step", false);
+        name(0x405c8dd8L, "seq_next_scheduled", false);
         name(0x4076592fL, "project_track_words", false);
         name(0x407f2793L, "pattern_scale_fields", false);
         name(0x41255933L, "kit_track_words", false);
+        name(0x412f3e7fL, "seq_chain_rows", false);
         name(0x412f3e91L, "seq_next_pattern", false);
+        name(0x412f59ffL, "seq_chain_row", false);
+        name(0x413189a3L, "seq_chain_mode", false);
         name(0x413db244L, "usb_midi_sysex_state", false);
         name(0x413db254L, "usb_midi_port_state", false);
         name(0x413db258L, "usb_midi_ring_fill", false);
@@ -269,6 +279,7 @@ public class ApplySymbols extends GhidraScript {
         name(0x800067c4L, "trig_velocity", false);
         name(0x80007b44L, "fx_reverb_out", false);
         name(0x80007c44L, "fx_delay_out", false);
+        name(0x8000e1c4L, "fx_delay_offset", false);
         name(0x8000e5b0L, "trig_sound_array", false);
         name(0x8000f7a8L, "lfo_track_array", false);
         name(0x8000fbb8L, "fx_return_level_delay", false);
@@ -276,6 +287,6 @@ public class ApplySymbols extends GhidraScript {
         name(0x8000fc58L, "trig_kit_copied", false);
         name(0x8000fc8cL, "applied_kit", false);
         name(0x8000fef4L, "fx_mix_ring_slot", false);
-        println("applied 259 symbols");
+        println("applied 270 symbols");
     }
 }

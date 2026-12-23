@@ -13,6 +13,7 @@ excludes_params = ["0022-looper:keys"]
 # pm (0.5.0): the LFO call 0x40120fae and trig_fire's 0x4009afa0 are the sites of the unreleased 0004-lfo-rnd and
 # 0003-velocity-humanise (decision O5: those stay unreleased and never in one image with this)
 # 0.5.2: smpl_cycle_det's site 0x4003ab86 is 0013-voice-dac's hpf_cycle (the page key's cycle), 0013 not in RELEASE_MODS
+# (since the core-ar2 port, core_cycle is there, which 0013's hpf_cycle overlaps too)
 excludes = ["0003-velocity-humanise", "0004-lfo-rnd", "0013-voice-dac"]
 
 # re-only | built | hardware-verified | retracted
@@ -104,6 +105,12 @@ pm (0.5.0): the Rytm's own sound parameters modulated from the host (5A ops 04 O
 trig_fire (detour 0x4009afa0); a Rytm scene lock beats an override. Excludes 0003 / 0004. design.md "pm". Emulator only.
 """
 
+[params]
+# fxgate: 1 points the four call sites of the FX pre-block and the FX block in the audio interrupt at the FX gate's
+# wrappers (fxg_pre, fxg_stage; registry, design.md "fxg"); 0 leaves stock's operands: the gate's code is in the area
+# but never called, its boot self-check fails and the build is the FX report alone.
+fxgate = 1
+
 [sources]
 stub = "stub.s"      # generated from rui.c by build.sh
 
@@ -114,9 +121,41 @@ subscribe = [
   { event = "ev_key",  fn = "rui_key",  order = 10 },
   { event = "ev_enc",  fn = "rui_enc",  order = 10 },
   { event = "ev_render_in", fn = "rui_render_in", order = 90 },   # round 6: the stock SysEx flag's gaps (txsx_wait)
+  # the core-ar2 port: core-ar2's routes for three of 0026's old sites (core's own sites are there)
+  { event = "ev_seq_tick", fn = "sq_end", order = 50 },       # the sequencer clock's exit (was sq_end_det, 0x4009bf9e)
+  { event = "ev_project_save", fn = "pj_save", order = 50 },  # save's entry (was pj_save_det, 0x400b0738)
+]
+# the core-ar2 port (F9): SMPL WAVEFORM's shown in core's page-key cycle (was smpl_cycle_det at 0x4003ab86): rui.c smpl_view_page
+# lp (0.6.0): SIDECAR LFO 1 / 2, two pages with no knobs (rui.c lp_pages, ids 15 and 16), the second and third page of
+# the LFO key on the voice tracks (CORE_VIEW_LFO) and on the FX track (CORE_VIEW_FX_LFO); each entry's shown (lp_shown)
+# answers 1 only while the host has claimed the pages, so without a host the LFO key is stock's one page
+contribute = [
+  { to = "core_view_pages", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:smpl_view_page", 0]] },
+  { to = "core_pages", order = 60, data = "00000000", relocs = [[0, "abs32", "sym:lp_pages", 0]] },    # 15 SIDECAR LFO 1
+  { to = "core_pages", order = 60, data = "00000000", relocs = [[0, "abs32", "sym:lp_pages", 40]] },   # 16 SIDECAR LFO 2
+  { to = "core_view_pages", order = 60, data = "00000000", relocs = [[0, "abs32", "sym:lp_vp", 0]] },
+  { to = "core_view_pages", order = 60, data = "00000000", relocs = [[0, "abs32", "sym:lp_vp", 12]] },
+  { to = "core_view_pages", order = 60, data = "00000000", relocs = [[0, "abs32", "sym:lp_vp", 24]] },
+  { to = "core_view_pages", order = 60, data = "00000000", relocs = [[0, "abs32", "sym:lp_vp", 36]] },
+  # lf2p: LFO 2's page (rui.c lf2p_page, id 17), the LFO key's page 2 (order 55: before SIDECAR LFO 1 / 2), its knobs own
+  # ids 555..562 (core_params: the values; core_knob_looks: each the stock LFO knob in its place; core_param_locks: their
+  # labels and names, no locks)
+  { to = "core_pages", order = 55, data = "00000000", relocs = [[0, "abs32", "sym:lf2p_page", 0]] },
+  { to = "core_view_pages", order = 55, data = "00000000", relocs = [[0, "abs32", "sym:lf2p_vp", 0]] },
+  { to = "core_view_pages", order = 55, data = "00000000", relocs = [[0, "abs32", "sym:lf2p_vp", 12]] },
+  { to = "core_params", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:lf2p_params", 0]] },
+  { to = "core_param_locks", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:lf2p_locks", 0]] },
+  { to = "core_knob_looks", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:lf2p_looks", 0]] },
+  { to = "core_knob_looks", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:lf2p_looks", 24]] },
+  { to = "core_knob_looks", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:lf2p_looks", 48]] },
+  { to = "core_knob_looks", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:lf2p_looks", 72]] },
+  { to = "core_knob_looks", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:lf2p_looks", 96]] },
+  { to = "core_knob_looks", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:lf2p_looks", 120]] },
+  { to = "core_knob_looks", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:lf2p_looks", 144]] },
+  { to = "core_knob_looks", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:lf2p_looks", 168]] },
 ]
 
 [requires]
 shared = false
 # the host's 0x30..0x3F reach it only through 0022's SysEx router (rui=1); elekloader's `requires` (with what build.py finds in the bytes; tools/build.py cross_refs)
-mods = ["0021-ext", "0022-looper"]   # 0021: ext_stepbox and us_cubox at their fixed addresses (registry patches: cross_refs sees no cave there)
+mods = ["0021-ext", "0022-looper", "0029-sendfx-ui"]   # 0021: ext_stepbox and us_cubox at their fixed addresses (registry patches: cross_refs sees no cave there)

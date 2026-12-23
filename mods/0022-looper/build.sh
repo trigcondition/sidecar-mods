@@ -4,15 +4,19 @@
 # router, byte for byte); the build's param slots (--defsym P_SLOTS) picks one with .if.
 set -e
 cd "$(dirname "$0")"
+# the flags that turn off a pass with known wrong code on m68k, where the compiler has them (fold-mem-offsets,
+# late-combine-instructions): tools/m68k_probed_cflags.sh
+export M68K_GCC="${M68K_GCC:-m68k-elf-gcc}"   # one compiler for the probe and the compile
+PROBED=$(../../tools/m68k_probed_cflags.sh)
 for v in 1 0; do
-  m68k-elf-gcc -mcpu=5475 -msoft-float -Os -ffreestanding -fno-builtin -fomit-frame-pointer -DLP_SLOTS=$v -DLP_SFX=0 -DLP_RUI=0 -DLP_FXIN=0 -S looper.c -o looper$v.s.tmp
+  "$M68K_GCC" -mcpu=5475 -msoft-float -Os -ffreestanding -fno-builtin -fomit-frame-pointer $PROBED -DLP_SLOTS=$v -DLP_SFX=0 -DLP_RUI=0 -DLP_FXIN=0 -S looper.c -o looper$v.s.tmp
 done
 # sfx=1 (with 0029-sendfx-ui): the slots router plus SENDFX 21/22 to 0029's mailbox
-m68k-elf-gcc -mcpu=5475 -msoft-float -Os -ffreestanding -fno-builtin -fomit-frame-pointer -DLP_SLOTS=1 -DLP_SFX=1 -DLP_RUI=0 -DLP_FXIN=0 -S looper.c -o looper2.s.tmp
+"$M68K_GCC" -mcpu=5475 -msoft-float -Os -ffreestanding -fno-builtin -fomit-frame-pointer $PROBED -DLP_SLOTS=1 -DLP_SFX=1 -DLP_RUI=0 -DLP_FXIN=0 -S looper.c -o looper2.s.tmp
 # rui=1 (with 0026-remote-ui; needs sfx=1): the sfx router plus 0x30..0x3F to 0026's mailbox
-m68k-elf-gcc -mcpu=5475 -msoft-float -Os -ffreestanding -fno-builtin -fomit-frame-pointer -DLP_SLOTS=1 -DLP_SFX=1 -DLP_RUI=1 -DLP_FXIN=0 -S looper.c -o looper3.s.tmp
+"$M68K_GCC" -mcpu=5475 -msoft-float -Os -ffreestanding -fno-builtin -fomit-frame-pointer $PROBED -DLP_SLOTS=1 -DLP_SFX=1 -DLP_RUI=1 -DLP_FXIN=0 -S looper.c -o looper3.s.tmp
 # fxin=1 (with 0030-fx-in; needs rui=1): the rui router plus FX IN (26) to 0030's switch
-m68k-elf-gcc -mcpu=5475 -msoft-float -Os -ffreestanding -fno-builtin -fomit-frame-pointer -DLP_SLOTS=1 -DLP_SFX=1 -DLP_RUI=1 -DLP_FXIN=1 -S looper.c -o looper4.s.tmp
+"$M68K_GCC" -mcpu=5475 -msoft-float -Os -ffreestanding -fno-builtin -fomit-frame-pointer $PROBED -DLP_SLOTS=1 -DLP_SFX=1 -DLP_RUI=1 -DLP_FXIN=1 -S looper.c -o looper4.s.tmp
 {
   echo "| Mod 0022 - looper mode: TRK + REC, pads as clip slots, reported to the USB host."
   echo "| GENERATED from looper.c by build.sh (m68k-elf-gcc -mcpu=5475 -Os, LP_SLOTS=1 and 0); edit looper.c."

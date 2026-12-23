@@ -1,0 +1,56 @@
+Sidecar patch on elekloader's core-ar2 0.23 (a3b106f): a per-id early out in core_lock_by_id_in.
+Drop this file (and its entry in re/os/1.74.toml core_patches) once upstream core-ar2 carries it, or to go back to
+upstream's search.
+
+lock.c: with a trig held, stock asks a knob's lock (the sound set's vtable +60, core_lock_get_vt) for every knob it
+draws, about 800 times a second for each held trig, and core_lock_set_param first searches all registered lockable
+parameters for the id (core_lock_by_id_in), nearly always a stock id no parameter has. A bit per id below 1024, set in
+make() for each parameter by_code takes, answers those at once. Exact: the parameters are const tables, made once; an
+id at or above 1024, or a negative one, still searches; a bit left set for an id whose code was taken by a later
+parameter only sends that id through the search, as before; no caller reads *code after a 0. Measured with
+tools/emu/skips_emu.py heldtrig and the timing emulator (4 held trigs, stopped, 30 encoder detents): the lock-get
+path's share of the held trigs' extra cycles.
+
+diff --git a/mods/core-ar2/lock.c b/mods/core-ar2/lock.c
+--- a/mods/core-ar2/lock.c
++++ b/mods/core-ar2/lock.c
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: GPL-2.0-or-later */
+ /* Copyright (C) 2026 irpina, Iced-Cream and the elekloader contributors. */
+ /* Part of elekloader, https://github.com/elekloader/elekloader (see NOTICE). */
++/* modified by trigcondition, 2026-12-03: an early out per id in core_lock_by_id_in */
+ /* core-ar2 0.8: lockable mod parameters, the first part of the lock service
+  * (README, "Lockable parameters"). Every address is OS 1.74's.
+  *
+@@ -89,6 +90,13 @@
+ static unsigned char used[LAST_CODE + 1 - FIRST_CODE];   /* the codes with a parameter */
+ static int n_used;
+ static volatile int made;
++/* the ids below ID_BITS some parameter has, a bit each (made with the codes):
++ * core_lock_by_id_in answers 0 at once for any other id below ID_BITS. Stock
++ * asks it for every knob it draws with a trig held, nearly always for a stock
++ * id no parameter has; a bit set for an id no longer in by_code only sends
++ * that id through the search, as before */
++#define ID_BITS 1024
++static unsigned char id_bits[ID_BITS / 8];
+ 
+ /* and its strings, cut to what stock shows: stock draws a short name with a
+  * plain %s into a 128-byte stack buffer (0x4007154c, by 0x40097dcc), so no
+@@ -121,6 +129,8 @@
+                     if (!by_code[code])
+                         used[n_used++] = code;
+                     by_code[code] = *p;
++                    if ((uint32_t)(*p)->id < ID_BITS)
++                        id_bits[(*p)->id >> 3] |= 1 << ((*p)->id & 7);
+                     lfo_ok[code] = !!(c[1] & LFO);
+                     route_ok[code] = !!(c[1] & ROUTE);
+                     kit_ok[code] = (*p)->field >> 28 == SC_KIT;
+@@ -369,6 +379,8 @@
+         return 0;
+     if (!made)
+         make();
++    if ((uint32_t)id < ID_BITS && !(id_bits[id >> 3] & (1 << (id & 7))))
++        return 0;
+     for (i = 0; i < n_used; i++) {
+         *code = used[i];
+         if (by_code[*code]->id == id && (kit < 0 || kit == kit_ok[*code]))

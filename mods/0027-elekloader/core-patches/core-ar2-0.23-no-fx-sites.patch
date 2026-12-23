@@ -1,0 +1,35 @@
+Sidecar patch on elekloader's core-ar2 0.23 (a3b106f), the core trim, second trim (one of the three files that were
+core-ar2-0.23-no-idle-sites.patch; applied in the order no-fx-sites, no-intake-site, no-render-out): the delay's
+and the reverb's sites in the audio interrupt are not installed. Drop this file (and its entry in re/os/1.74.toml
+core_patches) to put them back. Each line of area code a block touches costs time whatever it does (the interrupt's
+code no longer fits the cache), so a wrapper that only calls stock is not free.
+
+- The delay's site (0x4010e7c4, core_fx_delay_site): no delay skip at all. core_fx_delay skips stock's delay only
+  while its bus is 0 and its 4 MB line holds nothing but 0. Stock's delay, once fed, never decays to exactly 0, and
+  the Sidecar leaves core's delay clear off (it changes the sound), so the skip holds only until a project's first
+  echo; from then on the wrapper reads the bus and the delay's output and state every block for a skip that cannot
+  follow. A set that uses no delay on any track is not the case to make faster. Without the site the FX block has
+  stock's own `jsr 0x4010da24; move.w 0x8000fbb6,%d3`. core_fx_delay stays linked and is never called, so
+  core_delay_clear_want has no effect and core_fx_skips stays 0. The send trim (core_fx_send_site, with
+  core_fx_skip_want) is untouched.
+- The reverb's site (0x4010e81e, core_fx_reverb_site). core_fx_reverb calls stock's reverb and nothing else unless
+  core_reverb_clear_want is set, and that clear changes the sound, so no Sidecar mod sets it. Without the site the FX
+  block has stock's own `jsr 0x4010d434; move.l #0x1000,%d4`. core_fx_reverb stays linked and is never called.
+
+Nothing else in the core calls core_fx_delay_site or core_fx_reverb_site (grep: their sites were the only uses). The
+Sidecar's tools/build.py refuses a mod that would need one of them (core_delay_clear_want, core_fx_skips,
+core_reverb_clear_want) while this file is in core_patches.
+
+diff --git a/mods/core-ar2/mod.json b/mods/core-ar2/mod.json
+index 28edd0e..8ea56f5 100644
+--- a/mods/core-ar2/mod.json
++++ b/mods/core-ar2/mod.json
+@@ -75,8 +75,6 @@
+   {"addr": "0x4011cd46", "stock": "41eb002c2f08", "op": "jsr", "target": "core_sample_h2"},
+   {"addr": "0x40121134", "stock": "4eb94011c1e0", "op": "jsr", "target": "core_sample_intake_s"},
+   {"addr": "0x4010e75e", "stock": "22032003ed89", "op": "jmp", "target": "core_fx_send_site"},
+-  {"addr": "0x4010e7c4", "stock": "4ebaf25e36398000fbb6", "op": "jsr", "target": "core_fx_delay_site"},
+-  {"addr": "0x4010e81e", "stock": "4ebaec14283c00001000", "op": "jsr", "target": "core_fx_reverb_site"},
+   {"addr": "0x400a2c5a", "stock": "4eb9400790bc", "op": "jsr", "target": "core_tick"},
+   {"addr": "0x400a2cc2", "stock": "4eb9400790f2", "op": "jsr", "target": "core_draw"},
+   {"addr": "0x400a4838", "stock": "4eb9400a0336", "op": "jsr", "target": "core_key"},

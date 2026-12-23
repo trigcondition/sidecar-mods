@@ -1,0 +1,60 @@
+Sidecar patch on elekloader's core-ar2 0.23 (a3b106f): uirec's hook answers a plain stock id's UI record itself,
+without the call into looks.c. Drop this file (and its entry in re/os/1.74.toml core_patches) to go back to the call
+for every id.
+
+looks.s: stock asks uirec (0x400ff5c2, core's site) for every knob it draws, and with trigs held on the TRIG page for
+each held step's knobs. core_uirec_hook saved %a0 / %a1 and called core_uirec for each, which asks core_knob_face and
+core_machine_look_of before it answers stock's own record for nearly every id. The hook now answers 0x419a4888 +
+84 * id at once for an id 0..468 when core_knob_faces is empty (it is fixed at link) and the id's parameter record
+(0x401bfbc8 + 52 * id) names a machine slot outside 34..52; any other id, or a bundle with knob faces, takes the call
+as before. Exact: for such an id core_knob_face answers 0 (no entry) and core_machine_look_of answers 0 (its first
+test, the slot read once as there), so core_uirec answers core_knob_stock_ui(id), the same address; %a0 is kept, %a1
+untouched, as stock's body. Measured in the timing emulator (tools/emu/skips_emu.py heldtrig's scenario, 4 held
+trigs, stopped): their extra cycles 29.3 -> 27.5 M, the idle UI 464.7 -> 462.4 M.
+
+diff --git a/mods/core-ar2/looks.s b/mods/core-ar2/looks.s
+--- a/mods/core-ar2/looks.s
++++ b/mods/core-ar2/looks.s
+@@ -1,6 +1,7 @@
+ | SPDX-License-Identifier: GPL-2.0-or-later
+ | Copyright (C) 2026 irpina, Iced-Cream and the elekloader contributors.
+ | Part of elekloader, https://github.com/elekloader/elekloader (see NOTICE).
++| modified by trigcondition, 2026-12-03: uirec answers a plain stock id without the call
+ | core-ar2 0.13: knob looks (looks.c). Two stock lookups, from their first
+ | instruction:
+ |
+@@ -18,9 +19,33 @@
+         .text
+         .globl  core_uirec_hook, core_range_hook, core_graphic_hook
+ 
++| A stock id 0..468 that no knob face can take (core_knob_faces is empty,
++| fixed at link) and whose parameter record's machine slot is not one
++| core_machines may fill (34..52) gets its own UI record here, without the
++| call: core_uirec's answer for it (core_knob_face 0, core_machine_look_of 0,
++| core_knob_stock_ui(id)). Only %a0 is used, and kept; any other id, or a
++| bundle with knob faces, goes the whole way as before.
+         .align  2
+ core_uirec_hook:
+-        move.l  %a1,-(%sp)
++        move.l  4(%sp),%d0                | id
++        cmpi.l  #469,%d0
++        bcc.s   9f                        | unsigned: a negative id too
++        tst.l   core_knob_faces
++        bne.s   9f
++        move.l  %a0,-(%sp)
++        move.l  %d0,%d1
++        mulu.w  #52,%d1
++        addi.l  #0x401bfbc8,%d1           | the record (machines.c RECORDS)
++        movea.l %d1,%a0
++        move.l  (%a0),%d1                 | its slot
++        movea.l (%sp)+,%a0
++        subi.l  #34,%d1
++        cmpi.l  #18,%d1
++        bls.s   9f                        | 34..52: core_machine_look_of decides
++        mulu.w  #84,%d0
++        addi.l  #0x419a4888,%d0           | looks.c UIRECS + UIREC_SIZE * id
++        rts
++9:      move.l  %a1,-(%sp)
+         move.l  %a0,-(%sp)
+         move.l  12(%sp),-(%sp)            | id
+         jsr     core_uirec

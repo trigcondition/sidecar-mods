@@ -1,0 +1,27 @@
+[mod]
+id      = "0032-din-tx"
+title   = "DIN MIDI out: a clock or stop byte at a transfer's end no longer loses messages or hangs the sender"
+
+enabled = false
+
+# code in elekloader's DDR area (needs 0027-elekloader), copied at reset, before stock sets up the MIDI UART
+area    = "elek"
+
+# re-only | built | hardware-verified | retracted
+status  = "built"
+
+summary = """
+A fix of stock's DIN MIDI transmitter. Stock sends messages by DMA and real-time bytes (clock, start, stop) by the UART's
+interrupt. When a real-time byte meets the end of a DMA transfer, stock's books go wrong: a transfer that waits is dropped or
+overwritten (lost messages), and a later message can wait for ever for room in the ring (the UI task at STOP STOP: the
+unit freezes, the audio goes on). Two detours: the UART interrupt books a finished transfer itself or lets a waiting one go
+on (din_race), and a second real-time byte keeps the state the first one saved (din_save). No change on the wire where stock
+is right. Emulator only.
+"""
+
+[sources]
+stub = "stub.s"
+
+[requires]
+shared = false
+symbols = ["din_tx_saved", "din_tx_base", "din_tx_tail", "din_tx_pending", "din_tx_done", "din_tx_saddr", "edma_cint"]

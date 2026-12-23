@@ -306,7 +306,7 @@ is the smallest one already there: the host's per-page mask; ExtraPage gets `upd
 alone), a page that stands alone names UP / DOWN only with it, ring pages as before, the SEQ page per moment
 (seq::updown_wanted: the menu or FUNC held). A list in the mod would duplicate the host's page knowledge and need a
 flash for every new page. Host tests: test_polypat (make / RESTORE / TURN OFF prompts pass them, the menu takes them,
-INSERT and ARP pass them, SIDECAR and POOL take them). Ring pages keeping DOWN is a choice left to the owner (passing
+INSERT and ARP pass them, SIDECAR and POOL take them). Ring pages keeping DOWN is a choice left open (passing
 it there would drop DOWN as "next page").
 
 **nav044 (0.4.4): NO leaves a shortcut's page in one press (host side, no mod change).** The user report: after
@@ -789,8 +789,8 @@ blk4 = the audio block counter 0x419ca2ac (1500 a second; 32 frames at 48 kHz) a
                      only ticked (2C), nothing else changes on them. flags bit 1: resync now; bit 0 reserved (0).
                      Any 2E turns the reports on (also mask 0); the first one after a hello gets a whole resync.
                      Forgotten at each hello (35) and when the USB port goes down: the host sends 2E after every 35.
-                  2F 1 <page 1> <page 2> <page 3> <page 4>   the PAGE LEDs (panel LEDs 43 42 41 40), palette 0..111
-                     as 34, 7F stock's. Honoured while the host owns the LEDs (below).
+                  2F 1 <page 1> <page 2> <page 3> <page 4>   the PAGE LEDs (panel LEDs 64..67, red only: "pgl" at the
+                     end; 43 42 41 40 until 0.6.0's first image), palette 0..111 as 34, 7F stock's. Honoured while the host owns the LEDs (below).
     Rytm -> host  2C 1 <blk4> <n> {<track 0..11> <step 0..127> <len 1..127> <speed 0..6>} x n
                      the steps that start in that audio block: the track's own step (a 2x track sends two per 1x
                      step), the length it wraps at (the track's in per-track scale mode, else the pattern's; capped at
@@ -834,7 +834,8 @@ while recording (`live_lock_rec`) are not refused (a lock with no trig on an emp
   BD fall between the 2C of their step and the next; 2D 01's play block = the first 2C's, step 0]. `sq_fire` queues
   (block, track, step, length, speed) for the ticked tracks while playing (at STOP trig_fire is called once more with
   step 0: not reported) in a 32-entry ring (IPL 7 for the few stores; a full ring drops and counts).
-- **Transport, switch and the send.** A detour at the clock's only exit (0x4009bf9e, `moveml; lea; rte`): `sq_end`
+- **Transport, switch and the send.** A detour at the clock's only exit (0x4009bf9e, `moveml; lea; rte`; since the core-ar2 port
+  core-ar2's ev_seq_tick there, see "Three sites on core-ar2's routes" at the end): `sq_end`
   compares the transport (0x405c8c90, 0 / 1 / 2 [measured]) and the active pattern (0x405c8d04) with the last call's,
   queues 2D 01 at once; the active pattern is written a step ahead (trig_fire schedules the new pattern's step 0 while
   the old one's last step starts [measured: 30 blocks before step 15, 207 before the new step 0]), so 03 is queued by
@@ -848,7 +849,7 @@ while recording (`live_lock_rec`) are not refused (a lock with no trig on an emp
   +353, the object at 0x419f28d8 [measured: 0x4003625c's argument; RECORD writes +360 at 0x400362ec]), polls next pattern
   (0x412f3e91, BE word [measured: 1 / 4 after BANK + T2 / T5]), live record (`live_rec_active`), tempo (0x40287c9c),
   mutes (0x407c23c3, BE word) and sends the 2D through 0026's try-lock, in a fixed order, the rest at the next tick.
-  `pg_tick` paints / restores the PAGE LEDs through the UART8 writer's detour (1026), which now also follows LEDs 40..43.
+  `pg_tick` paints / restores the PAGE LEDs through the UART8 writer's detour (1026), which now also follows LEDs 40..43 (64..67 and TRIG's 38 since "pgl").
 
 ### Tests [measured, rytm-emu, DTEMU_STRICT=1]: `tools/emu/sq_emu.py TAG all`
 
@@ -932,7 +933,7 @@ one pinned voice [measured]. rytm-emu's analog model now takes the frame as sent
 Each stock edit function is wrapped by a detour at its entry (`linkw` + the next instruction, 8 B, elek_size 8;
 registry): ed_X_det calls it through ed_X_orig (the displaced bytes, then a jmp past them) with six argument words copied,
 then `ed_report(op, arg1, arg2, d0)` queues 2D 0A and marks the pattern dirty; the caller gets d0 back. The UI tick sends
-the queue (8 entries; a full queue drops and counts) through 0026's try-lock after 1032's reports.
+the queue (24 entries since 0.6.0 round 3, 8 before; a full queue drops and counts) through 0026's try-lock after 1032's reports.
 
 | op | function | gesture |
 |---|---|---|
@@ -942,7 +943,7 @@ the queue (8 entries; a full queue drops and counts) through 0026's try-lock aft
 | 13 COPY TRIGS / 14 PASTE TRIGS | 0x400c4acc / 0x400c396a | GRID REC, trig held + FUNC + REC / STOP |
 
 pattern = the working pattern (0x405c8d04), track = the selected one (7F for pattern ops), ok = the function's result
-byte, arg = the undo kind (1 clear, 2 paste) for the undo functions, else 0. Stock calls the undo function first on
+byte, arg = the undo kind (1 clear, 2 paste) for the undo functions, 1 for CLEAR PAT (below), else 0. Stock calls the undo function first on
 every paste and clear: ok 0 (nothing undone, the paste follows) or ok 1 (undone, no paste): the host undoes on ok 1.
 The page index is not located (arg 0).
 
@@ -1669,7 +1670,8 @@ PASS; `bk_emu.py all` PASS after `browse`'s last YES moved from 2400 to 2600 ms 
 `sim/rui_e2e.py pools` with SEQ_TAG / RUI_TAG=rui1044 against the `ux` host.
 
 Open: (a) TRK_LED on hardware; (b) the PAGE LEDs (1032) use panel LEDs 43..40 (rytm-emu `PAGE_LEDS`, the Digitakt /
-Syntakt table) while rytm-emu's `RYTM_PAGE_LEDS` is 64..67 - which is right on a Rytm is to be checked on hardware.
+Syntakt table) while rytm-emu's `RYTM_PAGE_LEDS` is 64..67 - which is right on a Rytm is to be checked on hardware. (Answered 2026-12-22 on
+the owner's unit: 43..40 are the LFO AMP FLTR SMPL keys'; 64..67 since "pgl".)
 
 **Build rui1044** (rui1043's mods and parameters): `build/b.sh rui1044`; verify PASS.
 
@@ -2150,7 +2152,8 @@ stacks, a7 0x413e3bxx: the research's break points and `brk.sh t_saveas 7500 400
   by its return address (above), save's own write (0x400b082e) and write-slot's call of itself (0x40034f4a) skipped.
 - delete 0x40034a54 (lib, slot), `move.l d2,-(sp); moveq #-1,d0; move.l 12(sp),d2` (8 B).
 - copy 0x4003502c (lib, slot), `link.w fp,#-28; movem.l d2-d3/a2,(sp)` (8 B): the clipboard's slot, no message.
-- save 0x400b0738 (project, slot, cb), `lea -48(sp),sp; movem.l d2-d4/a2-fp,(sp)` (8 B).
+- save 0x400b0738 (project, slot, cb), `lea -48(sp),sp; movem.l d2-d4/a2-fp,(sp)` (8 B); since the core-ar2 port,
+  ev_project_save from its own site there (see "Three sites on core-ar2's routes" at the end).
 The C halves note (op, a, b) in a 32-entry ring under a TAS lock (one producer at a time; a second one at the same
 instant counts as LOST, never spins - TAS is ISA_B, assembled for -mcpu=5475). pj_tick (UI task, from rui_tick after
 the first hello) sends through send()'s try-lock: LOST first, the events in order, then the ACTIVE only when no event
@@ -2268,7 +2271,7 @@ stock function runs first, the report after it. A LOAD PROJECT sends no kit repo
 stock site, not through these). Stock's NO / YES + SCNE / CHRO / PLAYMODE: the gestures measured by brute force on
 the emulator (NO + SCNE 0x400af5e0 RELOAD PAT, NO + CHRO 0x400af64a RELOAD TRK, YES + SCNE / CHRO the saves).
 
-**NO + a reload key under a page** (the user, 2026-10-27): a page that catches NO (its mask) keeps NO's press back
+**NO + a reload key under a page** (2026-10-27): a page that catches NO (its mask) keeps NO's press back
 (nk.no_def) until NO's release (then the host gets NO down and up: the page's back, as before) or the next key. That
 key SCNE / CHRO / PLAYMODE: NO's press is given to stock (an injected key event, as 1040's TRK) and booked stock's,
 the key stock's too - stock's reload runs under the page, the host sees neither key. Any other key: NO's press goes
@@ -2443,7 +2446,7 @@ the same setters]: a scene set, YES + PLAY MODE (save), the scene changed, NO + 
 back the scene set before the save** (kit + 0x97e: 02 after scene 3) - **SAVE KIT stores the active scene** (it is a
 kit field; without the save the reload gives 0xff). The macro amounts: not restored by a reload, and the kit record is
 unchanged by a save with an amount set (2531 B compared): they are live state, not saved with the kit. **For the
-owner** (spec-050 5.2's risk row): a scene the Sidecar engages (RYTM:SCN) is saved with the kit as a scene the user
+user** (a risk to know): a scene the Sidecar engages (RYTM:SCN) is saved with the kit as a scene the user
 engages on the pads is; the macro values are not.
 
 **The poll rate:** 0026's fastest periodic hook is ev_render_in (rui_render_in, the audio interrupt's entry, 1500 a
@@ -2458,7 +2461,7 @@ SEQ_SCENE, HOST_CMD, HOST_ACK; the engine's side core/mod/scene.h `qperf`, `rytm
   rui_render_in, every block): pos the OS's word & 0xff; mask the kit's macros on the knob (the stock accessor's value,
   clamped as the type-5 handler clamps it; read at the UI tick); flags bit 0 FUNC held, bit 1 the knob has sent since
   boot (the word or its stamp changed since 0026's first block, or the word was not 0 then: the MCU's message can only
-  have put it there), bit 2 macros muted (morph v2, section "ms-mute": the gate 0x8000ed74; before it 0). Sent when any of them changes, or a hello owes one, at most
+  have put it there), bit 2 macros muted (scene morph, section "ms-mute": the gate 0x8000ed74; before it 0). Sent when any of them changes, or a hello owes one, at most
   one per 12 blocks (8 ms), by isr_send (none while the mutex is held, a stock SysEx is under way or the ring / pool is
   short: the next block tries again); nothing before this connection's hello (qp.hello, cleared when the port drops:
   Phase 7 review L4) or while the port is down. The newest value goes
@@ -2559,7 +2562,7 @@ passes for JUNO and FM (4A 0 why 2, no 31, PAT unchanged).
 
 ## Preview level: knob H in the host's browser (0.5.0, emulator only)
 
-The owner's hardware test of the 0.5.0 browser (mods 0.5.0-dev 27fe3653): the preview was too quiet and should have a
+A hardware test of the 0.5.0 browser: the preview was too quiet and should have a
 level knob on one of the browser view's unused encoders. Until now `ls_enc` closed the list (why 3) on any knob but
 A, so no other turn reached the host while a Sidecar list was open. **While the host's file browser is open
 (`ls.on && ls.browse`, from FUNC + YES / 4A on 3 until the host's 4A 0 or the close)** a turn of **knob H (encoder 7,
@@ -2603,7 +2606,7 @@ pass.
 - **Names and mask** (registry): 0x401bf0fc / 0x401bf100 = `cu_sa_name` "SAMPLER" / `cu_sa_short` "SMPR"; mask
   0x401bf1d2 = ffff (home -1, every voice). `mr_flag[8]` 0x7f -> 0x20: its 33 says machine 43, voice byte 0x20.
 - **Records:** its SRC row (0021's registry patch) is 441 (SMP, DSP SAMPLE's) and the shared sample-word records
-  `cu_p2`, knobs A..H 441 460 403 459 / 438 457 404 405 = SMP STRT END PLAY / TUNE FINE LOOP LEV (owner, 2026-11-12;
+  `cu_p2`, knobs A..H 441 460 403 459 / 438 457 404 405 = SMP STRT END PLAY / TUNE FINE LOOP LEV (2026-11-12;
   was 441 438 457 459 / 460 403 404 405). `cu_tab(43, 1)` = `cu_sap2k`, in word order 17..24 (the entry for word 19 is
   unused: SMP is 441), set up by `cu_setup` through 0021's us_page_record (every UI tick for the selected track) and
   `cu_prep` / `cu_defs_tick` at a choice (words 17..24 = 64 64 0 0 0 120 0 100). `cu_tab(43, 0)` = 0: the SRC records
@@ -2628,7 +2631,7 @@ Tests [measured, rytm-emu-mdpage]: `cu_emu.py TAG sa` (names, row, labels, group
 
 ### SAMPLER after the review (0.5.0, emulator only)
 
-- **SMP kept from a sample machine (owner):** a choice of SAMPLER writes words 17..24 = 64 64 . 0 0 120 0 100 and keeps
+- **SMP kept from a sample machine :** a choice of SAMPLER writes words 17..24 = 64 64 . 0 0 120 0 100 and keeps
   word 19 (SMP) when the track came from DSP SAMPLE (45) or SAMPLER (43), the machines whose word 19 is a host sample
   (`SMP_M`); from any other machine SMP is 0 (OFF), from a stock machine too (its word 19 is stock's own sample slot).
   "Came from" is `cu.home`, the selected track's machine taken every UI tick while the machine list is not on top (so
@@ -2662,8 +2665,8 @@ STRT 30 and 48 1 8 TUNE 100 to SD's SAMPLER with BD MULTISAMPLE selected: 0 and 
 
 ## pm: the Sidecar modulates the Rytm's own sound parameters (0.5.0, emulator only)
 
-The contract and the owner's decisions are in the maintainer's design notes (the param-mod contract: OWNER
-DECISIONS O1 / O3 / O5, M0 ANSWERS, CONTRACT CHANGES), with the research beside them. This
+The contract and the decisions behind it are kept in the maintainer's design notes, which are not part of this
+repository. This
 section is the Rytm side's map: every address it uses and what it means. 1.73 first, 1.74 in brackets (both from
 `tools/ostarget.py check` / `data`; the RAM addresses are the same on both and have `[[data]]` entries in
 `re/os/1.73.toml` and `re/os/1.74.toml` naming the stock instruction that uses each).
@@ -2762,7 +2765,7 @@ ovr_ramp, hello_fade, and in kit / vm / cost: a record for the old kit in the ri
 ## fk: UP + LEFT / RIGHT ask for pages 15 / 16 (GENERATOR / FILL), when the host claims them (0.5.0, emulator only)
 
 The 0.5.0 host's track FILL menu opens on UP + RIGHT. Its PATTERN GENERATOR (0.5.1) will open on UP + LEFT. The design
-is in the maintainer's design notes (sampler lock fill, section 2). Before this change, 0026 did not handle UP with LEFT
+is in the maintainer's design notes (not part of this repository). Before this change, 0026 did not handle UP with LEFT
 or RIGHT at all: both went to stock, or to an open page as 31s.
 
 **The wire.**
@@ -2854,7 +2857,7 @@ the predicate the SRC view uses; analog tracks and the FX track are untouched):
    address). When its index (+0x8c) is not 0 on such a track, `sv_tick` calls the view's own set_page_index, vtable +0x60, with 0
    (stock's setter: bound check, store, refresh through vtable +0x50) and sets the redraw flag as the SRC view does. It covers the
    remembered index (the first SMPL press after the machine change) and any other way the index gets to 1.
-2. **The cycle gate** (`smpl_cycle_det`, the registry's second claim of 0x4003ab86, 6 B, `movel %a2@(140),%d1; addql #1,%d1`
+2. **The cycle gate** (until the core-ar2 port; since then a `core_view_pages` shown, see "Three sites on core-ar2's routes" at the end) (`smpl_cycle_det`, the registry's second claim of 0x4003ab86, 6 B, `movel %a2@(140),%d1; addql #1,%d1`
    before the `remsl %d0,%d2,%d1` that makes d1 % count the new index; the site of 0013's `hpf_cycle`, which is not in
    RELEASE_MODS; 0026 now `excludes` 0013): re-emits the two instructions, calls `smpl_hold(view)` (SamplePageView and a Sidecar
    machine's track) and, when it holds, makes d1 0, so the index stays 0 and 0029's title detour (0x4003ab94, after the remsl)
@@ -2911,7 +2914,7 @@ DELTA, and `2E` bit 3 stay untouched). Rytm side:
 - Rate limit: `st.rh_t` = the tick of the last answer; a request within `REHELLO_TICKS` (20 ticks of 50 ms = 1 s) is dropped.
   Requests that arrive between two ticks collapse into one. A port drop clears the pending request.
 - caps2 bit 4 (16) says "this Rytm answers a re-hello"; the hello then sent caps2 = 17 (bits 0 and 4); it sent 49 (1 | 16 | 32, TBLB's bit 5, see the `tblb` section) and, with
-  morph v2 ported, now sends 63 (bits 0..5: 2 the QUICK PERF mute flag, 4 the scene edit, 8 the Rytm-side morph; see `ms-mute`,
+  scene morph ported, now sends 63 (bits 0..5: 2 the QUICK PERF mute flag, 4 the scene edit, 8 the Rytm-side morph; see `ms-mute`,
   `ms` and `pm morph`). Bit 3 was the morph-v2 branch's (caps2 15 there), so bit 4 was the next free one. The bit table is in the firmware's docs/core.md.
 - New struct fields at the end of `st`: `rehellos` (answers), `rh_t` (offsets after `ov_asides`). Cost: 140 bytes of the
   elekloader RAM area (13388 -> 13248 bytes spare, 1.74 build).
@@ -2948,7 +2951,7 @@ request, one for the 5.3 s request.
 
 ## big-ram: the frame, text and name buffers in the bundle's DDR region (next build, A3)
 
-Based on twwwy's #34 (sidecar-mods): the idea, the buffer list and the placement. It is reshaped here: only buffers of the UI
+Based on a community pull request (#34): the idea, the buffer list and the placement. It is reshaped here: only buffers of the UI
 and MIDI task move, through the bundle's declared region, with no sentinels and no per-buffer fallbacks.
 
 **What moved** (registry `[[buffer]]` claims of the pool `sidecar_buffers`, 0x47C00000-0x47F00000, which the bundle declares
@@ -3043,7 +3046,7 @@ list on the OLED over its view (29 1). P13 (TBLB, knob E of the SMPL page) has t
 track. The protocol and the host half: the host's `docs/core.md` "The P13 list".
 
 - **Announce.** The host sends `4A 7D 1` after each hello when the hello's caps2 has **bit 5 (32)** (this hello said
-  caps2 = 1 | 16 | 32 = 49; with morph v2 ported it says 63, bits 0..5). `ls_host_p13` (the rx case 4A, `n == 2 && b[0] == 0x7d`) is cleared at a port drop, at the
+  caps2 = 1 | 16 | 32 = 49; with scene morph ported it says 63, bits 0..5). `ls_host_p13` (the rx case 4A, `n == 2 && b[0] == 0x7d`) is cleared at a port drop, at the
   port-up hello and when the Rytm answers a re-hello (not at the +1 s / +2 s port-up repeats: they would race the announce), so a
   host announces again after every hello. (`ls_host_presets` and `fk_claim` stay as they were: cleared at the port drop only.)
   Without it knob E on the SMPL page is stock's banked step, as before (`tblbold`); an older host never
@@ -3078,8 +3081,8 @@ behaviour of `ls_dsps`; no timed retry); `commits == sv.base` as "the host drew 
 lock: `bk_emu.py tblbnodraw` (the non-drawing close, a re-hello, a new announce, the list opens again).
 
 Tests (OS 1.74): `bk_emu.py tblblist tblbbrowse tblblock tblbold tblbguard tblbcover`, `sv_emu.py tblbview` (the view ends with
-the list: YES, NO, another knob, FLTR; none without the announce), `rui_emu.py rehello` (caps2 = 63 since morph v2; 49 before), `bk_emu.py tblbgate` (the announce ends at a re-hello and at a port drop), `tblbnodraw` (a host that announces but draws nothing, or is silent: knob E is the banked step).
-## ms-mute: the QUICK PERF mute in the 0E flags (morph v2 P2 Task 8, emulator only)
+the list: YES, NO, another knob, FLTR; none without the announce), `rui_emu.py rehello` (caps2 = 63 since scene morph; 49 before), `bk_emu.py tblbgate` (the announce ends at a re-hello and at a port drop), `tblbnodraw` (a host that announces but draws nothing, or is silent: knob E is the banked step).
+## ms-mute: the QUICK PERF mute in the 0E flags (scene morph, emulator only)
 
 FUNC + QUICK PERF mutes the macros on the knob: the toggle at 0x400a6de8 (1.74; `move.l d2,a0@(2495)`) flips the
 active kit's u32 at kit + 2495, and the store at 0x4011f882 (1.74; 1.73 0x4011f816) copies it every block into the
@@ -3093,7 +3096,7 @@ re/os/1.74.toml (`[[data]]` qp_muted at site 0x40120fc0).
 
 Test: `ms_emu.py <tag> qpmute` (toggle, a knob move while muted, RELOAD with no FUNC, caps2 in the hello).
 
-## ms: the momentary edit on stock pages (morph v2 P2 Task 9, emulator only)
+## ms: the momentary edit on stock pages (scene morph, emulator only)
 
 The host arms it (`5A 01 0B <1|0>`, ms.on); a port drop and **every hello** clear the arm (`ms.on`), and a port-up hello
 (`st.pm_hello`: a new link, also its +1 s / +2 s repeats) also ends a held gesture and drops what is owed (the host arms
@@ -3129,7 +3132,7 @@ gesture). The hello's caps2 bit 2 (4) says the build has it.
 - **M2** (review of P1): on a host page with PAGE held (ours or both), T15 / T16 then T1..T12 under it reach the host
   as keys (31), not stock, whatever the near-chord's order.
 
-After the review (Opus, P2): the queue's last slot is kept for a let-go (a let-go dropped by a full queue left the
+The queue's last slot is kept for a let-go (a let-go dropped by a full queue left the
 host in EDIT); a repeat of PAGE while it is kept back is eaten (it would restart the 300 ms); PAGE kept back past 300
 ms when a host page or the list has come meanwhile goes to nobody (its release eaten); the hello clears the arm before
 it is sent (a host arming at once is not undone). FUNC + turn: stock's never calls param_apply_delta on FLTR FRQ and
@@ -3151,7 +3154,7 @@ past a short readout (test edclear: "A LEV 9" on FLTR and on AMP, the top rows t
 
 ## ms: a knob press under a held side removes that parameter's scene lock (0.5.2 rc3)
 
-The owner (2026-11-26): while setting a parameter in a scene edit, pressing the DATA ENTRY knob removes that
+Requested on 2026-11-26: while setting a parameter in a scene edit, pressing the DATA ENTRY knob removes that
 parameter's scene lock, as the Octatrack's trig + knob press removes a p-lock. Stock's own "trig held + knob press =
 clear that p-lock" is the model.
 
@@ -3220,7 +3223,7 @@ Known, for the next release (review of rc3, 2026-11-26; the Pi side closes the f
 
 ## ms: the scene edit on a Sidecar machine's SRC view (0.5.2 rc4)
 
-The owner on hardware (rc3): on the SRC view of a Sidecar-machine track (the host's frame over the stock SRC page, `sv.show`),
+On hardware (rc3): on the SRC view of a Sidecar-machine track (the host's frame over the stock SRC page, `sv.show`),
 with PAGE + T15 / T16 held, turning the source knob opened the pool list and locked nothing, and no turn showed a readout
 (TUNE, FINE did lock). Both measured in the emulator (`bk_emu.py <tag> srcside`, SAMPLER and GRANULAR drawn, armed, side A):
 
@@ -3262,7 +3265,30 @@ trigs' [measured, mv0 --break]. ed_report now derives the pattern from that argu
 range: the working pattern, as before). Test: `sq_emu.py <tag> bankcopy` (BANK + T3 + REC: COPY pattern 2; BANK + T2 +
 STOP held: PASTE pattern 1): mv0 reported pattern 0 for both, mv2 2 and 1.
 
-## pm morph: the Rytm-side morph, ops 09 MORPH-SET / 0A FADER (morph v2 P3, emulator only)
+### CLEAR PAT, and the queue (0.6.0 round 3, 2026-12-23)
+
+CLEAR PAT still named the working pattern, so BANK + trig + PLAY made the Sidecar clear the poly tracks of the pattern one was in. pattern_clear 0x400ac11c (1.74 0x400ac188)
+takes (slot record, undo step, menu or key) and has three callers [code, 1.74]:
+
+| caller | arguments | |
+|---|---|---|
+| the BANK menu's loop 0x4003f1d8 | (p, 0, 1) | the held trigs' patterns; no undo |
+| FUNC + PLAY 0x400cc564 | (p, 1, 1) | the working pattern, after the undo check (op 4) |
+| 0x400a3834, a loop over all 128 | (p, 0, 0) | the +Drive being set up (INITIALIZING +DRIVE, the factory project), at the start of the UI task's main function (0x400a3cb8), before its loop: no host is linked yet |
+
+The report is `2D 0A 03 <pattern> 7F <ok> 00 01 00 00`: the pattern from the first argument, and argument 1 = "the pattern named is the one cleared" (older reports carry 0, so a host can tell
+them apart). A record that does not resolve: the working pattern with argument 0, as before. A third argument of 0: no report at all, so that loop can neither fill the queue
+nor clear 128 patterns on a host. For that `ed_pclear_det` hands `ed_report` the third argument in the second's place.
+
+`ED_NQ` is 24: a BANK paste or clear does its up to 16 targets inside one UI event, before the UI tick can send. The next tick sends them all (16 x 16 bytes; the USB ring's room is asked per
+message, and what does not fit waits for the next tick).
+
+**Known limit.** A second BANK action on many patterns while the sender is held up (a stock SysEx dump going out) can still pass 24. The reports past it are dropped and counted
+(`ed.drops`); the host is not told, so the Sidecar misses those patterns' edits.
+
+Tests: `sq_emu.py bankclear bankmany bankcopy edits`.
+
+## pm morph: the Rytm-side morph, ops 09 MORPH-SET / 0A FADER (scene morph, emulator only)
 
 The host's MORPH no longer streams the Rytm's own params as 05 overrides on every fader move: it sends each lock's
 A / B once (09) and then only the fader (0A); the audio interrupt interpolates. The hello's caps2 bit 3 says the mod
@@ -3347,6 +3373,43 @@ much again as 128 plain entries: mean 74.5 us (11 %). The first P3 build (mv5) m
 entries and 117.6 us for the timeout fade: -Os stopped inlining `pmo_step` and the part check sat in the entries' loop;
 mv8 inlines it (`always_inline`) and gives the parts their own pass.
 
+## Three sites on core-ar2's routes (2026-11-27)
+
+Core-ar2 0.22 has its own site at three places 0026 detoured; elekloader refuses the overlap, so 0026 now takes core's
+event or table there (the detours and their registry entries are gone):
+
+- **The sequencer clock's exit** (0x4009bf9e on 1.73, 0x4009c00a on 1.74; was `sq_end_det`): `sq_end` is an
+  `ev_seq_tick` handler (mod.toml [elek]). Core's `core_seq_exit_site` calls it at the same place, in the clock's
+  interrupt, every tick (stopped or playing), after its own ev_transport / ev_seq_step and after it drained its USB MIDI
+  ring (core_midi_irq_drain). sq_end is unchanged (it reads the transport and pattern itself; no 0026 subscriber to
+  ev_transport). Not the audio interrupt.
+- **Save** (0x400b0738 / 0x400b07a4; was `pj_save_det`): `pj_save(pre, how)` is an `ev_project_save` handler. Core's
+  `st_proj_save` is the same routine's entry; at pre 1 (before anything is written, the active slot still the one before
+  the save) `pj_save` queues SAVE with the active slot and `CORE_SAVE_SLOT(how)` when it is 0..127, as the detour did with
+  its slot argument >= 0. One difference: for a call with slot < 0 stock saves the active slot, and core reports that slot
+  (the detour sent nothing); no front-panel path is known to pass -1 (pj_emu drives SAVE, SAVE AS, SAVE TO, LOAD with
+  save, CREATE NEW).
+- **The page key's cycle** (0x4003ab86; was `smpl_cycle_det`, the F9 gate, with 0029's `sfu_title` after it at
+  0x4003ab94): core's `core_cycle` covers both (0x4003ab86..0x4003ab9b). 0026 contributes a `core_view_pages` entry
+  (`smpl_view_page` = {CORE_VIEW_SAMPLE, page 5, `smpl_shown`}): core 0.15+ gives the SAMPLE view's stock page 5 (SMPL
+  WAVEFORM) that shown, which answers 0 on a Sidecar machine's track (`smpl_hold`, unchanged), so the key steps over it,
+  the index stays 0 and core pushes the page's title (SAMPLE) to the header, as 0029's detour did. The per-tick
+  normaliser (part 1 of F9) is unchanged. build.py passes `[elek] contribute` into the bundle's mod.json for this.
+
+Tests: cu_emu.py smplpage_*, smplprobe; pj_emu.py saveas saveto saveto_empty loadsave createnew setters; sq_emu.py
+ticks switch pause hello fill*; the emulator links against the trimmed test core with these four core sites kept.
+
+Fixes (2026-11-27):
+
+- **Save with slot < 0**. A probe counted, per emulator run, the entries of st_proj_save and the times its
+  slot < 0 branch was taken: pj_emu.py all, 39 runs, 8 entries, slot < 0 never; bk_emu.py (every test but dspold), 243
+  runs, 0 entries, slot < 0 never. No tested front-panel or Sidecar path reaches it, so the difference above stays a
+  note and no test pins it.
+- **Registers across the cycle** (an open question then). sfu_title restored d0/d1/a0/a1 around its call; core_cycle
+  calls `smpl_shown` as a C function and does not promise them back. The cu suite (254 pass, 0 fail) and smplpage_*,
+  smplprobe pass on the core-ar2 port build, so stock's code after 0x4003ab9b does not rely on them there.
+- `smpl_view_page` now uses the SDK's `struct core_view_page` and `CORE_VIEW_SAMPLE` (`<analog-rytm-mk2/pages.h>`,
+  build.sh adds the pinned elekloader's sdk/include); the code is byte for byte the same.
 ## Per-block gates: pm, the audio-entry handler and the analog pin run only when they have work (emulator only)
 
 **Problem.** Three of this mod's hooks ran their whole body in every audio block (1500 a second) whether or not there was
@@ -3465,6 +3528,68 @@ pm STATUS answer's flags byte carries bit 2 while 0025's `sfx_missed` (hook_gate
 change of a reported word that no writer had marked (0025 design.md "The dirty gate").
 
 
+## pm fast path: plain offsets without pmo_pre / pmo_post (emulator only)
+
+**Problem.** The common case of pm is a Sidecar LFO on a Rytm parameter: plain OFFSET entries (op 04) on sound words
+9..41, refreshed every 5 ms with a ramp. Once any entry lives, the full path (`pmo_pre`, the stock LFO, `pmo_post`) runs
+every block: about 415 instructions for 2 entries, but spread over many code and data lines that the busy audio block
+has evicted, so 16 us a block on the timing emulator, and +25.9 us a block for the whole interrupt over no messages.
+
+**Design.** A packed copy of the live entries, used only while every live entry is a plain offset on 9..41: no
+override mix and no override ramp (`mix`, `n_ovr`), no morph part (`mused`), no fader ramp (`fad_n`), no route amount
+(48..55), no VEL word (56), no word 1..8, and at most 16 entries. `pmf` (16-byte aligned): a header line (n, the kit the
+check compares, a busy byte, the kit; `sum`; `wr`; `dl`) and one line an entry {2 g, n_off, the slot; off, off_st,
+off_tg}, in slot order.
+- **Arm.** `pmo_post`'s end packs the entries when they qualify (`pmf_arm`); else the fast path stays off (n 0).
+- **The stub** (`pmo_lfo_det`, gate set, armed): one compare of `pmo`'s counters line (stat_req, hello_n, lost_n,
+  reload_n) plus `wr` against `sum` (what the interrupt has taken: rt, stat_ran, hello_s, lost_s, reload_s); the active
+  kit against the kit byte; the OS block counter (SQ_BLK) not past `dl`, the 250 ms timeout's deadline (`last_blk` +
+  375, kept by `pmf_chk` / `pmf_arm`), so the timeout cannot fall this block. The deadline is in OS blocks, the same
+  compare as `pmo_pre`'s, so a block in which the site did not run cannot make it late. All pass: the stock LFO
+  call, then `pmf_run`: per entry the ramp's step exactly as `pmo_pre` steps it, then `pmo_word`'s add without the
+  override, clamped to 0..0x7fff. Back to the site's `addq.l #4,%sp`. The code is one run from a 16-byte boundary in the
+  gated stubs' group, behind the closed-gate stubs (which are byte for byte as before: nothing live costs the one test
+  it cost).
+- **`wr`** mirrors the ring head: `pmo_cmd` adds 1 before it publishes each record (`rh = h + 1`). So `wr` equals `rt`
+  only while the ring holds nothing new and no push is under way, and the check sees every record the full path would
+  drain in the same block. Only the MIDI task writes it.
+- **A check fails** (`pmf_chk`, C): a kit change, a reload, a hello, a port drop or a 07 hands the block to the full
+  path (`pmf_fall`: the packed ramps back into `pmo.ent`, n 0; the full path runs this block exactly where the fast
+  blocks left it). The ring is drained as `pmo_take` drains it, in order, at most 64 a block: a 04 on a packed entry
+  sets its ramp (as `pmo_off`), a 04 of 0 on no entry does nothing, another kit's record counts `kit_drop`, a 04 of
+  v on no entry makes the entry as `pmo_take` makes it (`pmo_get`, `pmo_off`) and packs it in slot order while it fits
+  (`pmf_new`); any other record hands the block over at that record (`rt` there: the full path drains on from it).
+  Then the timeout: due this block -> the full path. Then the entries this block's step ends (no ramp and off 0, or one
+  step left to a target 0): freed as `pmo_pre`'s loop frees them (slot order, then the top), unless that is all of them
+  (`pmf_free`; then the full path's block, where the gate closes as before).
+- **The kit byte** is 0xff when an entry's next step lands on 0 (`pmf_run` marks it, `pmf_arm` too): the next block's
+  check fails and its `pmf_chk` frees the entry in the same block the full path would have.
+- **Not changed:** the wire, every record's meaning, the order of the stages (the offset is added after the stock LFO,
+  as `pmo_post` adds it), the VEL words (all 0 while no VEL entry lives; the fast blocks leave them so), the gate's rule.
+  What the fast blocks skip is bookkeeping no reader needs while they run: `runs`, `ran`, `stat_ran` (a 07 always takes
+  the full path's block), the timing sums.
+
+**Equivalence test.** `pm_emu.py fastexact` runs one script of poked segments twice, as built and with the fast path
+forced off (`pmf.force`), and compares the effective words, `used`, the VEL word and the gate line in every block, and
+pm's counters at the end: ramps, refreshes, clamps at both ends, 4 entries, an entry ramping to 0, all entries ending
+at once, more than 16 entries, a CLEAR, an override, a VM amount, a VEL word, a word in 1..8, a scene lock with an
+override, a push under way (`wr` ahead of `rh`), 84 records pending at once (more than one block drains), 13 FX track
+words beside 3 others (16 entries) ending in one block, 07, a hello, a port drop, a reload, a kit change and back, the
+OS block counter moved on by 360 (blocks the site missed: the timeout falls by OS blocks, as `pmo_pre`'s), the
+timeout's fade. It also compares pm's own state at every segment's end: `rt`, `to_last`, `top`, `nfree` and
+`fstk[0..nfree)`, `link_drop` and the `idx` table. The other-kit drop in `pmf_chk` (a record whose kit is not the
+armed one while the active kit is) is not reached by a test: `pmo_cmd` drops another kit's message at the push, and a
+kit change makes `pmf_chk` fall before it drains. Both runs start a quarter block after the audio interrupt returns
+(a break at its `rte`), so a segment's pokes land between interrupts whatever the base snapshot's phase; `fastphase`
+(named) runs it from three starts a third of a block apart. `fastlf2` runs pm's fast path with LFO 2 live (its words
+set by pokes, with MIR, CMP and NORND, 4 tracks): as built and with the fast path forced off, LFO 2 and LFO 1 each run
+once a block (`lf2_isr` and LFO 1 entered once a block, `runs` and `t_n` one more a block, `t_mis` / `t_misr` 0), and
+the effective words equal in every block, through `.Lpmf_lf2` and the full path (an override). **Cost test.** `fastcost`
+(timing emulator, 2 offsets on BD TUN / PAN at the 5 ms grid with ramp 8, playing): the S stage at most 4 us a block
+(16.1 before) and the interrupt at most +15 us a block over no messages (+25.9 before); measured 3.96 us and +10.9 us
+(4 offsets: +11.5) with the deadline compare (3.65 / +10.6 / +11.2 with the earlier per-call count).
+
+
 ## 0.5.3 quiet: nothing sent until a Sidecar speaks (emulator only)
 
 > **As released (0.5.3 has the per-block gates too).** Where this section says 0025 sets `pend = 0x1fff`, keeps a
@@ -3497,7 +3622,7 @@ answers any hello is never quiet. While it is 1:
   The one exception is the freeze report (4E, `fp_check`, `isr_send_any`): it tests the port only, since a stuck UI task
   never ticks and `rui_quiet` keeps whatever it last was (the port-down 1 when the task stuck before the port came up).
   It goes at most every 5 s and only while the UI task is stuck (`sq_emu.py freezeprobe`, failing on qn2).
-  The beacon hello (fix round 1, below) is the other one: `send_any`.
+  The beacon hello (below) is the other one: `send_any`.
 - 0025 `sfx_block`: after the active-kit test (kept, so `km` is what 0.5.2 would have), the link counts as down (the marks dropped, return): no
   compare, no send. The first blocks after the wake send every track (4 a block), from the trig array or the live kit as
   usual, so the host's first values are complete and current.
@@ -3581,12 +3706,1330 @@ slot it stopped at as the head: head 0 (the request already completed) or the re
 list the next completion walks). During the outage the loop is idle or has that one request, and the tail is the
 request; the host's next list start sets head and tail again. Without the clear the loop stops one slot further and
 leaves head on a ring slot no add queued (measured: head = tail + 64, tail+52 = head), which it would take as
-pending. Only %a0 and %a1 are used, as stock does. It runs on the USB path only, never in the audio interrupt.
+pending. Only %a0 and %a1 are used, as stock does. It runs on the USB path only, never in the audio interrupt. Like
+stock's add it takes no lock: the gap between the tail store and the link store stays as stock has it, with two more
+instructions (the test and the branch) on the path with a tail.
 
 Tests (frz): `usbq` forces the race on any layout: a first run lets the host enumerate and the stream run, the next
 runs load its snapshot and poke the tail to 0 (the state the reset leaves for an append of a loop already walking).
-Strict, no fault at pc 40005ab6; usbq_link_null runs; the tail is a request afterwards; then a brown-out: after the host
+Strict, no fault at pc 40005ab6; usbq_link_null runs; the tail is a request afterwards; stopped at the rejoin, head and
+tail are the request and its +52 0; after the loop's head store, head 0 or the request; then a brown-out: after the host
 is back the UI renders, play steps, a key reaches the UI, transfers complete at stock's rate, the port-up hello comes
 again and head is the tail or the tail's +52. It fails on a build without the guard. `gone` (six brown-outs at
-2000..2350 ms, strict) keeps the race (pc 40005ab6) apart from other strict accesses; where the race shows on the
-layout it also checks, at 2500 ms after the guarded append, head 0 or the request, tail the request, its +52 0.
+2000..2350 ms, strict) keeps the race (pc 40005ab6) apart from other strict accesses; on this branch's layout the race
+shows, so usbq_link_null must run in at least one of the six, and gone-outage checks, at 2500 ms after the guarded
+append, head 0 or the request, tail the request, its +52 0.
+
+## lm: the built-in load meter (emulator only)
+
+**What it is for.** A user (or a test of ours, such as a build with the instruction cache half locked against one
+without) can read the Rytm's load on their own project: the audio interrupt's mean time a block, its **longest block**
+and the **longest gap between two blocks**, the idle task's share, and the UI tick's rate and longest gap, per 0.5 s
+window, each window tagged stopped / playing / panel in use. The host (the Sidecar's web page) asks; the Rytm measures
+only while it is asked.
+
+**Off costs nothing in the audio interrupt.** No site, no gate byte, no event subscription: with the meter off the
+audio interrupt and the context switch run exactly the instructions of a build without the meter. What is added
+outside them: the UI tick compares two counters (`lm_tick`), the host command has one more case.
+
+**On: three exception vectors.** The OS's vector table is RAM (0x40000000, below the image). While the meter is on the
+UI task points three of its entries at wrappers in this mod, and back when it goes off (each a single store):
+
+| vector | stock's handler | wrapper |
+|---|---|---|
+| 191 (0x400002fc) | the audio interrupt, 0x4011fb66 (1.74) | `lm_avec`, then `lm_aexit` |
+| 32 (0x40000080, trap #0) and 205 (0x40000334) | the context switch, 0x40000410 | `lm_svec` |
+
+- `lm_avec` (10 instructions) pushes the time (DTCN0) and, under stock's frame, a second exception frame (format 4,
+  the real frame's vector number, the status register as it is with every interrupt masked) whose pc is `lm_aexit`,
+  then jumps to stock's handler with every register as it came. Stock's own `rte` therefore lands in `lm_aexit`.
+- `lm_aexit` (20 instructions) reads the time again and books the block: its time into the window's sum, the
+  window's longest block, the gap from the block before (start to start) into the window's longest gap, a block
+  count, and, when the interrupted task is the idle task, the time into `idle_isr`; then `rte` through the real frame.
+  Interrupts are masked from stock's `rte` to this one, so nothing an interrupt held back while stock ran is counted
+  as the block's; such an interrupt runs 20 instructions later than without the meter.
+- `lm_svec` starts with stock's own first instruction (`move.w #0x2700,%sr`: only a handler's first instruction runs
+  before interrupts are sampled again, and stock relies on that), adds the time since the last switch to `idle_acc`
+  when the idle task is the one going out (0x42f67924 still names the outgoing task there), notes the switch's time
+  and count, and jumps to stock's handler with every register as it came.
+- Stack: 12 bytes more on the interrupted task's stack while the audio interrupt runs, 20 in `lm_aexit`; 8 at a switch
+  (popped before stock's switch runs). See "Stack" below.
+
+**Before it writes a vector** the meter checks that the three entries hold stock's handlers (another build or mod
+there: nothing is written, the reports carry flags bit 4 and no measurement). If a whole window passes with no block
+measured (the table written is not the live one), it takes the wrappers out and says so (bit 5). Going off writes
+stock's address back only into an entry that still holds the wrapper. After either refusal the meter keeps reporting
+(with the flag) and, while the host renews, starts again on a renewal 5 s later (`LM_RETRY`): a vector that another
+handler held for a while (stock rewriting an entry around a load, say) is measured again once it is stock's, and the
+host still sees the flag between two tries (`lm_emu.py vecbusy`: the other handler at the start, put there while on,
+the lease's end and the retry).
+
+**No lost maximum.** The audio wrapper writes one of two 16-byte slots (`lmw.cur`). At a window's end the UI task
+points `cur` at the other (zeroed) slot with one store; from the next block on the interrupt writes that one, so the
+slot the UI task then reads and zeroes is no longer written: every block is in exactly one window, and a longest
+block that falls on the window's edge is not lost. The switch wrapper's and `idle_isr`'s counts only grow; the
+window takes differences.
+
+**Wire.** Host -> Rytm `5A 01 60 <mode>`: 2 = on, a 3 s lease (the host renews it every second); 0 = off; neither
+is answered. Any other mode is refused (`2D 01 10 60 1`), so a host that asks for an older test build's report
+(mode 1) learns that this build does not send it, and a Rytm build without the meter refuses mode 2 the same way: the
+refusal is the capability test (no hello bit is spent). Rytm -> host, once a window (750 audio blocks, closed at the
+UI tick that sees them): `2D 01 60 <ver 2> <nw 13> {<word: 5 x 7 bits, MSB first>} x 13`:
+
+| # | name | what |
+|---|---|---|
+| 0 | seq | window number since the meter went on |
+| 1 | flags | bit 0 playing at the window's end; 1 the transport changed in the window; 2 the panel was used in it (a key, knob or pad message came between two of its UI ticks); 3 the first window (shorter); 4 the vectors were not stock's; 5 no block measured; 6 the window is over 10 s (the UI task stalled: over 32 s, words 2, 5, 8 and 11 are 2^32 - 1, saturated, as the 32-bit counter wraps at 32.5 s; `lm_emu.py long`) |
+| 2, 3 | win_t, win_blk | the window in DTCN0 counts and in audio blocks (1500 a second: the two give the clock) |
+| 4 | r_n | blocks measured (= win_blk +-1) |
+| 5, 6 | r_sum, r_max | the audio interrupt: its time, its longest block |
+| 7 | g_max | the longest gap between two blocks' starts |
+| 8 | idle | the idle task's time less the audio interrupt's part of it (other interrupts that hit the idle task still count as idle) |
+| 9 | sw_n | context switches |
+| 10, 11 | ui_n, ui_gap | UI ticks, the longest gap between two |
+| 12 | ui_own | this mod's own time in the UI entries |
+
+A report that cannot be sent (a stock dump under way, the ring full) waits for the next tick; a newer one replaces
+it (the host sees the gap in `seq`). A dropped port ends the meter with the lease, 3 s later.
+
+**Cost (cycle model, tools/emu/lm_emu.py cost).** Off: the audio interrupt runs the same instructions as the build
+without the meter. On: 30 instructions a block and about 3 us (the wrappers' code and data lines are refilled each
+block, as all of the interrupt's code is). The reading is of the whole wrapped interrupt up to `lm_aexit`'s second
+time read, so it is that much above a meter-off block. The sound is unchanged with the meter on (`lm_emu.py null`:
+the codec's 16 channels bit for bit).
+
+**Port notes.** The vector numbers are the hardware's (the interrupt controller's sources), the same on every OS of
+this box; the two handler addresses are in the tree as 1.73's and translated by the port; `idle_tcb` is a `[[data]]`
+guard in re/os, and so is the first-instruction rule: `lm_sw_first` (kind "code") says stock's context switch at
+0x40000410 starts with `46fc 2700`, which `tools/ostarget.py data 1.74` checks in the stock image and `lm_emu.py boot`
+in the running one. Another Elektron box needs its own three numbers and handlers, and that rule checked again.
+
+**Stack.** At most 20 bytes more on the interrupted task's stack (12 while stock's handler runs, 20 for the 8
+instructions of `lm_aexit` that hold d0/a0), never more: the audio interrupt does not nest with itself, and `lm_svec`'s
+8 are popped before stock's switch runs, so the two never add up beyond 20. No task's headroom was measured: that
+needs each task's stack bounds, which the build does not know (the idle task's stack sits in the 16 KB between its
+TCB and its saved stack pointer; the others are not named). The plan: an emulator watermark (the lowest stack pointer
+per task while project A plays, meter on against off: the difference must be 20 bytes at most, and the smallest
+headroom must stay over 64), which needs a per-task low-water count in the emulator; until then the unit's own test
+with the meter on for 10 minutes on a busy project is the check.
+
+**The wrappers' own cost in a cache-lock A/B.** The meter reads the whole wrapped interrupt, its own 30 instructions
+and two data lines included, and those lines are refilled each block like the rest of the interrupt's code. With
+part of the instruction cache locked (notes on the cache-lock test) the wrappers compete for the unlocked part only:
+their own miss cost can then differ between the two sides by up to the cost of refilling their lines (two to three
+I-lines and two D-lines a block, a fraction of a us), so the A/B's difference has that much uncertainty on top of the
+interrupt's own. To keep it out: run `lm_emu.py cost` on both builds (it measures the wrapper's own instructions and
+us a block against a meter-off twin) and subtract each side's own on-cost, or, on the unit, put the wrappers'
+lines in the locked part too (a placement for the lock build to decide).
+
+## icl: the I-cache half lock (compiled into every build of this mod, release builds too; off after every boot, switched only by the host command; the table exists for OS 1.74 only; tested in the emulator, not yet on a unit)
+
+**What it is for.** An A/B on the unit with the load meter (`lm`): the same project, the instruction cache's ways 0
+and 1 locked with 256 lines of the audio interrupt's stock code, against the cache as stock leaves it. The model says
+-40 .. -45 us a block on a busy project. Off after every boot; the host switches it (5A 01 64); nothing is stored.
+
+**The table** is a per-OS list of stock addresses in the OS map, `re/os/1.74.toml [icache_lock]` (256 lines, 2 in each
+of the 128 sets of the 8 KB cache; no core or mod line, so no build moves it). `tools/icl_table.py` checks it
+(16-aligned, inside the MAIN OS, at most 2 a set, no line over code written at run time: page_info's entry) and the
+build writes it into `build/icl_table.inc` (`icl_os`, `icl_n`, the lines), which this mod's assembly includes. An OS
+without a table (1.73) gets `icl_n` 0 and the lock is refused. No image address is written in rui.c for it.
+A second table, `[icache_lock] lines1`, gets the same checks and its own include, `build/icl_table1.inc` (`icl_n1`, the
+lines; `icl_n1` 0 on an OS without one): see "Two tables" below.
+
+**The routine** `icl_apply` (rui.c; 40 bytes from a 16-aligned start, 3 lines; `d1` = on, `a1` = a table's block,
+`icl_cv` or `icl_cv1`):
+
+| step | instruction | why |
+|---|---|---|
+| mask | `move.w %sr,%d0; move.w #0x2700,%sr` | SR alone: no INTC or module mask register is written (errata SECF180's window is never opened). Level 7 is not held off (none in the emulator) |
+| `icl_w1` | `movec %a0,%cacr` with 0xA40CE100, `nop` | stock's 0xA50CE100 without DCINVA (dirty data is never dropped): IHLCK clear, ICINVA, BCINVA. The first write always clears the lock, so INTOUCH can fill ways 0 and 1 again |
+| `icl_it` | `intouch (%a0)` (0xF428) for each line of the block's table up to its 0 | each line fills the lowest invalid way of its set: ways 0 and 1 |
+| `icl_w2` | `movec %a0,%cacr` with 0xA408E800, `nop` | stock's bits with IHLCK set, nothing invalidated |
+| restore | `move.w %d0,%sr; rts` | |
+
+Off is `icl_w1` alone: an invalidated, unlocked cache (the A/B's two sides both start from an invalidated cache).
+`icl_cv` follows the code: 0xA40CE100, the table, 0, 0xA408E800; `icl_cv1` the same with table 1; `icl_info` the
+tables' OS (74), table 0's lines (256) and table 1's lines (256; the third word, appended).
+**Where it runs (option c):** ordinary cached memory (the area's .run in DDR). After the invalidate its own three
+lines are fetched again and take way 0 of their sets; where the table has two lines in such a set the second goes to
+way 2 and is simply not locked: at most 3 of 256 slots (the emulator test allows 4). SRAM (0 slots lost) needs the
+boot loader to allow code fetches there, which is not known. **When:** only from the UI task, on the host's request;
+never at boot (the boot-time CACR writers, stock's start-up, core's page-info guard and LFO 2's clone (`lf2_inv`, at
+0026's first tick, "lf2"), are done long before; code written at boot has left the data cache), never from the audio interrupt. Masked about 70 us once per apply.
+
+**The guard on everything else** (`tools/cacr_sites.py`, run by the build): CACR is write-only, so nobody on the
+Rytm could see the lock switched off or emptied. Every MOVEC to CACR, INTOUCH and CPUSHL in the built image is
+checked against an allow-list: stock's words by address (`re/os/OS.toml [cacr_sites]`), core's and ours by symbol
+(`registry/cacr_sites.toml`: core's page-info guard, these three, the push check's three). A new one fails the build.
+
+**The switch** (host command, as the meter's): host `F0 7D 52 54 5A 01 64 <cmd> [<table>] F7`, cmd 0 = off (`icl_w1`
+alone), 1 = on (again: the lines loaded again; the optional table byte: 0 table 0, 1 table 1), 2 = the SRAM fetch
+probe, 3 = the cache-push check (both below), 4 = the state only. The MIDI task's `qp_cmd` hands it to `icl_cmd`
+(a function of its own, so the MIDI handler's code does not grow with the lock's rules), which only notes it
+(`icl.cmd` = the command | the table << 8, then `icl.req++`); the UI task's next tick (`icl_tick`, after `lm_tick`) runs `icl_apply` with SR 0x2700 around it and its
+two DTCN0 reads (so an interrupt due meanwhile runs after the second read, not inside the time), and answers
+`2D 01 64 <ver 1> <nw 14>` + 14 words of 5 x 7 bits, MSB first: seq, caps (bit 0 the lock; 1 the SRAM probe; 2 the
+cache-push check; 3 table 1, the table byte), state (0 off, 1 on with table 0, 2 on with table 1), applies, offs, the
+tables' OS (74) and the lines of the table locked (256), the command (| the table byte << 8), its result (0), the
+apply's masked time (DTCN0 counts, 132 MHz), three probe words and the push check's (0: not run). Refused with the host
+command's `2D 01 10 64 1`, nothing changed: any other command, a wrong length, 0 .. 3 on an OS without a table (4 is
+always answered, with caps 0 there: the probe's SRAM run being free is known for 1.74 only), a table byte after any
+command but 1, a table other than 0 and 1, or table 1 on an OS without one. 64, not 61: the host already reads `2D 01 61` as the older meter's gate counts. The hello's caps are
+unchanged (caps2 keeps its last free bit); a host learns the lock from the answer to 4 or from a refusal.
+**The SRAM fetch probe** (cmd 2; rui.c `icl_probe`; the first step before any code is placed in the SRAM): can the CPU fetch code from
+the internal SRAM (RAMBAR, set by the boot loader, cannot be read back)? From the UI task with SR 0x2700: the 64
+bytes at 0x80002b00 and 24 exception vectors (2 3 4 8 10 11 14, TRAP #0..15 = 32..47, 61 unsupported instruction; RAM
+table at 0x40000000) saved; `icl_lp` (64 bytes, position independent: `move.l %d1,%d0`, 26 `tpf`, `subq`, `bne.w`,
+`tpf`, `rts`) copied there and **read back as data first** (a difference: result 2, no jump); SP and the phase noted
+(`iclp[0]`, `iclp[2]`), then the vectors pointed at `icl_prec`; the loop run 64 rounds from DDR and from the SRAM,
+each timed with DTCN0; vectors, bytes and SR put back (vector 32 is the meter's wrapper while the meter is on: what was
+there goes back). Not hooked: trace (9; SR's T bit is clear in the UI task), spurious (24) and the interrupt vectors
+(SR 0x2700 holds levels 1..6 off), level 7. `iclp` (48 words, 16-aligned): [0] SP, [1] SR, [2] phase, [3] the frame's
+first word, [4] its PC, [5] / [6] the two counts, [7..30] the vectors, [32..47] the SRAM's bytes. `icl_prec` (a fault in either run) notes
+the frame's vector, takes SP back to its value before the jump and ends the same way with 3 (DDR run) or 4 (SRAM run:
+"no"). The answer's res = the result, p_res = result | vector << 8, p_sram / p_ddr = the counts (fast and equal =
+fetches served by the SRAM). Not covered: a masked fetch that reads something else instead of faulting (the manual
+routes a masked SRAM access to the system bus, where nothing decodes 0x80000000: an access error, the case handled).
+Emulator: `icl probe` (with `DTEMU_SRAM_NOFETCH=1` the fetch faults; `--watch 80002b00:40`: only the probe writes; a
+TRAP #0 poked into the loop lands in the stub: 3, vector 32).
+**The cache-push check** (cmd 3; rui.c `icl_spa`): does CPUSHL name a line by set and way (as core-ar2's pushes count
+it) or by its address (CACR[SPA], set in stock's value: the manual's "search by physical address")? Only with the lock
+off (with it on: 0x20000, not run, since the check invalidates the instruction cache), from the UI task with SR
+0x2700: `iclp[16..19]` (16 bytes, a line of its own in cached DDR; `iclp` is 16-aligned; part of the probe's saved
+vectors otherwise) gets `moveq #1,%d0; rts`, pushed both ways, the
+instruction cache invalidated (`icl_si`, CACR 0xA40CE100 as `icl_w1`), called once; then A: `moveq #2` written (dirty
+in the data cache), pushed by set and way (`icl_sw`: the set from bits 12..4, all 4 ways, as core_page_info_guard),
+invalidated, called; then B: `moveq #3`, pushed by its address (`icl_sa`), invalidated, called. res = spa = A | B << 8
+| 0x10000: A 2 = the set-and-way push reached memory (1: it did nothing), B 3 = the address push did. **Read it from
+A**: B runs after A, so once A has put 2 in memory B reads 2 or 3 under either reading (a set-and-way CPUSHL takes B's
+address as way 0 of the same set: 3 when the line sits in way 0, 2 otherwise). So A 2 (0x10302 or 0x10202) = by set
+and way; A 1 and B 3 (0x10301) = by address; A 1 and B 1 = neither push reached memory; anything else is not a result
+the check makes. A line that never stays dirty in the data cache (write-through) also gives A 2; the emulator without
+its cache model is that case (0x10302). The Pi's `icl=spa` asks it and prints "push by set and way / by address /
+neither / unexpected". Emulator: `icl spa` (no cache model 0x10302; the 8 KB model by set and way 0x10302 or 0x10202;
+`DTEMU_CPUSHL_SPA=1` 0x10301). core_page_info_guard now pushes
+both ways (each line by set and way and by its address), so it is right under either answer (`sfu coreguard` with and
+without `DTEMU_CPUSHL_SPA=1`).
+**The meter** says it: `lm_close`'s flags 128 (the lock on at the window's end) and 256 (an apply or an off ran in the
+window, or a probe or a push check: its masked time is in that window's numbers, so the host books it in no
+summary), 512 in every window when this firmware has the lock for the OS (a table): a host learns from the meter
+that it may ask 5A 01 64, so a host never sends it to a Rytm that would refuse it; and 1024 with 128 when the lock on
+at the window's end holds table 1 (state 2), so each window says which table its numbers were taken with.
+
+**Two tables, switched at run time** (one flash can compare them on the unit). Table 0 (`lines`) is the profile of
+stopped and playing busy projects: per set the pair of lines that leaves the fewest refills of the audio interrupt.
+Table 1 (`lines1`) is the same pick with a refill of the line right after the one before counted at half the weight
+of a refill after a jump, so it favours the lines entered by a jump. Which one is better on the unit depends on what a
+sequential refill costs there against a refill after a jump, which the emulator charges alike (the unit's apply time
+and its lock gain suggest sequential refills are cheaper); the model gives the two within a few us of each other. The
+host picks: `5A 01 64 1 1` locks table 1, `5A 01 64 1` and `5A 01 64 1 0` table 0.
+- **An old host** sends no table byte, so it gets table 0, exactly as before: the same CACR writes, the same lines,
+  the same answer (80 bytes, version 1, 14 words: the released host's decoder takes exactly that, so no word is
+  added); it never sees state 2. The one word that changes is caps: 15 instead of 7, in every answer, to every host
+  (bit 3, the second table, is how a host learns that the switch exists before it sends a table byte). That is safe
+  for the released host: its console prints the word as a number, and its web page tests bits 0, 1 and 2 one by one
+  (the switch, the probe and the push check buttons), so a set bit 3 changes nothing there. A new host on a Rytm without
+  the second table gets the refusal, and caps without bit 3 tells it beforehand.
+- **Switching while locked** (table 0 -> 1 or back) is the same routine again: its first CACR write clears IHLCK and
+  invalidates every way, then INTOUCH fills ways 0 and 1 with the new table and the second write locks them. So a
+  switch always passes through a clean off, inside one masked apply, and never leaves lines of both tables (emulator:
+  the locked ways hold the new table's lines exactly, and the first table's 256 are all dropped).
+- **One answer a UI tick:** the MIDI task only notes the latest command (`icl.cmd`, `icl.req++`); the UI tick runs that
+  one and answers once. Two commands inside one tick (50 ms) fold into one: only the second runs, and its answer's
+  cmd word says which (e.g. `1 1` then `1 0`: table 0 locked, one answer with cmd 1). A host or an A/B script sends
+  one command, waits for its answer (or the refusal) and only then sends the next; to switch tables it sends the new
+  table's `1 <t>` alone and reads state 1 / 2 from the answer.
+- **Nothing new in the cache control:** the same three instructions (`icl_w1`, `icl_it`, `icl_w2`), now taking the
+  table's block in `a1` instead of loading `icl_cv` itself; the guard's lists are unchanged.
+- **Cost:** 1036 bytes of table and block in the area's DDR (.run), about 180 bytes of code; the bundle's DDR spare
+  goes from 4633128 to 4631896 bytes. No fixed code cave is touched.
+
+Addresses (OS 1.74, the dev variant of this tree; the area moves with every build): `icl_apply` 0x47b62f40, `icl_w1`
+0x47b62f48, `icl_it` 0x47b62f58, `icl_w2` 0x47b62f5e, `icl_cv` 0x47b62f68, `icl_cv1` 0x47b63374, `icl_info` 0x47b63780,
+`icl_lp` 0x47b63790, `icl_probe` 0x47b63830, `icl_prec` 0x47b63938, `icl_spa` 0x47b6395c, `icl_si` 0x47b639dc,
+`icl_cmd` 0x47b655de, `iclp` 0x47b88ca0.
+
+Tests: `tools/test_icl_guard.py` (both tables' checks and includes, the cache-control guard), `tools/emu/icl_emu.py`
+(routine, answer, refuse, meter, notable, empty, spills, window, values, cachectl, probe, spa, stale, null, gap,
+slotread (both tables), and for the second table tables, table1, switch, tabrefuse (with an off after a refused
+switch), oldhost, meter1, held1, state2 (the probe and the push check while table 1 is locked); named: staleup,
+staledown (`ICL_STALE_TABLE=1` for table 1), f8, cost, tabcost, oldref (the old form's answers word by word against
+the build before the second table); `tools/emu/sw_emu.py` costlock and costlock1 (table 1); under `DTEMU_CACHE=1 DTEMU_CACHE_KB=8` where the cache matters, the timing emulator with the lock in its tags
+for gap, f8, cost and tabcost). The host side: firmware core/mod/rytm_icl.h (console `icl`, `icl=on|off|state|probe|spa`; the
+web page's Settings > Rytm load asks the state only after the meter's windows carry 512, and shows the switch when
+the Rytm answers with caps bit 0, the probe and push check with bits 1 and 2).
+
+## sw: the slot read (`slot info`, `slot pull`) and the hello's room (sample offload, its first Rytm step; emulator only)
+
+The Sidecar's sample store copies the Rytm's samples from sample RAM (no +Drive access): it asks which slots hold
+what, then pulls what its library lacks. This build gives it the two read-only ops and grows the hello for the
+capability bits the later steps need. Nothing else changes: no sample is played, muted or written, nothing in the audio
+interrupt. The table of every hello bit and op number in use is `docs/HELLO-OPS.md`.
+
+**The hello's room.** `35 01 <up hi> <up lo> <caps> <caps2> <layout> <caps3>` (13 bytes, was 11). Every host since 1023
+reads caps from three data bytes and caps2 from four and ignores the rest (the Sidecar's core/ui/remote.cpp `n >= 3`,
+`n >= 4`; its sim/protocol.py `len(b) >= 3`), so the hello grows by appending. `<layout>` 2 says caps3 follows (a
+4-data-byte hello is layout 1); a later layout appends after caps3. caps 127 and caps2 63 are unchanged; caps2 bit 6
+stays free (both the LFO pages and a planned trig report have asked for it: one takes it, the other caps3). caps3 bit
+0 (1): this build answers `slot info` / `slot pull`. The beacon and the re-hello send the same bytes (`hello_bytes`,
+`HELLO_N`).
+
+**The wire** (the host's core/mod/rytm_slotwire.h: its `*2` functions, `enc_info_rep2` / `enc_pull_rep2` /
+`dec_reply2`, are this layout byte for byte; its older 16-byte-slot replies are the host store's provisional wire until
+the store moves onto these):
+
+| dir | message | meaning |
+|---|---|---|
+| host -> Rytm | `5A 01 66 <id> <first 1..127> <count 1..16> [<reserved>]` | slot info, in any transport state |
+| | `5A 01 67 <id> <slot> <offset 5> <frames lo7 hi7>` | slot pull, 1..256 frames, stopped only |
+| Rytm -> host | `2D 01 66 0 <id> <first> <count> <gen 5> <flags> {<frames 5> <fp 5> <hash 5> <size 5>} x count` | info, 20 bytes a slot |
+| | `2D 01 67 0 <id> <slot> <offset 5> <frames 2> <crc 5> <gen 5> <flags> <packed>` | a chunk: the samples, 16-bit little-endian, 7-bit packed |
+| | `2D 01 66 <st> <id>`, `2D 01 67 <st> <id> <slot>` | refused: 1 playing or paused (pull), 2 no such slot, 3 range, 4 busy (info: the slots changed while it was read) |
+
+5-byte fields are 32 bits, 7 bits a byte, low first. `id` (0..127) is the request's, echoed: the host takes only the
+answer to the request it waits for. `frames` is the sample table's length; 0 for an empty slot (its entry is a copy of
+entry 0, the OFF sample's, as the base project's are) or for an entry outside the DDR (an odd pointer, or one that
+would read past 0x50000000: refused, counted `sw.bad`). `fp`: CRC-32 (zlib's) of the little-endian image's first
+4 KB, last 4 KB and 64 windows of 64 bytes at `(bytes - 64) * k / 63` (a short sample: the edges and windows are the
+whole of it, as the host computes), over the audio data only: the table's pointer is the first sample and its length
+the file's frames, the stored file's 64-byte header and 16-byte tail are not in RAM (`sw_emu.py wav`: real files loaded
+by the stock browser). `hash`, `size`: the slot's stock row `{inode, hash, size, inode}` (`SW_ROW`), the +Drive file's
+own lookup3 hash and its size in bytes (64 + the PCM + 16), which change on a middle edit but are not checked at load:
+a cheap change check, never the identity. The full CRC is computed on the host over the pulled bytes (the host's
+decision), so the answer has no full CRC or ready field (an earlier layout's 6 bytes a slot are gone) and the stock row is
+always there. `gen`, the load generation: `sw_gen` takes a signature of every slot's table pointer and length and its
+row's hash and size (127 x 4 words in slot order, each mixed in by a multiply by 0x9e3779b1 and a shift right by 16, so
+a word's place counts: contents swapped between any two slots, 8 or 16 apart too, or reordered move it; the first
+cut's rotate-xor came back to the same value every 8 slots, `sw_emu.py swap`) when a request is taken, when an
+info's slots are all read and after a pull is read (twice an info, at most twice a UI tick; about 4700 instructions a
+call, 37 a slot in its loop, the rotate-xor's 30, measured with the audio interrupts in it at 336 us a call on the idle
+base and 633 us on project A stopped, the longest 1.3 ms), and moves `gen` when it differs from the last one taken (a
+load, a recording assigned, a project change; no loader hook). An info's closing signature and its answer come at a
+tick that read no sample RAM (the tick after its last piece, while stopped), so the 2 ms of reading, the signature and
+the send never fall in one tick. Not taken on an info's ticks between: a change on any of them is still there at its
+end (gen counts up, never back), so the info is refused 4 all the same; only a change undone before then goes unseen
+(`sw_emu.py gen`: an info under way across a load, refused 4). A slot read in between can then carry its passing state
+with an unchanged gen. A host that compares the closing info (frames, stock hash, size, fingerprint) drops such a read;
+a consumer that trusts a single info does not, so every consumer must do the closing comparison. The host keeps a read (an info and the pulls after it) only while every answer carries the
+same gen. `flags`: bit 0 busy, such a change seen in the last `SW_SETTLE` ticks (0.5 s: ask again later); bit 1 (info)
+no fingerprint read: the transport ran during the info, every `fp` is 0 (frames and the stock rows are read as
+stopped); bits 2..6 reserved (0). An info whose slots changed while it ran (gen moved since it began) is refused 4
+(busy) instead of mixing old and new slots. `crc` of a chunk: CRC-32 of its unpacked bytes. Packing: each group of up
+to 7 bytes as their low 7 bits, then one byte of their top bits (bit j = byte j's), the host's `pack7` (not 38's
+order). The longest answer is a pull's, 28 + 586 + 1 = 615 bytes (`SW_MSG`, `SW_PULLHEAD`; asserted at build time
+with the info's 17 + 16 x 20 + 1 = 338). The writers place every field by the named offsets (`SW_HEAD` 9, a pull's
+`SW_PULL_CRC` 17 and `SW_PULL_GEN` 22, `SW_PULLHEAD` 28, the info's `SW_INFOHEAD` 17), and `_Static_assert`s chain them
+to each other and to the wire's widths, so a field added to one answer without its offsets fails the build.
+
+A malformed request (another length) is refused the old way, `2D 01 10 66 1` / `2D 01 10 67 1`, which is also what an
+older build answers to either op: the host sends them only to a hello with caps3 bit 0.
+
+**A slot replaced while it is read** (`sw_emu.py replace`). What the test shows: the stock loader wrote file 4 over
+file 3 in slot 3 into the slot's own memory (the same pointer, 0x4b953570, before and after), so a pull could in
+principle read new bytes before the table says so. The test pulls slot 3 at three offsets a UI tick and a bit apart all
+through such a load, with no window left out, and the two files differ at each of those offsets: 36 answers carried the
+old bytes with gen 1, then 77 the new bytes with gen 2 (the first busy), none mixed, none refused. What is inferred, not
+shown: `--watch` on the slot's entry saw two writes a load (0x4132a6a0, the OFF sample's, at 0x4011c08c, then the new
+pointer at 0x4011bfc0), and the copy is done at 0x40098bdc; those were separate runs (dtboot keeps one watch), so the
+order "entry to the OFF sample, copy, new entry" is inferred, and so is "a pull during the copy is refused 2". No pull
+landed inside the copy (none was refused); whether the copy is shorter than a UI tick, or runs in the task that serves
+pulls, is not known. What is unknown: which task runs the copy, and whether on the unit (another card and DDR timing; a 288 KB file) the copy spans UI ticks,
+in which case a pull there could meet half-new bytes with the old gen. Busy means only "the slots changed in the last
+0.5 s", not "a load or a recording is running": nothing tells the Rytm a copy is under way before the table changes.
+
+**Bytes rewritten in place** (`sw_emu.py rewrite`, test pokes between a read's pulls, the same pointer and length). The
+signature covers the table and the rows, not sample RAM: the pulls after the rewrite carry the new bytes with the same
+gen, not busy, and the closing info has the same frames, stock hash and size. Its `fp` differs only when the rewritten
+bytes lie in what the fingerprint reads (the edges and the 64 windows): 64 bytes in the first 4 KB moved it; 64 bytes
+between two windows left the closing info equal to the opening one in every field, so the slot read does not see that
+change at all. Nothing on this wire covers it: the Pi's full CRC over the pulled bytes (computed on the host) names what was pulled, it does not detect a change during the read. The host's rules close what the wire
+can show and no more: end every read with a closing info of the slot (after the last pull) and keep it only with the
+read's gen, not busy, and the same frames, stock hash, size and fingerprint (when both infos have one); treat a pull
+during a replace as untrusted; drop every read at a hello from the Rytm (gen restarts at 1 on every boot); an info with
+flags bit 1 has no fingerprint, never one of 0 (core/mod/rytm_slotwire.h `ReadGuard`).
+
+**How it runs.** The MIDI task keeps the request (`sw_cmd`: the bytes, then the count that publishes them). The UI task
+(`sw_tick`, every tick after `lm_tick`) takes the newest one (a newer request replaces one not answered yet,
+`sw.drops`), refuses a pull while the transport runs (`SQ_PLAY != 0`: playing or paused), and answers. While the
+transport runs an info reads no sample RAM: every slot's length and stock row in one tick, no fingerprint (flags bit
+1); PLAY in the middle of an info ends its reading the same way. A pull is built in
+one tick (512 bytes read, packed and CRC'd as they are read). An info reads sample RAM for at most `SW_TIME` (2 ms of
+wall time, TIMER from sw_tick's start) a tick, in pieces of 64 bytes (a slot's fingerprint is 192 of them, about
+12 KB; the piece and the CRC register, `sw.k` / `sw.c`, carry over to the next tick), at least one piece a tick. The stock loader's pointers are the sample memory's uncached alias
+(0x4b......, `sw_emu.py wav`): each bus read there costs about 38 cycles, so the CRC reads a longword a bus read
+(an aligned big-endian longword `b0 b1 b2 b3` is image bytes `b1 b0 b3 b2`), bytes only at a piece's ends, and the CRC
+is a byte table (1 KB). Measured (`sw_emu.py cost`, timing emulator, 8 infos of 16 long slots): sw_tick's longest call
+was 36.6 ms on the idle base and 95 ms on project A stopped with an earlier version's 48 KB a tick byte by byte; 4.0 / 12.0
+ms with 12 KB a tick read by longwords; 2.5 / 2.6 ms with the 2 ms bound (an audio block can land after the last
+check). The scan is slower on a busy project: about 3 KB a tick on project A stopped (one long slot in 4 ticks), 8 KB
+on the idle base. An answer that waits for the port (the whole message must fit the sender's ring: `sw_send`, as `lm_send`) is resent at the next
+tick (`sw.busy`; `sw.tbusy`, for the tests, makes the next sends find no room), or, a pull, refused if PLAY came
+meanwhile. No host (the port down, no hello yet, quiet) forgets the request and any
+answer.
+
+**Rate.** One chunk an answer, one request out at a time on the host's side, one answer a UI tick: at most 20 chunks
+(10 KB) a second. The design wants the unit's pull rate measured before the web drop is decided (`< ~50 KB/s`); this
+wire caps it at 10 KB/s by construction. Raising it is a wire change on both sides (a pull of several chunks
+answered in one tick while the ring has room, or several requests in flight): an open point.
+
+**State.** One struct, `sw`, defined last in rui.c (its offsets for the tests: req 0, op 24, pend 48, infos 52, pulls
+56, nacks 60, playing 64, sent 68, busy 72, drops 76, bad 80, bytes 84, msg 344, then the fields added after the first
+cut at its end: k 960, c 964, sig 968, gen 972, chg 976, seeded 980, gen0 984, busyn 988, tbusy 992; a
+`_Static_assert` keeps the ones the tests peek), 996 bytes of .bss with the answer's buffer.
+Addresses: the sample table `SW_TAB` 0x41329e70 and the rows `SW_ROW` 0x41940cd0, DDR, the same on 1.73 and 1.74, each a
+`[[data]]` guard in re/os (`smp_table`, `smp_rows`: the sample player's and the loader's `lea`).
+
+**Left out on purpose.** The sliced full-CRC pass (dropped: the host computes the full CRC), the `slot changed` event
+(`2D 68`, reserved, not built: the host polls `slot info`, answered while playing, and `gen` carries the change), the
+UP + SMPL key.
+
+**Tests** (`tools/emu/sw_emu.py`, suite `sw`): `hello` (13 bytes, caps / caps2 as before, layout 2, caps3 bit 0, the
+re-hello the same; fails on the previous build: 11 bytes), `oldhost` (the Sidecar's engine core as the host takes the
+hello: counted, splash sent, no bad message), `info`, `pull`, `id`, `playing` (info answered without fingerprints while
+playing or paused, pull refused), `gen` (a file loaded by the stock browser moves gen and says busy; an info across it
+refused 4), `replace` (pulls of a slot while the stock browser loads another file over it: all old or all new bytes,
+new bytes only with the new gen; no pull landed inside the copy), `rewrite` (sample bytes rewritten in place: the same
+gen, the closing fp moves only for bytes the fingerprint reads), `swap` (slots' contents swapped 8 and 16 apart and reordered move gen), `ring` (an answer waits while the sender has no room; pulls among stock dumps leave them whole), `drop` (a
+long info cut by a host brown-out is forgotten), `wav` (real files loaded by the stock browser: the memory is the stored file's PCM from the pointer on, frames,
+fingerprint and pulls over that PCM only), and `cost` (named; the timing emulator: the audio interrupt's instructions
+a call the same with pulls served through the window and with 8 infos of 16 long slots, within 10 either way of about
+47000 and with as many calls, sw_tick's longest call with the infos at most 4 ms, sw_sig's at most 1.5 ms and at most twice an info, and with
+`SW_REF` the same as the previous build's; the figures go to build/suites/sw-cost-TAG.log. Without a timing emulator
+that has the function probe it prints `SKIP: cost: not run ...`, ends "SKIPPED (not run): cost" and exits 2, never
+ALL PASS).
+
+## fxo: the FX report (FX OFFLOAD, first step; emulator only)
+
+While FX OFFLOAD is on, the Rytm tells the host, from its UI task, the words its own send FX read: the FX track's delay
+and reverb words, the FX level, each voice track's DEL / REV / PAN and the tempo. A host can then run the delay and the
+reverb itself. This step only reports: the Rytm's effects run as before, nothing in the audio interrupt changed (no patch
+site, no detour, no instruction), and nothing is sent while the mode is off. The wire (5A 01 6D, 2D 01 6D, 2D 01 6E, the
+hello's caps3 bit 3) is in docs/HELLO-OPS.md "The FX report (6D / 6E)"; the code is the last block of rui.c (`fxo`).
+
+**What the stock FX read** (measured in the emulator on 1.74; the addresses of the stage's loads are 1.74's). The stage's
+loads, all 16-bit words of the effective-word array (the one pm calls PMO_EFF: word w of track t at
+0x8000f7a8 + 84 t + 2 w, track 12 the FX track):
+
+| word | address | what | read at |
+|---|---|---|---|
+| 9 TIM | 0x8000fbaa | delay time: `((w + 256) x 48000 >> 10) x 900 / SQ_TEMPO` frames (the whole word, fine bits included) | 0x4010e58c |
+| 10..16 X WID FDB DHPF DLPF DREV DVOL | 0x8000fbac .. 0x8000fbb8 | delay parameters | the stage |
+| 17 DOV, 18 DROUTE | 0x8000fbba, 0x8000fbbc | overdrive; the return's PRE / POST (the high byte tested: PRE when 0) | the stage; 0x4010e90c |
+| 19..24 PRE RDEC RFRQ GAI RHPF RLPF | 0x8000fbbe .. 0x8000fbc8 | reverb parameters | the stage |
+| 25 RVOL, 26 RROUTE | 0x8000fbca, 0x8000fbcc | reverb return level; PRE / POST | 0x4010e956; 0x4010e962 |
+| the FX level (LEV) | 0x8000f7a4 | the FX track's level, effective-word index 24: the return gain multiplies DVOL / RVOL by it | 0x4010e924 |
+| tempo | SQ_TEMPO, 0x40287c9c (1.73) / 0x40287ffc (1.74) | the delay's divisor: the stage reads it itself | 0x4010e5ac |
+
+Probes (emulator, 1.74 base): the array is rebuilt every audio block from the
+trig array (0x8000e5b0 + 84 t + 2 w): a poke of an array word at idle is back to the trig array's value within 10 ms,
+a poke of the trig array shows in the array (what the `fields` test uses); the FX level word is rebuilt from
+0x8000e5ac (the kit copy is the 16-bit word at the kit header's +0x28 like the other parameters: the UI changes its high byte, 0x4125590b for k = 0, and
+the low byte, +41, goes into the array's word as it is; the report masks it as the others) A pattern on another kit, and the KIT menu's LOAD KIT (not RELOAD KIT, which moves the live kit, the trig array and the array
+together), leave the array (and the trig array) on the old kit's words until the FX track's first trig (PLAY); a CC or knob turn
+after the load moves its own word in the array and in the live kit and leaves the other array words stale. The live kit has
+the new kit's words at once (a CC reaches it at once, a knob turn up to a second later, by the bank's drain).
+0026's pm override on FX words 9 / 16 and a voice track's word 40 shows in the array (and not in the kit),
+and fades back when it ends. A p-lock on an FX word shows at the step: FX lock type t on track 12 is word 9 + t for
+t = 0..28 (TIM is type 0), the base value returns at the next unlocked step. DIN CCs on the FX channel set the words
+(X, DROUTE, RROUTE as value << 8), the knob's turns glide (the array shows the smoother: a few audio blocks). A
+tempo change (TEMPO + UP: +12 in 1/120 BPM a press) and a pattern's own tempo both land in SQ_TEMPO.
+DEL / REV / PAN of a voice track are words 40 / 41 / 38 of its array slice (CC 82 / 83 / 10).
+
+**Stopped: the live kit (the source of the words).** With `SQ_PLAY` 0 `fxo_run` reads the words from the live kit instead of the
+array, so a kit load or a pattern switch to another kit shows in the next report, before PLAY, and a CC or knob turn still
+shows at once. Addresses (1.73's, as everywhere in rui.c; the port makes them 1.74's): `FXO_LIVE` 0x412558e3, live kit k at
++ 2531 k (k = `ACTIVE_KIT & 127`); the FX track's word w at + 1866 + 2 w (`FXO_LK_FX`); the FX level word at + 40
+(`FXO_LK_LEV`, a 16-bit word like the others; the stage's level 0x8000f7a4 is rebuilt from it, so the report reads both bytes and equals the array after PLAY [tested with a non-zero byte at + 41]); a voice track t's word w
+at + 62 + 152 t + 2 w (DEL 40, REV 41, PAN 38) [measured: with the base project, the array's words equal these for every
+track]. The words are 16-bit big-endian at odd addresses, read as two bytes (`fxo_kw`). Playing or paused (`SQ_PLAY` not 0) it
+reads the array as before, so the report is what the stage hears. A CC reaches the live kit at once [measured, a reverb and a
+delay CC after a LOAD KIT, stopped]; a knob turn reaches it by the bank's drain, about half a second to 1.3 s while the knob moves
+(a fast change, as a CC every tick, is coalesced there: not 20 reports a second stopped; the `rate` test plays). Stopped, the
+report adds the live offsets to the kit's value (below, "Stopped offsets"); before it was the kit's own value. At PLAY the source
+changes to the array: with the FX track trigging on the first step (the usual) the array takes the new kit's words in that
+step and the first report after PLAY already holds them [measured: the `kit` and `kitload` tests]; with no trig on the FX
+track's first step the array keeps the old kit's words until its first trig and the report steps to them, as the stage does
+(no rule of 0025's `trig_kit_copied` here). A source change is a change of words: the next tick sends a report. RELOAD KIT
+moves the live kit, the trig array and the array together, so both sources agree.
+
+**The code.** `fxo_cmd` (MIDI task, `noinline`: its own function, so the dispatch line in `qp_cmd` is all `rui_sysex` gains;
+`rui_sysex`'s code still moves, which is why the cache guard's one operand count follows its branch displacements; the
+dispatch line is before icl's) keeps a well-formed request (two bytes: the mode 0 / 1 / 4) in `fxo.cmd` and moves `fxo.req`;
+anything else falls to the common refusal (`2D 01 10 6D 01`). `fxo_tick` (UI task, after `sw_tick` in `rui_tick`, `noinline`)
+takes it: the mode is written there only. A 4 is answered at any time; 0 / 1 only while `SQ_PLAY` is 0 (playing or paused:
+`2D 01 10 6D 02`, counted, the mode unchanged; with the FX gate the rule of "fxg": 0 at any time). The answers go out through `lm_send` (ceiling 4091 as the other
+answers), the report through `fxo_send`: the same tests with the lowest ceiling, `TX_LEVEL + 124 <= 2264`, so a stock dump
+or a long answer in the ring makes it wait. A report that cannot go is counted (`deferred`) and forgotten: the next tick builds
+a fresh one from the live words, nothing is queued, the sequence moves only for one sent. A tick builds nothing while the
+port is down, before the first hello is out, while a hello waits for room in the ring (`st.pend_hello`), or while quiet. A request
+that arrives while no host is there (port down, no first hello out, quiet) is dropped (`seen` moves, `owe` clears); one that
+arrives while only a re-hello is pending (a stock dump holds the ring) is kept and answered behind the hello. Requests in one
+UI tick, behind an owed answer or behind a pending re-hello fold: the latest switch (0 / 1 / 2) among them is applied and one
+answer follows; a 4 among them cancels no switch (`fxo_cmd` keeps a switch's mode and its own count in one word, `cmd`, and a
+4 moves only `req`). The answer is built when it leaves, from the mode and gate then, through the one ring, so answers leave
+in the order they are built. A host sends one command and waits for its answer (HELLO-OPS says so; the Pi's console sends
+one at a time). The first report after an ON, a hello
+or a quiet wake is a full one (the shadow is invalid). The shadow (55 words, flags, tempo) decides "changed"; with nothing
+changed a report goes out every 20 ticks. Cost of a tick with nothing to do: a few compares; with the mode on 55 loads and
+compares and, when it sends, a 124-byte build and one `MIDI_SEND`. The quiet clear is `rui_quiet == 1`: that value is 1 only
+after QUIET_TICKS with no host message on this link since the port came up (`q_host` stays set once a host spoke, until the
+port drops); it reads 2 while the port is down, so a port drop keeps the mode. A host that spoke and then died with the port
+still up (its process ends, the cable stays in) is therefore not detected: the mode stays on and the Rytm keeps reporting, at
+least once a second, until the port drops or the unit is powered off (with the FX gate, mode 1 clears itself: "fxg", the
+self-clear). A
+project load keeps it too (it is RAM, off after every boot).
+
+**State.** One struct, `fxo` (offsets for the tests: req 0, cmd 4 (the latest switch: its count << 8 | its mode), seen 8,
+mode 12, owe 16, hellos 20, ons 24,
+offs 28, refused 32, qclears 36, sent 40, deferred 44, seq 48, last 52, tbusy 56 (tests: the next this many report sends find
+no room), valid 60, flags 64, tempo 68, sh 72 (55 words), msg 182 (124 bytes), then fxo_tick's own time: t_sum 308,
+t_max 312, t_calls 316, t_all 320, t_maxall 324 (TIMER counts, the 132 MHz bus clock; the calls no audio block ran inside,
+as `ui_account` keeps the UI entries'), then cseen 328 (cmd's count as last taken); a `_Static_assert` keeps them), 332
+bytes of .bss.
+
+**Tests** (`tools/emu/fxo_emu.py`, suite `fxo`): `caps`, `off`, `on`, `rate` (playing, a word changing every tick: 90 to 105 reports in
+5 s), `fields` (playing: every word poked into the array's source and the live kit, read back from the array), `fieldsk` (stopped: every word poked into the live kit), `knob` (stopped: shown at once), `kit` (a pattern on another kit, stopped: the new words before PLAY and from PLAY on), `kitload` (the same for LOAD KIT), `tempo`, `lock`, `playing`, `bad`,
+`drop` (a short and a long drop keep the mode), `quiet` (the real quiet clears it; the wake says so), `oldhost` (the
+released host core takes the report as an unknown message), `ring` (a report with no room is deferred, not queued; stock
+dumps whole; a slot pull on time), `ceil` (the ring's fill poked in a continued run: the report goes at the ceiling and is deferred, counted and
+then sent one byte above it, and at 3000 bytes while another sender's message still goes), `pend` (an ON behind a stuck re-hello is kept and answered after it), `null` (the codec's 16 channels with the mode on equal those with it off: each history taken once with the mode off, each window run twice from its snapshot, as it is and with the mode switched on at its start, so a pad hit the UI task takes cannot land a block apart in the two histories), `nopatch`
+(named, `FXO_BASE=<the build before the change>`: the patches and detours equal its, the main OS differs only in pointers into the
+bundle) and `cost` (named: the audio interrupt's instructions a call with the mode off, on and on with a word changing every tick, and
+fxo_tick's own time).
+
+### Stopped offsets
+
+Before this the stopped report was the live kit's word alone: a scene lock, a PERF macro, an LFO or a host's pm offset was
+missing while stopped and appeared as a step at PLAY / STOP (E2E M2). Now `fxo_run`'s stopped branch reports, per word
+(g its effective-word index: FX word w 530 + w, a voice track t's word w 26 + 42 t + w):
+
+- a word under an engaged scene lock (`PMO_SCN_ON` non-zero and g among the 48 `PMO_SCN_G`): the effective word
+  `PMO_EFF[g]` itself. Stage D replaces the word with the scene's value, so the kit's word is not in it; `kit_loaded`
+  rebuilds the lock list for a new kit at once, so this is right between a kit change and the FX track's first trig too.
+- any other word: the kit's word + d, d = `PMO_EFF[g]` - (`PMO_STATE[g]` >> 16): the effective word less the smoother's
+  state (what stage A follows: the unmodulated base), i.e. the PERF, LFO and pm offsets the later stages added (the
+  velocity / aftertouch / CONTROL IN routes add the same way by reading stage E/F; not probed, not tested). The pair is read
+  as one block's: state, eff, state again; if the state moved between the two reads the word keeps its last report's value
+  this tick (no loop; the next tick sends it; before a first report d is 0); `fxo_off` (noinline) does it. The report's
+  building (`fxo_build`, everything after "the mode is on") is its own noinline function too, so fxo_tick's code and frame with the
+  report off no longer depend on the report's code: with the stopped-offsets code inlined fxo_tick's prologue and its mode-off
+  cost moved by under 1 TIMER count a call, and exact-equality emulator tests (rled `upamp`, the null base-rs windows of lm, icl,
+  skips and fxg, bk `scale`) flipped on that alone (mode 0, nothing sent). Mode-off fxo_tick, mean TIMER counts a call (idle /
+  TRK+AMP / playing, 600 M): x35b 15.9 / 16.2 / 16.1, x36a 16.5 / 16.6 / 16.5, x36d 17.2 / 17.2 / 17.2, x36f 15.2 / 15.2 / 15.2 (an audio block between the loads during a glide
+  would give d one glide step of the wrong sign; `stopknob` checks every report is a value the kit held). |d| <= 1 is taken as 0 (eff = round(state): no flicker of the low bit). The state, not
+  the trig array: after a knob turn or a CC the trig array jumps at once while the live kit follows up to about 100 ms
+  later, so kit + eff - trig would move against the turn; the state glides with eff and has no such step.
+- the FX level (g 24): the kit's word, as before (no scene, PERF, LFO or pm reaches it).
+- then clamped to 0..0x7fff and masked `& 0x7ffe` as before (kit + d can pass 0x7fff: it reports 0x7ffe, not the word wrapped).
+
+The scene mask is built once a call while stopped and a scene is engaged: the 48 g mapped onto the report's indices
+(FX 539..556 -> 0..17, a voice track's DEL / REV / PAN -> 19 + 3 t + 0 / 1 / 2) in two words on the stack. Playing or
+paused nothing changed (the effective words, as before). Wire bytes unchanged. The lock list is read without a lock: a scene engaged or a
+list rebuilt (scene_set, kit_loaded) between the mask and the words can give one report built from the other rule; the
+next tick corrects it.
+
+Addresses (all SRAM, the same on 1.73 and 1.74; each is already a `[[data]]` entry of re/os/1.74.toml, checked at its OS
+site, and already used by pm, so the stopped offsets add no new address, no patch site, no detour and no claim):
+
+| name in rui.c | address | what | 1.74 data entry (site) |
+|---|---|---|---|
+| `PMO_EFF` | 0x8000f774 u16 [g] | the effective words (what the stages leave) | `pmo_eff` (0x40120cfa) |
+| `PMO_STATE` | 0x8000ee84 u32 [g] | the smoother's state, value << 16 | `pmo_state` (0x40120d00) |
+| `PMO_SCN_ON` | 0x8000fce8 u32 | a scene engaged: stage D writes its locks | `pmo_scene_on` (0x40120e9e) |
+| `PMO_SCN_G` | 0x8000ecac u16 x 48 | the active scene's locks' g (25: none) | `pmo_scene_g` (0x40120ea8) |
+| `FXO_LIVE` | 0x412558e3 + 2531 k | the live kit (as before) | (as before) |
+
+Known limits (all only between a kit change and the FX track's first trig, while the trig array still holds the old kit):
+a pm override / morph (it replaces or blends against the old base) is exact only once the track trigged; an offset that
+saturated the old kit's word (old word + offset past 0 or 0x7fff) is not recovered (`stopclamp` pins one case: Vt 7000,
+PERF +3200, Vk 1000 reports 1ffe); stage H reads the LFO settings from the old array, so the old kit's LFO modulates the
+new kit's word (faithful to what the Rytm's own effects hear). An LFO on a reported word while stopped makes a report each
+UI tick (up to 20 a second, 124 B each), deferred on a busy ring as always. Cost: three loads more per word, 48 list loads
+when a scene is engaged: well under `UI_MEAN_US`.
+
+Evidence: an emulator probe. Tests (`fxo_emu.py`): `stopscene` (locks on report indices 16, 17, 19, 35 and 54: the mask's ends and the three voice
+words DEL, REV, PAN),
+`stopperf`, `stoplfo`, `stopkit` (a pattern on another kit with a scene lock and a PERF route: before PLAY the value the
+stage hears after PLAY), `stopknob` (never against the turn), `stopstop` (no step at STOP), `stopclamp`, `stoppm`; the
+older `fieldsk`, `knob`, `kit`, `kitload` (no sources: offsets 0) unchanged.
+
+## fxg: the FX gate (FX OFFLOAD stops the Rytm's own send FX; the wire is fixed, the code follows)
+
+> **The old tail may sound once after the gate opens (accepted 2026-12-10).** The code has the flush and the self-clear
+> the wire text describes (below; emulator-tested). It does not clear a tail frozen at the close: the flush runs the delay
+> and the reverb on from their frozen line state, muted for 2 to 4 s, and what of the tail is still in a line after it is
+> heard once. Measured in the emulator (`staletail`): a long reverb about -51 dBFS, a 0.5 s delay at feedback 50 about
+> -47 dBFS, a 3 s delay about -31 dBFS, against 1 LSB with nothing ringing at the close. The gate opens only when the
+> host's switch is turned off or its cable is unplugged (the self-clear), so this is accepted; `staletail` bounds it at
+> those levels + 3 dB. A build with the gate on may go on a unit after the emulator rehearsal, the full suites and an
+> explicit go. It is released only after the unit checks docs/HAZARDS.md names, and `release_check.py` fails a gate build
+> without a sign-off for that image; `fxgate=0` leaves stock's operands. docs/HAZARDS.md has the entry.
+
+With FX OFFLOAD in mode 1 the Rytm stops running its own delay and reverb, so a host can play its own in their place and
+the audio interrupt saves the FX block's time. The wire is in docs/HELLO-OPS.md "The FX gate (caps3 bit 4)"; in short:
+
+- caps3 bit 4 (16): the hello's caps3 is `1 | 8 | 16` = 25 only when the gate passed its boot self-check (the four call
+  sites hold the gate's entry points); else `1 | 8` = 9 and the build behaves as the FX report alone.
+- `5A 01 6D <mode>`: 0 off, 1 on (report, the Rytm's own send FX stopped), 2 report only (the FX keep running), 4 state.
+  Only a close needs the transport stopped: 0 in any transport state, 2 in any when the mode is 1 (an opening) and
+  stopped when it is 0, 1 only stopped (`2D 01 10 6D 02` otherwise, counted, the mode unchanged); a 0 with the mode 0
+  (or a 2 with the mode 2) is taken and changes nothing. Without caps3 bit 4 a 2 is refused as
+  malformed (`2D 01 10 6D 01`), exactly as the FX report alone refuses it, 1 is report only and 0 / 1 are taken only
+  stopped (the FX report's rule): the answer's mode byte is only ever a mode the link's caps allow.
+- `2D 01 6D <st 0> <mode> <gate> {<counter 3 x 7 bits>} x 12` (47 bytes) with caps3 bit 4, else the 29-byte answer
+  (6 counters, gate 0). `gate`: 0 open, 1 closed, 2 flushing, the audio interrupt's state as the UI task last read it
+  (within one UI tick of an accepted switch it shows 1 for a close or 2 for an opening; an opening reads 0 only once its
+  flush has ended). Counters 7..12, appended after the FX report's six: closes,
+  opens, flushes ended by settling, flushes ended by the cap, self-clears while the transport played, latch mismatches.
+  Counter 4 (the FX report's "quiet clears") and counter 11 (named "quiet clears while the transport played" before) keep
+  their bytes and places and are named self-clears: with the gate they count every clear the Rytm makes itself.
+- `FXG_FLUSH_MIN` (3000 audio blocks, 2.0 s) is the one timing constant a host depends on: every opening (0 or 2 after 1,
+  a self-clear) runs the Rytm's FX muted for at least that long, then until the delay's read position (0x8000e1c4)
+  has held still for 16 blocks, at most 2 x `FXG_FLUSH_MIN` (4.0 s). A 1 during a flush closes at once. The wire does
+  not promise that a tail frozen at the close stays unheard after the flush, and it does not: measured (`staletail`), a
+  tail still in a line after the flush is heard once (accepted, above).
+- The self-clear (the gate's own timer): in mode 1 the UI task counts the ticks since the host's last FX request (a
+  well-formed `5A 01 6D`, 0 / 1 / 2 / 4, a refused one included; only those feed it, not the keepalive, screen frames or
+  keys), in any port state; at `FXG_HOST_TICKS` (200 ticks, 10 s, the value of `QUIET_TICKS` under its own name) the mode
+  clears to 0 and the gate opens with its flush, in any transport state, counted in 4 (and 11 when the transport played).
+  With the port up and the hello out the Rytm then sends `2D 01 6D` unasked (mode 0, the gate as last read). Nothing is
+  restored when the host comes back. Not counted in mode 0 or 2, nor on a build without the gate. The link's quiet
+  (`QUIET_TICKS`) still clears any mode; in mode 1 the self-clear comes first, and both in one tick count once.
+- A port drop alone changes nothing at once (the gate stays closed, the self-clear's count runs on); a project or kit
+  load keeps mode and gate; power off opens it.
+
+**For the gate's code (the tests depend on each of these):**
+- The struct `fxg`: its offsets are `FXG` in `tools/emu/fxg_emu.py`, normative (rui.c's `_Static_assert` mirrors them):
+  bytes `want`, `state`, `done`, `cleared`, `ok` (offsets 0..4), then 32-bit `flush` 8, `run` 12, `e1c4` 16, `still` 20
+  and the six counters 24..44 in the wire's order. The UI task writes `ok` (once, the boot self-check), `want`, and `qplay` (self-clears while the
+  transport played, counted where a clear sets the mode 0: the one counter the UI writes); the interrupt writes the
+  rest. `run` is set to 0 at an opening, counts every flush block, and keeps its total after the flush has ended, until
+  the next opening: the tests read a flush's length there (the wire has no length, only how a flush ended). `run`
+  counts the blocks in which the FX block ran in state 2: a flush ended by the cap ends with `run` exactly
+  2 x `FXG_FLUSH_MIN`, one ended by settling with at least `FXG_FLUSH_MIN`. The tests bracket `run` by the OS's block
+  counter (one count an audio interrupt), +-1.
+- `cleared` is 0 at a close and 1 once the closed path has zeroed both FX outputs.
+- `want` is recomputed from the FX report's mode word in every UI tick (1 when `ok` and the mode is 1), a level, not an
+  edge of the `6D` message: a mode that changes any other way (the quiet clear, a test's poke) moves the gate.
+- Each wrapper's closed path ends with its own `move.l #0x20,%macsr`, two in all: stock leaves MACSR 0x20 after the
+  pre-block and after the FX block, while the code between them leaves other flags. None on a fast path or in the
+  flush path (the FX block leaves 0x20 itself).
+- All of the gate's code, top-level asm and C helpers, is named `fxg_*`: the `stores` test scans those symbols only.
+- The fast paths: ColdFire has no `or.b` (OR, AND and EOR are long only); with `want` and `state` adjacent one `tst.w`
+  tests both. The `cost` test reads the two fast paths' instructions from the build and bounds them together at 9, in
+  any form.
+
+**The four call sites** (registry, 0026's `[[patch]]` claims with `from_symbol`, applied only with 0026's `[params]
+fxgate = 1`; `tools/build.py --param 0026-remote-ui:fxgate=0` leaves stock's operands). Each is the 4-byte operand of a
+`jsr abs.l` in the audio interrupt's block driver; OS 1.73 addresses as everywhere here, 1.74's by the port map
+(`re/os/1.74.toml` holds the four 1.74 expect hashes, `tools/ostarget.py check` compares the bytes in both images):
+
+| operand (1.73) | 1.74 | stock target | wrapper | path |
+|---|---|---|---|---|
+| 0x40120c8a | 0x40120cf6 | `fx_pre_block` 0x4010e3b4 (1.74 0x4010e420) | `fxg_pre` | normal, every block |
+| 0x4011fda0 | 0x4011fe0c | `fx_pre_block` | `fxg_pre` | short (0x8000e578 != 0) |
+| 0x4012139c | 0x40121408 | `fx_generate` 0x4010e650 (1.74 0x4010e6bc) | `fxg_stage` | normal |
+| 0x4011fdec | 0x4011fe58 | `fx_generate` | `fxg_stage` | short |
+
+`fx_pre_block` (re/symbols.toml) runs first in every block on both paths, `fx_generate` about 0x700 bytes of interrupt
+later on the same path. 0025's `sfx_hook` detour starts at 0x401213a0, right after the normal FX block operand, and
+runs on (the wrapper returns there). 0030's `fxin_ob` operands (0x4012144e, 0x4011fe0a) are other jsr's. 0013's timing
+detour at 0x40121396 re-emits `jsr fx_generate` and would bypass the gate: 0026 excludes 0013 (mod.toml).
+
+The wrappers (top-level asm in rui.c, the struct `fxg` in 0026's `.bss`): `fxg_pre` is `tst.w fxg` (want and state),
+`bne`, `jmp fx_pre_block`; `fxg_stage` is `tst.b fxg+1` (state), `bne`, `jmp fx_generate`: 3 + 3 instructions a block
+while open, the CCR the only thing touched, the caller's frame, argument and return stock's (a tail jump). Each wrapper
+starts a 16-byte line (`.balign 16`): its 14-byte fast path is one I-cache line, the slow path follows.
+`fxg_pre`'s slow path (`want` or `state` not 0) is the block's one decision: `state` follows `want` (0 -> 1: a close,
+`cleared` 0, closes + 1, also from 2: a re-close during a flush; 1 -> 2: an opening, the flush: `flush` =
+`FXG_FLUSH_MIN`, `run`, `still` and `done` 0, opens + 1; 2 -> 0 once `done` is set); then, closed, `move.l #0x20,%macsr`
+and `rts` (the pre-block skipped), else the tail jump. `fxg_stage`'s slow path, closed (`state` 1), zeroes `fx_reverb_out`
+and `fx_delay_out` (128 longs back to back) when `cleared` is 0 and sets it, then `move.l #0x20,%macsr` and `rts` (the FX
+block skipped). Flushing (`state` 2) it pushes the block argument again, calls `fx_generate`, zeroes both outputs after it
+(the return mixers read the previous block's outputs, so they hear nothing), `run` + 1, `flush` - 1 while not 0, then
+reads `fx_delay_offset`: equal to `e1c4`, `still` + 1, else stored in `e1c4` and `still` 0; `done` (counted `settled`)
+when `flush` is 0 and `still` >= `FXG_SETTLE` (16), else (counted `capped`) when `run` reaches 2 x `FXG_FLUSH_MIN`, so a
+capped flush ends with `run` exactly 6000. No MACSR store in the flush path (the FX block leaves 0x20). `FXG_FLUSH_MIN`
+and `FXG_SETTLE` are C macros pasted into the asm (`FXG_STR`), one number each. `fx_delay_offset` is 0x8000e1c4 (SRAM,
+the same on both OSes): the pre-block's `move.l %d2,0x8000e1c4`, 1.73 0x4010e5a0, 1.74 0x4010e60c (operand at +2;
+re/os [[data]], `tools/ostarget.py data 1.73` 23 entries ok, `data 1.74` 25 ok); the pre-block reads it back the next
+block (1.73 0x4010e58c, 1.74 0x4010e5f8). The two outputs are SRAM, the same on both
+OSes (`fx_reverb_out` 0x80007b44, `fx_delay_out` 0x80007c44; re/os [[data]]: the PRE return mixer's `lea`s, 1.73
+0x4010eb82 / 0x4010eb70, 1.74 0x4010ebee / 0x4010ebdc; `tools/ostarget.py data` checks them). The slow paths push and pop every register they
+use (d0, a0), so the caller of stock's routine keeps all of its registers. The UI task sets `want = ok && mode == 1` in
+`fxo_tick` after `fxo_run`, every tick, so an ON is closed in the next audio block and an OFF opened likewise; the hello's
+caps3 has bit 4 when `ok`; the state answer carries `state` as the gate byte and the six counters after the FX report's.
+
+**The self-clear** (UI task only): `fxl` (offsets req 0, reqn 4, silent 8, dropclears 12, silentclears 16;
+20 bytes, `_Static_assert`) next to `fxg`. `fxo_cmd` moves `fxl.req` for every well-formed FX request (the one feed; a
+keepalive or any other message does not). `rui_offs`, called in `rui_tick` once a tick before `fxo_tick`, holds every
+clear of the mode: a moved `req` restarts `silent`; else, on a gate build (`ok`) in mode 1, `silent` + 1 a tick, in any
+port state, and at `FXG_HOST_TICKS` (200) the self-clear: "drop" with the port down (`dropclears`), "silent" with it up
+(`silentclears`, and `fxo.owe` = 1: the state message goes out unasked once the hello is out). Else the link's quiet
+(`rui_quiet == 1`) clears any mode. A clear: mode 0, counter 4 + 1, counter 11 (`qplay`) + 1 when `SQ_PLAY` is not 0,
+the shadow invalid, `silent` 0. `fxo_tick` then sets `want` = 0 in the same tick, so the gate opens with its flush in the
+next audio block. Measured: the mode 0 at 10 s + a tick after the last request, the FX back about 12 s after it.
+
+**The flush block's cost.** A flush block costs the audio interrupt more than the open gate, measured against the same
+build open from the same point (`cost`, the default timing model): +4.50 us a block A stopped, +4.50 A playing, +3.76 A
+playing with the delay time turning, +4.41 B stopped, +4.53 B playing. The bar is 5 us. In the model with no line fills
+it is about +1 us (the flush path's 259 instructions), so nearly all of it is line fills of the gate's code, which lies
+in 0026's DDR area and is not cache-locked. It occurs only during a flush, 2 to 4 s after an opening (a switch, an unplug
+or a replug), never in steady state. A zeroing with 16 `movem.l` of eight zeroed registers was measured and was slower
+(+4.69 to +5.49 us): 198 fewer instructions, but about 100 more bytes of code to fill.
+
+**The cache lock.** The I-cache lock tables (re/os/1.74.toml `icache_lock`) hold FX lines that sit idle while the gate is
+closed: table 0 26 FX-stage lines (8 of them the pre-block's), table 1 32 (8); the site lines are locked too (table 0
+0x40120cf0, 0x40121400; table 1 0x40121400, 0x4011fe00). Locked, they stay in the cache unused while closed, and the
+gate's own code (0026's DDR area) is not locked. Nothing is regenerated: the tables are stock addresses and the operands
+are patched at build time. Noted only; no lock A/B with the gate yet.
+
+The boot self-check, `fxg_check` (the UI task, once, at 0026's init, after the DDR buffers are zeroed): `fxg.ok = 1` when
+all four operands above hold `fxg_pre` / `fxg_stage`, else it stays 0 (a partial patch; a build with fxgate 0, whose
+operands are stock's), and then the gate is never asked to close and caps3 never gets bit 4. It reads the four operands
+as data (OS 1.73 literals in rui.c, ported).
+
+**Tests** (`tools/emu/fxg_emu.py`, suite `fxg`; written before the code, each fails on a build without the gate):
+`caps`, `sites` (the four jsr operands, 0026's pointer patches there, 0025's detour after the normal FX block site),
+`stores` (static: stores only to `fxg`, the two FX outputs or the stack; MACSR stores of 0x20 only), `state` (the 47-byte answer,
+the gate byte 0 / 1 / 2), `reportmode`, `fx` (both FX outputs 0 within 250 ms, codec 12..15 silent), `prefreeze` (the FX
+state word for word through 2 s of play, the two routines never entered), `prepair` (the pre-block and the FX block in
+the same blocks, both paths), `clearonce`, `preprobe` (stock's MACSR and accumulators around both routines: MACSR 0x20
+after each, ACC0..3 0), `macsr`, `dry` (mode 1: voices 0..11 bit for bit, the gate closed in every status line), `null`
+(mode 2: the sound unchanged, the gate open in every status line, also across PLAY and STOP),
+`retpass` (a host signal on Overbridge input 0 / 2 reaches the returns as with the gate open), `fxback`, `backtap`,
+`backtime` (the flush: its length from `fxg.run`; backtime against an open run's settled delay), `reportlive` (closed and
+playing, the report's FX words still move under the FX track's LFO on TIM and under CCs), `flushcap`, `reclose`,
+`staletail` (a tail ringing at the close, both line areas well above the control's: from the flush's end 3 s, the
+returns' peak at most what the flush leaves (measured above) + 3 dB; a flush shortened to 300 blocks fails it), `play`, `playoff`, `answerorder` (answers in order; (d) a re-sent OFF does not restart the
+flush, (e) a state ask in the self-clear's tick), `quiet`, `drop`, `dropclear` (the self-clear with the port down,
+flapping, and fed across short drops), `silentclear` (the port up: stopped and playing, the unasked answer, other host
+messages do not feed it, a state ask does, modes 0 and 2 never clear), `projload`, `fxin`, `sfxhook` (a control: 0025's
+hook every block). Named: `cost` (the timing
+emulator; `FXG_BASE=<the build before the gate>`: open = base + the fast paths' instructions, closed at least 120 us a
+block under it, a flush block at most 5 us over the same build open from the same point, in all five windows (A and B,
+stopped and playing, A with the delay time turning), every switch in a pre-run), `sitebase` (`FXG_BASE`: the patches are its plus the four sites) and `flagoff` (`FXG_OFF=<the
+fxgate=0 build>`: caps3 9, stock's operands, 2 refused, its interrupt equal to `FXG_BASE`'s). The FX report's `caps`
+(caps3 25), `null` and `cost` (the report alone: mode 2 with the gate, else 1), `off` (47 bytes with the gate, else 29), `on` (the
+gate byte 0 or 1 in the ON answer) and `bad` (2 is malformed only without the gate) follow the gate.
+
+## x5: the gated slot ("needs FX OFFLOAD")
+
+The room the closed gate frees (the FX pre-block and the FX block, about 128 us a block on project B playing in the
+cycle model) is for features that FX OFFLOAD pays for. No feature uses it yet (decided 2026-12-04: build the gate and
+the budget test, gate nothing until the meter has shown that room on the unit). What is built:
+
+- **The audio side: the gated slot.** A few instructions in `fxg_stage`'s closed path, after the outputs' zeroing and before
+  the registers come back. Code there runs only in a block whose FX block the gate skipped: never in a flush block and
+  never with the gate open, so it cannot overlap the Rytm's own FX (the block's one decision is `fxg_pre`'s). It may use
+  d0 and a0 (the closed path saves them); a real feature replaces the stand-in, or calls out of the slot, and must keep its
+  worst block under the room (the `budget` test, sized to it).
+- **The stand-in** `x5 { spin, ran }` (.bss, offsets pinned by a `_Static_assert`, tools/emu/fxg_emu.py `X5`): `spin` loop
+  turns a closed block, each such block counted in `ran`. `spin` is 0 in every build and no message sets it (only the
+  emulator pokes it): a shipped build pays a `move.l` and a `beq` in the closed path. `fxg_emu.py stores` allows the
+  slot's one store (`ran`).
+- **The UI side: `fx_room()`** = `fxg.ok && fxo.mode == 1`, "FX OFFLOAD is on in this project", the level `fxo_tick`
+  writes into `fxg.want`. A UI-task control of a gated feature checks it; a Rytm-native one (a menu item, as POLY CONFIG)
+  would say why with `pm_popup(menu, "NEEDS FX OFFLOAD")`. None exists: every planned gated control is on a Sidecar page
+  the host draws, and the host shows the words there (its own state follows the Rytm's answers).
+- **At a drop** the mode and the closed gate stay (as before this slot), so the room stays; the self-clear (10 s after the host's
+  last FX request) opens the gate with a flush, and from that flush's first block the slot no longer runs.
+
+Tests: `fxg_emu.py x5gate` (instruction emulator: off in the build; with `spin` poked once every closed block, never open
+or flushing, through an unplug until the self-clear's flush) and `budget` (named only, the timing emulator: the stand-in
+sized to the room on project B playing; an unplug through the self-clear and the flush with no audio block over the open
+twin's worst + 5 us).
+
+## The ACTIVE's name: no stale tail, no old slot with the new name (0.6.0, emulator only)
+
+Found on hardware (every LOAD PROJECT made the Sidecar ask its PROJECT question), reproduced in the emulator. Two
+stock habits of LOAD PROJECT [measured in the emulator on the build before this change, OS 1.74]:
+- it copies the new name into the RAM name 0x407c89d3 **without its NUL**: a shorter name keeps the old one's tail
+  ("ETS" loaded after "PRESETS" reads `ETSSETS`);
+- it writes that name about 0.5 s **before** the active slot 0x405c8e4d, so an ACTIVE polled in between named the new
+  project on the old slot (the host reads that as a rename of the old slot).
+
+The slot's header (the table behind 0x419f2888, slot n at +12 + 24 n, name at +8, 16 B with its NUL written) is the
+true name, the one the LIST (4B 08) sends.
+
+`pj_tick` now sends the ACTIVE only when the RAM name **begins with** the active slot's header name, and sends it
+**cut to that name's length** (`pj_name_len`). Otherwise the ACTIVE is held (`pj.n_hold` counts the ticks): during a
+load until the slot is set, when the new slot and its own name go out as one message. The change detection stays on
+the RAM bytes; the 5 s repeat and the hello's ACTIVE follow the same rule.
+
+As before (the RAM name up to its first NUL, at most 15 characters):
+- no active slot (a project never saved, CREATE NEW), the header table not readable, the slot empty, an empty header
+  name;
+- the active slot after a **CLEAR / INIT / PASTE / DELETE of it** (`pj_note`, as each event goes out: INIT is the
+  clear op): the RAM project keeps its own name while the header changes (CLEAR: NEW PROJECT), and the host must
+  still learn the real name. Kept in `pj.raw_slot` (1-based) until the active slot changes. With no host the events
+  are drained into LOST and the exception is not set; the LIST after the hello carries the header and the ACTIVE
+  waits for a fitting name.
+
+Limits:
+- A load right after a CLEAR / PASTE of the active slot sends, in its first 0.5 s, the new name on the old slot
+  (the exception holds until the slot changes), as before this fix.
+- A RAM name that changes without a slot change and without one of those events (not seen; CREATE NEW and INIT
+  with the slot unchanged were not traced) holds the ACTIVE for at most 1 s (below), then the RAM name
+  goes as before.
+- The stale tail in the CLEAR / INIT / PASTE / DELETE exception (rename slot 2 to ETS, load it, PASTE
+  1 -> 2, reconnect: `ACTIVE (2, ETSSETS)` while the LIST says `2: PRESETS`) stays as documented. The Pi's slot-list
+  repair (the Sidecar firmware's `on_list` repairs a stale tail) handles it.
+- 0021's `10 <name>` (the same RAM name) is not changed: out of code space; in slot mode the Pi keys by slot.
+- No stock write: the RAM name keeps the tail (a SAVE stores it, as stock does).
+
+New fields at the end of `pj` (after every field the tests read): `raw_slot`, `pad3[3]`, `n_hold`. No new address.
+Test: `pj_emu.py <tag> loadshort` (slot 2 renamed PRESETS -> ETS, then loaded: the last ACTIVE `(2, ETS)` = the
+LIST's name, and no ACTIVE `(1, <not PRESETS>)`); fails on the build before this change with `(2, ETSSETS)` and `(1, ETSSETS)`, passes on
+the build with this change. `clearactive`, `renameactive`, `reloadactive` and `load` pass on both.
+
+### The hold is bounded and does not stop the LIST
+
+The hold had no time limit, and both the LIST start (after a hello) and `pj_list_step` sat behind it. A PASTE onto
+the active slot with no host attached (the events go to LOST, so `raw_slot` is never set; after a power cycle too,
+`raw_slot` is .bss) leaves a header name the RAM name never begins with: the Pi then got neither an ACTIVE nor a LIST
+until the user loaded a project.
+
+- `PJ_HOLD` = 20 ticks (1 s, twice the measured 0.5 s load gap): a hold begins at `pj.hold_t0` (`pj.hold_on`); after
+  1 s the ACTIVE goes with the RAM name up to its first NUL, as before this change. `hold_on` clears when an ACTIVE
+  went out or nothing needs sending (`same`). After a fallback the 5 s repeat and a new hello hold again for 1 s
+  first.
+- While held, a hello's LIST starts and steps one message a tick as it would after the ACTIVE; `pj.list_hello` (the
+  hello whose LIST was started) keeps the ACTIVE that follows from restarting it. Without a hold the order is as
+  before (the ACTIVE, then the LIST).
+- New fields at the end of `pj`: `hold_t0`, `list_hello`, `hold_on`, `pad4[3]`.
+
+Test `pj_emu.py <tag> pastenohost`. The no-host case: the whole sequence (rename slot 2 PRESETS -> ETS, load it,
+PASTE 1 -> 2) runs from the base snapshot with no USB host at all (`host=False`), so the port is never configured and
+the events are drained into LOST, as `nohost` does. (The probe started from a snapshot taken with a host:
+there the port stayed configured, the events went out and `raw_slot` was set.) Then a run with a host from that
+snapshot reads 0026's `st.hellos` (offset 968, checked against the hellos the host saw), `pj.n_act` (+176) and
+`pj.n_list` (+184) every 2 M: the first ACTIVE (slot 2) and the first whole LIST must come within 300 M (1.5 s) of
+the first hello. before the final fix: no ACTIVE and no LIST at all (4 FAIL); the final build: PASS.
+
+## lp: SIDECAR LFO 1 and 2 behind the stock LFO key (0.6.0, emulator only)
+
+The track's two Sidecar LFOs are pages 2 and 3 of the stock LFO key, as SEND FX sits behind SRC / SMPL: LFO shows the
+Rytm's own LFO page, LFO again SIDECAR LFO 1, again SIDECAR LFO 2, again the Rytm's. The pages hold no stock knobs:
+while one is the view's page, 0026's page mode shows the host's LFO page over it. UI task and MIDI task only: no audio
+interrupt code, no stock site, no kit or pattern field, no new stock address.
+
+**Pages and lists (core-ar2's routes; mod.toml `[elek] contribute`).** Two `core_pages` entries, `lp_pages`: page ids
+15 and 16 (stock has 0..11, 0029 12..14), titles `SIDECAR LFO 1` / `SIDECAR LFO 2`, all eight knob ids 0. **The ids
+are fixed numbers, as 0029's 12..14 are, not core's `"pages": n` / `CORE_PAGE`: page ids 12..16 are taken in this tree.
+A mod that adds pages by `"pages"` gets linker-given ids past the named ones; one that names a fixed id must pick 17 or
+above.** Four
+`core_view_pages` entries, `lp_vp`: both pages on `CORE_VIEW_LFO` (the voice tracks) and on `CORE_VIEW_FX_LFO` (the FX
+track), each with the shown `lp_shown`. One page id in two views works: core keeps a list of ids a view, and both
+views' lists are `3, 15, 16` [measured, lpg_emu.py cycle and fx: the view's id list at +124..+128].
+
+**The claim.** `lp_shown` answers 1 only while the port is up and the host has said it draws the pages: the existing
+`4A 7E <flags>`, **flags bit 1** (bit 0 is fk's UP + LEFT / RIGHT). A build before this one reads bit 0 only, so the
+host sends the bit to every mod that takes the message. The claim goes with the port, and it lapses when the host has
+not repeated it for 6 s (`LP_CLAIM_TICKS`; the host repeats it every 2 s): a host that hangs with the port up would
+otherwise leave the LFO key stepping to a page nobody draws. **No hello capability bit is taken** (caps2 bit 6 stays
+free): nothing on the host needs to know the build before the first 30 with one of the page bytes arrives.
+
+Without the claim the LFO key is stock's one page: core's cycle finds no page to step to, keeps index 0, invalidates
+the view and pushes the same title. The glass is unchanged [measured, lpg_emu.py stock: the screen 165 / 210 / 260 ms
+after a further press is the screen before it, with an older host and with none, and equal to a build without the
+pages (`LPG_BASE`)].
+
+**Finding the view.** The LFO key's page view is a `SoundPageView` on a voice track (the class FLTR and AMP use too,
+another instance) and a `ParameterPageView` on the FX track [measured, 1.74: typeinfo names `13SoundPageView` at
+vtable 0x401e3574, `17ParameterPageView` at 0x401cc370]. Both keep their page key's code at +136 (0x35 for LFO, 0x33
+for FLTR), the id list as a vector at +124 (begin) / +128 (end) and the page index at +140. `lp_is_view` takes a view
+of the list whose class name ends in `PageView` (by the vtable's typeinfo, with `overlay()`'s range checks) and whose
++136 is the LFO key: no vtable constant, no new address. `sv_page`'s walk of the view list sets `lp.view` each tick.
+
+**The tick's rule** (`lp_tick`, after `sv_tick`):
+1. Another host page took over (`lp.drop`, set by `lp_other`, below): the view, still on one of our pages under the
+   new page, is put back on index 0 with its own setter (vtable +0x60: store and refresh, as the SMPL page's
+   normaliser); that tick nothing opens or re-aims.
+2. The view on one of our pages while `lp_ok()` is false (the port down, the claim gone or lapsed), or after the page
+   mode we opened ended without us (the page's 1 s timeout, the host's own close): index 0 by the setter. Stock's LFO
+   page is the screen again.
+3. A view left on one of our pages that is no longer the screen (another page key; the other track kind's LFO view):
+   its index is stored 0 (a plain store: nothing of it is drawn; and only after the object is checked again to be the
+   LFO key's page view on one of our pages, so nothing is written should stock ever have freed it; the page views were
+   at the same addresses in every run). So the LFO key always starts on the Rytm's own LFO
+   (as SEND FX always comes back on page 1). A pop-up over the page does not do this: the view stays in the list.
+4. On one of our pages: `enter(R_USER, byte)` when no host page is open, else `report_mode(1, R_USER, byte)` when the
+   byte changed (the LFO key stepped on, another track selected) or another host page had the screen (the LFO key
+   pressed again under it). The byte is stored before the 30 is queued, so `lp_other` sees our own page. The byte:
+   **0x30 + t for SIDECAR LFO 1, 0x40 + t for SIDECAR LFO 2**, t 0..11 the selected track, 12 the FX track.
+5. Off our pages with the page mode ours (`lp.open`): `leave(R_USER)`. Stock's screen is already right, because
+   stock handled the key.
+
+**Another host page over ours (`lp_other`).** While `lp.open`, any 30 the mod sends with another page byte
+(`report_mode`: TRK + TRIG's SEQ page 0x10 + t, UP + FX's 2, UP + AMP's 3, UP + FLTR's 4, TRK + LFO's 1, UP + YES's map
+over the page 0, POLY CONFIG 0x20 + t) and UP + T1..T14's page request (49 1 1 n, sent with the page open) drop ours:
+`lp.open` 0, `lp.drop` 1, `lp.drops`++. The new page then sits over the Rytm's own LFO page (rule 1); nothing re-aims it,
+`key_owner`'s page-key rule below is off (the new page's mask decides: a held trig + SRC on the SEQ page is the host's
+lock page), and leaving the LFO view (FLTR, SRC under it) no longer closes the new page. The LFO key pressed again under
+the new page steps stock's cycle as always: on SIDECAR LFO 1 the page is ours again (rule 4) [measured, lpg_emu.py
+other, seqlock]. A 30 off is not such a page: a close by anyone else is rule 2's.
+
+**Keys.** The LFO press is never taken: core's cycle steps it. Under one of these pages `key_owner` gives the page
+keys (TRIG SRC SMPL FLTR AMP LFO, FX) to stock whatever the host's mask says, also in the moment before the page's
+mask arrives. The host's mask for the page names the eight encoders and YES (its DESIGN view: T1..T16 and NO too);
+everything else is stock's, so FLTR leaves, PLAY plays and a trig places in GRID REC as on any stock page.
+
+**A pop-up** (TEMPO, a menu) is the page mode's own business (1042's aside): stock draws it, the page comes back when
+it goes, no 30 either way [measured, lpg_emu.py cover].
+
+**UP + LFO (decided 2026-12-05: the LFO key is the only way in).** With the claim UP + LFO is no shortcut: UP held +
+LFO is the LFO key (stock's UP held + a page key is the key alone [rled_emu.py stockupkeys]); the press goes on as LFO
+alone would, and only UP's map is kept off for that hold (`k44.up_trig`). UP counts as used (`u46.up_used`, as every
+other UP combo): a YES with UP still held after it is the page's YES (a 31 to the host), not UP + YES's leave
+[lpg_emu.py upyes]. No new address. From the main screen it shows the Rytm's own
+LFO page, on SIDECAR LFO 1 it steps to SIDECAR LFO 2. Without the claim (an older host, which has no pages), and for the
+legacy TRK + LFO, as before: the 30 with page 1. (The first build had UP + LFO jump to SIDECAR LFO 1 by the view's
+setter; that code is gone, and `lp.jump` / `lp.jumps` stay in the struct, unused, for the tests' offsets.)
+
+**Old and new together.** New host, older mods: the claim's bit 1 is not read; UP + LFO opens the page as before (30
+page 1). Older host, these mods: no claim, the LFO key is stock's one page, UP + LFO as before. Both new: the cycle,
+and UP + LFO is the LFO key.
+
+**Between the press and the host's frame** the glass is blank for a moment (the page mode before its first frame, as
+when any host page opens): the press reaches the view and the tick about 165 ms after the key, the 30 leaves then,
+and the host's frame is on the glass by 300 ms in the emulator with the script's host [measured, lpg_emu.py lat: the
+Rytm's own LFO page still at +200 ms, blank at +250 ms, the host's frame at +300 ms]. The empty page with its title was
+not seen on the glass in any sample. Hardware must be looked at.
+
+**State** (`lp`, .bss, new; rui.c): open +0, byte +1, jump +2 (unused), k +3, the view this tick +4, the view left
+on our page +8, the index +12 and page id +16 after the tick, and counters for the tests (30s that opened +20 /
+re-aimed +24 / closed +28, indexes put back +32, jumps +36 (unused), closes that were not ours +40); at the end the
+pending drop +44 and the drops +48 (`lp_other`). `lp_is_view` reads the typeinfo's name word at ti + 4, so ti must be
+4-aligned (`ti & 3`).
+
+**Tests** (`tools/emu/lpg_emu.py`, OS 1.74, DTEMU_STRICT=1, a host in the script that claims the pages and answers
+each 30 with its mask and a whole frame): `cycle` (fails on the base build: the list is `3` alone), `stock`, `fx`
+(bytes 0x3C / 0x4C; leaving the FX track closes the page and the voice track starts on its own LFO; UP + LFO on the
+FX track: the LFO key), `track` (TRK +
+SD under SIDECAR LFO 2: the 30 again with 0x41), `keys` (a turn is a 32, PLAY / STOP stock's, FLTR leaves to stock's
+FILTER page, then LFO shows the Rytm's own first), `cover`, `gone` (the host stops: stock's LFO page within the
+page's timeout; 7.5 s later the LFO key is one page), `upcombo` (with the claim UP + LFO is the LFO key, from the main
+screen and on SIDECAR LFO 1, no UP map; without the claim the 30 with page 1), `lat`, `other` (TRK + TRIG, UP + FX,
+TRK + LFO, UP + T3 over SIDECAR LFO 1: ours dropped, the view on index 0 under the new page, the host's frame still
+the glass; FLTR then closes nothing, on the SEQ page it is the page's 31), `seqlock` (seq mode, SIDECAR LFO 2, TRK +
+TRIG: a held trig + SRC on the SEQ page reach the host, the page stays). Named: `oldmod`.
+
+**Only hardware can show:** how the blank moment before the host's frame reads; the LFO key's LED on
+pages 2 and 3; the feel of the cycle with the real host's frame rate.
+
+## lf2: LFO 2 (the engine and the wire; 0.6.0, emulator only)
+
+LFO 2 is the Rytm's own LFO a second time on each track: the stock LFO pass run again each audio block over LFO 2's own
+state, settings and random words, adding into the same effective words as LFO 1. It runs only in a block whose send FX
+the FX gate skipped (fxg.state 1, the room "x5" describes); the host sends the settings (`5A 01 0D`,
+docs/HELLO-OPS.md "LFO 2"). This is the engine and the wire only: no LFO page, no Pi side yet.
+
+**The clone.** No byte of the OS is in the mod. `lf2_make`, at 0026's first tick (after `fxg_check`, before the
+mailbox publishes `rui_sysex`, so before any host can hello and before any lock), copies 876 bytes of the RUNNING OS
+into `lf2_code` (55 lines, zeros in the image) and changes 9 sites. The range is the pass with the random helper it
+calls pc-relative right before it: OS 1.74 0x4009e7e0 (1.73 0x4009e774), the pass at +0x01c (LFO 1's entry 0x4009e7fc
+on 1.74, 0x4009e790 on 1.73), its tail at +0x340, the epilogue at +0x362, `rts` at +0x36a. `re/os/<os>.toml
+[lfo2_clone]` holds lo, len 876 and the FNV-1a 32 (1.74 0x799d74ff, 1.73 0xfaeafa38); `tools/lf2_clone.py` checks the
+entry against the stock image at build time (the range, the opcode words, the operand pairs, the hash) and writes
+`build/lf2_clone.inc` (`lf2_os`, `lf2_lo`, `lf2_fnv`), which `lf2_k` holds. An OS without the entry builds with lf2_lo 0.
+
+| site | stock | the clone's |
+|---|---|---|
+| +0x002, +0x016 | the second random word | `&lf2_rm.r[1]` |
+| +0x00a, +0x010 | the first random word | `&lf2_rm.r[0]` |
+| +0x02c | the settings base (`lea abs,%a3`; +0x2f2 the same base, left: the destination's, below) | `lf2_cfg - 4654` |
+| +0x032 | LFO 1's state (`lea abs,%a2`) | `lf2_st` |
+| +0x038 | the latch, state + 0x18 | `lf2_st + 0x18` |
+| +0x050 | `mvs.w %a3@(4662),%d1` (the loop head) | `bra.w lf2_head` |
+| +0x346 | the settings' stride 84 | 16 |
+
+The settings are `lf2_cfg[13][8]`, the stock words 1..8 (MUL WAV MOD DST SPD FAD SPH DEP) at stride 16, so +4654 from
+the patched base is word 1 of track 0 as in the stock kit. `lf2_head` (from the bra.w) reads the active mask
+(`lf2_rm.mask`, the line with the random words) and t from the pass's frame: no track at or after t, the epilogue;
+t outside the mask, the tail (the pointers one track on); else the displaced `mvs.w` and back to +0x054. The destination
+write (+0x2f2's base) is the stock one: EFF word g = 26 + 42 t + DST (`PMO_EFF` 0x8000f774), clamped 0..0x7fff; a DST
+over 41 is skipped by the pass's own unsigned compare.
+
+**The refusals** (`lf2.why`, `lf2.ok` stays 0, caps3 bit 5 clear, `0D` refused 2): 1 the running bytes hash otherwise;
+2 an opcode word, an operand pair, the head's displacement, or LFO 1's random words both 0 (a 0 / 0 pair stays 0 for
+good); 3 the read-back (every byte outside the 9 sites equal to the source, each site as written); 4 no clone for this
+OS. Then `lf2_clear` on all 13 tracks, `lf2_push(lf2_code, 55)` (each line by address and by set and way, all 4 ways)
+and `lf2_inv` (CACR 0xA40CE100, icl_w1's value: the instruction and branch caches invalidated, nothing locked), and
+`lf2.ok = 1` last. Both are allowed in registry/cacr_sites.toml (the third boot-time CACR writer: "icl").
+
+**The call.** The audio interrupt's `jsr lfo_block` detour (`pmo_lfo_det`) tests G_LF2 and G_PMO in one `tst.w
+hook_gate` (G_LF2 is hook_gate[0], 0021's byte for this mod). 0: the stock call alone, as before. Else `lf2_isr` before
+LFO 1, in each of pm's paths (the fast path, the full path) as without pm: the stub's LFO call (`1:`) tests G_LF2,
+calls `lf2_isr` when it is set, then jumps to LFO 1 with the argument where the caller left it. The gate word set with
+G_PMO 0 is LFO 2 alone (`3:`). pm's fast path keeps its stock call in line and goes to `1:` (out of line) only with
+G_LF2 set; with G_LF2 clear it runs 4 instructions more than without LFO 2 (the G_PMO test and the G_LF2 test, a test
+and a branch each). `lf2_isr` is the
+steady block: on, the same gen and kit as the copy, the gate closed (fxg.state 1), the same tracks as the last run, no
+request, no test bit 1 or 8: each track's word noted, MACSR saved, the clone called with the interrupt's argument, MACSR
+restored (the pass's MACs leave the condition flags; LFO 1 must get them as they were), each track's step kept
+(`gd[t].d`, for the fade), `ran_blk` and `runs`; G_LF2 stays set. Its code is 14 lines and its data 3 lines of `lf2`
+(the fields it reads are packed at the start) and `lf2_rm`: what LFO 2 costs a block besides the clone. Anything else
+goes through `lf2_pre` (the slow path): G_LF2 and `lf2_rm.req` cleared; a new hello or a drop since the table stops it;
+an even `gen` with a new gen or kit copies the active kit's table into `lf2_cfg`, its mask and each track's word g;
+then, with on, room, a mask and ok: the tracks new in the mask cleared, the test's mirror, G_LF2 set, and the run as
+above. Without a run: the gate open after a run stops it (room), a kit with no track stops it (live 0, rmask 0: a step),
+the fade steps, and G_LF2 is set again only while fading (or `test & 8`).
+
+**Each track's word** (`gd[t].g`, `lf2_gset`). g = 26 + 42 t + DST is the effective word the track moves; `lf2_isr`
+reads it around the clone for the step `gd[t].d`, and the fade adds the scaled step back into it. A track switched off
+has DST 127, and 26 + 42 t + 127 is not its word: it is word 1 of track t + 3, or for t 10..12 past the 572 effective
+words (t 12: g 657, 0x8000fc96). So the copy sets g only for the tracks that neither ran last (rmask) nor fade (fmask
+while fade_n): those keep the word they moved, the stop below the copy fades them on it, and a fade goes on with it.
+Every run recomputes all 13 (a run's mask has DST <= 41 only), and so does the fade's last block. The fade also writes a
+track's word only when it is one of its own 42 (g - 26 - 42 t <= 41, so g <= 571), a guard on every write it makes;
+the clone's own write is the stock one (DST over 41 skipped), the test mirror's are the track's words 1..8.
+
+**Stack.** LFO 2 runs on the interrupted task's stack, as the whole audio interrupt does: the clone's pass is entered
+24 bytes deeper than LFO 1 in the same block (`lfo2_emu.py stack`: the detour's `pea` or `bsr` and
+`lf2_isr`'s argument, return and frame, the clone's argument and return), and beneath both the same stock helpers. The
+audio interrupt does not nest with itself, so that is LFO 2's whole addition to any task's worst case. As for the load
+meter (above: "Stack"), no task's headroom is measured; the unit's test with LFO 2 on 12 tracks on a busy project is
+the check.
+
+**Sleeping.** With nothing to run (a table for another kit only, a table waiting for the gate, off) G_LF2 stays clear
+and the audio interrupt pays nothing (the `nothing active` bar). The MIDI task sets G_LF2 with every table;
+`lf2_wake`, every UI tick (50 ms), sets it for another kit, for the gate closed over the active kit's table, and, with
+`lf2_rm.req`, for a new hello or a drop (the steady block does not read pmo's counters), so those stops come within a
+tick.
+
+**Decisions:**
+1. RND: the bar is a bit-exact mirror of LFO 1 with the same active set (`exact`, and `exactrnd` on the base kit's own
+   RND track). The random words are LFO 2's own pair, seeded from LFO 1's at boot.
+2. No timeout. LFO 2 stops at the port drop (`pmo.lost_n`), at a new hello (`pmo.hello_n`; a re-hello `3C 01 01` is
+   not one) and when the gate opens after it ran (the FX offload off, or its self-clear 10 s after the host's last FX
+   request): stop_why 1 / 2 / 3. It stays off until the next `0D` table. A table that arrives while the gate is open
+   waits and starts when it closes.
+3. A track that comes into the mask starts from the cleared state (as stock's clear leaves LFO 1's: zeros, the fade
+   word 0x3fffffff). A kit change keeps the state, as LFO 1 does, except across a kit with no LFO 2 track (there LFO 2
+   stops with a step, and the next kit's tracks start cleared).
+4. The stop is a fade, not a step: over `PMO_FADE` (32) blocks the last step on each track's word, scaled by n / 32, is
+   added back (clamped), the base in the last. The host's off (`0D 00`) is a step.
+5. A run ends a fade at once: a new table during a fade (a host that re-sends right after its hello) gives a step on the
+   tracks still fading, and the tracks in the new mask start cleared. A kit change during a fade goes on fading on the
+   same words of the new kit (a residue of at most one step, scaled down). Both are rare and short (32 blocks, 21 ms).
+6. The stops on a drop and a new hello are asked for by the UI task (`lf2_wake`, every 50 ms tick): the steady block
+   does not read pmo's counters. A UI task held up for longer delays them as long (LFO 2 runs on meanwhile, with no
+   host; the gate's own 10 s self-clear still stops it).
+
+**One writer of the tables at a time.** `gen` is a sequence count with one writer: the MIDI task makes it odd, writes
+`tab` and `mask`, makes it even. A second writer of `tab` (an LFO page on the Rytm writing from the UI task) must not
+interleave with it: either the page sends its changes through the same path, or the two take turns (one `gen` writer
+at a time), or the interrupt could copy a table half from each.
+
+**State** (.bss; offsets pinned by `_Static_assert`, tools/emu/lfo2_emu.py `LF2`): `lf2` (16-aligned; ok +0, why +1,
+on +2, test +3, gen +4, gen_seen +8, kit +12, rmask +16, ran_blk +20, runs +24, fade_n +28, live +32, fmask +36,
+hello_s +40, lost_s +44, stop_why +48, counters to +76, t_cmp +76, gd +80 (13 x {g, d}), t_n +132 .. t_done +152, mask
++160 (128 kits), tab +416 (128 x 13 x 8 words)); `lf2_st` (13 x 40 B), `lf2_rm` (16 B: the random words, the active
+mask, req), `lf2_cfg` (208 B). The tables are per kit; the MIDI task writes them under `gen` (odd while writing), the
+interrupt copies the active kit's on an even gen.
+
+**The wire** (docs/HELLO-OPS.md "LFO 2"): caps3 bit 5 (`lf2.ok && fxg.ok`); `5A 01 0D` 00 off / 01 one track / 02 a
+kit (`lf2_cmd`, the MIDI task, refusals `2D 10 0D` 1 malformed, 2 not available); op 07's `2D 11` gets 4 bytes after
+pm's 8 (`lf2_status`: flags, the running mask lo7 / hi6, why).
+
+**The test bits** (`lf2.test`, 0 in every build; only the emulator pokes it; with any bit set the detour runs LFO 1 and
+then `lf2_tpost`, which counts `open_runs`: the clone ran in a block whose gate was not closed): 1 MIR (LFO 1 on the
+same settings over the mask's tracks, and once LFO 2 from LFO 1's state and random words), 2 CMP (compare LFO 2's state
+with LFO 1's after it: t_mis outside the random fields 1..3, t_misr in them), 4 CHAIN (a hash of LFO 1's state), 8 KEEP,
+16 NOPUSH (lf2_make skips the push: the cache test's control), 32 NORND (with MIR: LFO 1's tracks outside the mask off
+RND, so LFO 1 draws its random words only where LFO 2 does; the base kit's track 1 is RND, and without it the two pairs
+part), 64 OPEN (the slow path runs without room: `open_runs`'s control), 128 RBK (lf2_make changes a byte of the copy
+before its read-back: why 3's test).
+
+**Tests** (`tools/emu/lfo2_emu.py`, OS 1.74; the harness is us_emu's base snapshot and fxo_emu's host script, not
+rui_emu): `caps`, `op0d`, `status`, `exact`, `exactall`, `exactrnd`, `lfo1same`, `macsr`, `setchange`, `kitswitch`
+(t_mis 0 across the switch; t_misr counts: the tracks the switch brings in start cleared while LFO 1's keep their state,
+so their random draws part, by design), `drop`, `hello`, `rehello`, `room` (open_runs 0 with CMP set; OPEN, the control,
+makes it count), `fadebound` (a ROOM stop's fade and a 0D turning the fading track off within it, on track 12 and track
+0: a write watch on g 657 and g 153 sees no write by the mods; and LOAD KIT within the fade to a kit whose table has
+that track off: the copy keeps the track's own word, the fade runs on to its end, no write by the mods to g 657), `kitnone` (a kit with no table: a step, no fade),
+`refuse` (a cold boot to lf2_make: why 1 with the expected hash poked wrong and with a running byte changed, 2 LFO 1's
+random words 0 / 0, 3 RBK, 4 lf2_k[0] 0), `stack`, `cache` (lf2_make run again under the 8 KB and a 32 KB cache model,
+st.init poked 0: no stale fetch in the clone; the 32 KB run with NOPUSH logs one, the control; snapshots carry no cache,
+so the result is read from the log, and the cache test sets its tables by pokes, not by the host). Named: `cost` (the
+timing emulator, against `LFO2_BASE`) and `budget`.
+
+**Cost** (`lfo2_emu.py cost`, the timing emulator, project A, the gate closed, us a block over LFO 2 off; pitch on
+SIN): stopped / playing, 1 track (0) +20.39 / +20.44, 1 track (11) +13.65 / +13.91, 4 tracks +31.38 / +35.54, 12
+tracks +44.24 / +48.88, 2/7/11 +26.08 / +24.92, a table for another kit only +0.00 / +0.01 (LFO 2 sleeps). The bars:
+1 track 21, 4 tracks 36 (they include the OS's own work on the moving word, which LFO 1 pays too: LFO 1 on the same
+settings in the build before LFO 2 costs +8.2 / +7.9 us on track 0, +13.1 / +15.9 on 4 tracks; LFO 2's own share is
+about +12.5 us for one track and +18.3 / +19.6 for four), 12 tracks 50, 2/7/11 35. The steady block is the clone (about
+9.7 us for one track, 21 for twelve, mostly line fills) and about 3.6 us of its own; the rest is the stock lines the
+clone's displace. LFO 2 off against the build before it: +1.2 .. +1.8 us a block with 15 .. 20 instructions fewer; the
+same bytes on a base snapshot taken 1 M later read 1.5 .. 3.2 instructions under that build and still +1.6 .. +2.3 us,
+so the instructions are the base snapshot's state (the code with LFO 2 off is the same count). Where the us come from
+is open: layout is one reading, not shown; it waits for a re-measure on fixed-tick bases. The
+I-cache lock options (clone lines locked in place of each set's weaker line) were measured apart: no lock change.
+
+**Only hardware can show:** the cache's real behaviour on the clone (the model's push and invalidate are the
+emulator's); the sound of the fade; the cost on the unit's own caches.
+
+## lf2p: LFO 2's page (the LFO key's page 2; 0.6.0, emulator only)
+
+The LFO key steps the Rytm's LFO page, then **LFO 2**, then SIDECAR LFO 1 and 2 (while the host claims them, lp), then
+the Rytm's page again; on the voice tracks' LFO view and the FX track's. LFO 2 is drawn by stock as its own LFO page:
+the title "LFO 2", eight knobs that look, step, range and read as the stock LFO knobs in the same places, and the
+values of LFO 2's table (lf2.tab) of the active kit and the selected track. It is shown while lf2.ok and fxg.ok (the
+clone in place, the FX gate there), with or without a host. Without one it edits the Rytm's own table, but such an edit
+never sounds: LFO 2 runs only while a host's FX offload closes the gate, and that host's hello first stops LFO 2
+(LF2_HELLO; the gate can close only after the hello), then its tables replace the Rytm's (the owed reports are dropped
+at the hello). An edit made after the hello runs from that edit, as the host's table. Leaving it for another page key puts the view back on the Rytm's page (lp_tick's
+rule for its own pages, now for page 17 too), so the LFO key always starts there.
+
+**The routes** (mod.toml [elek] contribute, core-ar2's pages.h):
+- `core_pages` (order 55): page 17, `lf2p_page`, knobs A..H the own ids 555..562 (SPD MUL FAD DST WAV SPH MOD DEP, the
+  stock LFO page's 64..71 in its places; fixed ids, as the page ids are: build.py does not pass `knobs`).
+- `core_view_pages` (order 55, before lp's 60): page 17 on CORE_VIEW_LFO and CORE_VIEW_FX_LFO, shown `lf2p_shown`.
+- `core_knob_looks`: each id the look of its stock knob (64..71): the graphic, the UI record's steps and pop-ups, the
+  range.
+- `core_param_locks`: the label and the name of the stock knob (its record's +0x30 / +0x28: the header shows "TRIG
+  MODE" for MOD); no locks (get / turn / set / clear 0: a held trig shows the table's value, a turn with a trig held
+  makes no lock).
+- `core_params`: get (the table's word; DST off, 127, or a track out of the kit's mask, reads 0, stock's None), delta,
+  text (CORE_TEXT_STOCK with the stock id: stock's own texts, DST's destination names).
+
+**A turn** (`lf2p_delta`): the new value is the one stock would give the stock knob on this view: the view's parameter
+set (vtable +160) and its new-value call (set vtable +32, `(set, id, value, delta)`), which stock's apply-delta
+(0x400a9648) asks before its setter: value + delta clamped to the record's range, skipping values the set does not
+take; for DST (67) 0x400aa546, the delta's whole steps through the set's destinations (0x400aa280: the container indexes
+0..41 whose id has both flags of 0x600; the LFO's own words 1..8 have 0x200 only, so they are not offered, and one step
+from None lands on index 9), held at the list's ends. It reads only (the list is a heap vector it frees). The delta
+itself is stock's (core passes the turn handler's 8.8 delta, from the look's UI record): how many steps a few turns
+give follows the UI ticks the turns fall in, as on the stock page. DST steps in place: stock's list window is not
+opened (core's CORE_KNOB_LIST would commit an own id through stock's setter, which writes a sound word by the id: not
+for an id with no record). FUNC's fine path (a UI record's +76) is not taken; the LFO knobs have none. None is DST 127.
+Core marks the project edited after a turn a core_params entry takes (the save prompt), as for any own knob.
+
+**One writer of the tables at a time.** The MIDI task's lf2_cmd writes with gen odd; the UI task writes only with gen
+even, under SR 0x2700 from the first gen step to the second (nothing preempts it there), and only the words the edit
+changed (`pend`'s bits): a host's write of the track's other words between the page's read and its write stays. An
+edit that finds gen odd (the MIDI task preempted mid-write) is kept (`pend`, counted `deferred`) and written by the next
+UI tick (lf2p_tick), to the kit and track it was made on: a turn on another track or kit while it waits first tries to
+write it, and while gen is still odd that turn is not taken (counted `busy`; the knob does not move). Then on (with
+lf2.ok) and G_LF2, as lf2_cmd; hello_s / lost_s only when LFO 2 was off. While it is on, a new link or a drop that
+lf2_pre has not seen yet stays for lf2_pre to stop LFO 2 (lf2_cmd re-arms them, as the host's table is the new link's;
+the page's edit is not): an edit in that window runs from the next table or edit, and after a hello the host's tables
+replace it anyway. The interrupt copies the active kit's table at its next block. DST decides the track's mask bit; another word leaves it (a track off stays off).
+
+**The host learns of it** by `2D 01 17 <kit> <t> {hi lo} x 8` (docs/HELLO-OPS.md "LFO 2"): `owed[kit]` gets the
+track's bit at each write; lf2p_tick sends one a tick while the port takes it (the hello out, not quiet, no hello
+pending), with the table's words at send time (a track out of the mask: DST 127), read under one even gen: with gen odd
+before the read or another gen after it (the MIDI task mid-write), nothing is sent and the report stays owed for the
+next tick (counted `held`), so a report never mixes old and new words. Owed reports are dropped (counted) at
+any hello (st.hellos) and at a drop (pmo.lost_n): the host sends its tables after each hello, and those win.
+`lf2p.test` (0 in every build) 1 holds the reports back, as a port that takes nothing (the owed test's).
+
+**Boot**: the first UI ticks' work is split over three ticks (lf2p_init; ram_init and fxg_check; lf2_make and the
+mailbox): in one tick the call was long enough to take two audio blocks inside, over rui_emu.py cost's 200 k worst call
+(311 k measured with all of it in one tick, 154 k for the longest of the three). lf2p_init comes before lf2_make so the
+clone's copy is the last write before its push: the fill's 26 KB of stores would otherwise evict the clone's lines from
+the data cache, and the cache test's no-push control would see no stale fetch. lf2p_init, once, a row of 4 longs at a
+time, fills every kit's table with the stock LFO records' defaults (+0x10: SPD 0x7000, MUL 0x400 (x16),
+FAD 0x4000, WAV 0, SPH 0, MOD 0, DEP 0x4000) and DST 127 (off). So the page shows what a fresh stock LFO shows. The
+host's `0D 00` clears the masks only: the page then shows those tracks with DST None.
+
+**Redraw**: while the LFO view is on page 17, a new gen or kit sets the view's redraw (ctrl + 0x20), so a host's table
+shows at once.
+
+**The record base** (`lf2p_rec`): MS_REC goes through an empty asm so gcc cannot fold `MS_REC + 52 x a constant` into
+one decimal: tools/ostarget.py translates such a decimal by the shift of the address it lands on, and the port moved
+the folded base 12 bytes off (the flags read as the name: a strlen on 0x200, seen as a strict fault while drawing).
+
+**Tests**: `tools/emu/lpg_emu.py` (the page): `cycle` (5 presses: 3, 17, 15, 16, 3; no 30 on 17), `stock` (no claim, an
+old host and no host: 3, 17, 3), `fx`, `gone`, `otherback`, `seqlock`, `lat` (the press counts one more), `l2draw` (BD
+with the defaults, SD with LFO 1's words sent as LFO 2's, the FX track: the glass is the Rytm's LFO page but for the
+title's " 2"), `l2knobs` (each knob its own word; far turns end where the Rytm's page leaves LFO 1's: the record's max
+and min; LFO 1's words untouched), `l2dst` (BD, SD, the FX track: the reports name only the list's entries, in order,
+held at the end, back to None = 127), `l2owed`, `l2writers` (gen odd: put off; then written, only DEP: a poked SPD
+stays), `l2reset`, `l2gensend` (an owed report with gen odd and a poked half-written SPD: nothing sent, still owed; gen
+even: one report with the whole table), `l2pendtrk` (gen odd: a DEP turn on BD put off, then SD selected and its DEP
+turned: BD's edit stays bound to BD, SD's turn is not taken; gen even: BD's DEP written, SD's as it was). `tools/emu/lfo2_emu.py page`: the gate closed, no table: DST and DEP turned on the page, the clone
+runs every block from the edit, the moved word moves, LFO 1's words stay, the 17 report.
+
+**Only hardware can show:** the page and its turns on the unit's panel; a 17 report the real host stores (its follow-up
+on the host side: parse 17 into the kit file, no 0D back, the web's DST list the stock list above).
+
+## pgb: the PAGE LEDs' hand-back, said twice (the tester's report on the 0.6.x line)
+
+**The report.** After a poly track (GRID REC, the host's page colours on the keys) the track select to a non-poly track left the
+SMPL / FLTR / AMP keys lit on the normal SYNTH page; any key press cleared it. Panel LEDs 40..43 are, on a Rytm, the
+SMPL / FLTR / AMP / LFO key LEDs (rytm-emu `RYTM_LEDS`; the PAGE key's own LEDs are 64..67, see 1044's open point (b)): 1032's 2F
+paints them as "page 1..4" (LEDs 43 42 41 40), so they show the host's page colours in seq mode and are handed back to stock's
+last colours (`shp`) when the host stops owning them.
+
+**Not reproduced.** In rytm-emu every flow ends with stock's state on LEDs 0..15 and 40..43: the SD pad, TRK + SD, the SEQ page open
+and closed by the host (3A 0 0) before or after, 1 and 4 pages, playing, stopped, a stock page-key press while the host owns the
+LEDs, poly -> poly -> non-poly (also end to end with the real core, `rytm-teensy sim/seq_e2e.py`-style runs on BD / SD). The
+emulator does not model the UART's queue or rate. Same class as 1051's trig LEDs ("GRID REC's red left on all 16"): the
+hand-back is one burst of up to 4 x 6 bytes at the moment a track select makes stock repaint the whole panel; a burst lost there
+leaves the host's colours on the panel until a key makes stock repaint (what the tester saw) [inferred, not measured: only
+hardware can show].
+
+**The change.** (rui.c, appended statics `shps`, `pg_back`, `pg_again`, `pg_agains`; no new OS address)
+- the hand-back (pg_tick) also writes stock's selector byte of group 10 (header 0x2A, LEDs 40..43; shadowed in uart_byte as the
+  trig groups' `shs`);
+- and goes out a second time PG_AGAIN (4) ticks later (pg_again_tick, after pg_tick): stock's current colours (`shp`) and selector
+  for the LEDs handed back that the host has not taken again meanwhile; a busy LED lock tries again next tick.
+Cost: up to 26 B of UART per pass (6 B per LED handed back, + 2 B selector), twice; 10 B of RAM statics.
+
+**Tests.** `rled_emu.py pgback`: LEDs 0..15 and 40..43 (slots and selectors) equal the run without the host's paints for the SD pad,
+TRK + SD and the page open then closed by the host; one second pass (`pg_agains`) each, none when the host never painted; the
+reverse (SD -> BD: the host's 2F / 34 after the select are on the panel and the second pass leaves them). Fails on the baseline
+(no second pass: the emulator's end state is already right there), passes on the fix.
+
+## sqn: the 2D 02's next pattern from the row stock is on (0.6.0, the owner's unit test 2026-12-22)
+
+SQ_NEXT was the fixed word 0x412f3e91: row 0 of stock's chain table. Once a chain had moved on, the row stayed where it was,
+also back in pattern mode, and every 2D 02 named row 0's old pattern as next, for good; the Pi then sent that pattern's
+track mask before each loop and the SEQ page closed for a quarter second (notes: seq-close-at-wrap).
+
+Stock [code, 1.73 addresses; RAM is the same on 1.74]: the next-pattern provider 0x40099e70, called by the sequencer clock on
+the third tick of the loop's last step. RAM: 0x412f3e7f + 20 row (256 rows): +0 the row after it (BE word, negative: the section's
+last), +4 the section, +18 the pattern; 0x412f59ff the row it is on, 0x412f5a03 the row queued over it (negative: none);
+0x412f5283 + 30 section: the section's first row; 0x413189a3 the mode (0 pattern, 1 chain, 2 song). When it has run,
+0x405c8dd8 is 1 and 0x405c8d05 the pattern that starts at the loop's end (the row has moved on already), until it starts.
+
+`sq_next`: the queued row, else in pattern mode the row it is on (a pick writes its pattern there), else the row after it
+(at a chain's end its first); a song's section end (its repeats, then the next section) is not followed: 7F until stock has worked it out, in the loop's last step. The flag is
+read last, so an interrupt between the reads cannot name the pattern after the next. [measured, `sq_emu.py nextpat`: chains of 2
+and 3, each switch named from the start of the loop before it, the return too; back in pattern mode nothing but a queue; a
+queue, a cancelled queue; a song's rows.] A chain's next is now said with the pattern change before it, not in its last
+step: a Pi of 0.6.0 (33f3d717's rule) predicts a chain's switches from the second pass on.
+
+## spk: the trig keys and LEDs are stock's while a stock view uses them
+
+BANK held or tapped in seq mode left the host's steps on T1..T16; with the page open a trig pressed under a held BANK was even
+the host's key (31), not the pick. `sv_page` now sets `sv.pick` while a BANK key is held (PatternSelectionView +0x7f) or
+one of `sv_picks` is the top view: BankSelectMenuView (a BANK tapped), ScaleMenuView (FUNC + PAGE), TrigMuteMenuView,
+AccentMenuView, SwingMenuView, ParamSlideMenuView (FUNC + BANK_E..H), QuickPerformanceSelectionView (QPER held), SoundBrowser
+(FUNC + LEVEL's push). That is every stock view that changes T1..T16's colours in GRID REC on the same track [measured: each
+key held, tapped and with FUNC]; CHAIN's edit is BANK held + trigs; MUTE, SCNE, PERF, CHRO, CHAIN and SONG alone change
+none. While it is set `led_tick` and `pg_tick` hand back T1..T16, the page LEDs and TRIG (ownership and the host's last 34 / 2F kept,
+repainted after). `pick_view` walks the view list; a key reads it itself (`pick_key`), so the first trig after a BANK or menu key
+is already stock's. The trigs, PAGE (SCALE's page count, the four menus' step page) and TRIG are stock's then, the page open or
+closed. 0026's key books are not asked; the tick clears a BANK key left in them when no selection is open (none was found
+stuck: `sq_emu.py bankbook`, BANK_A with NO YES RECORD PLAY STOP FUNC PAGE BANK_B in three orders). `rled_emu.py pick`.
+
+## pgl: the page LEDs are 64..67, red only, and TRIG blue
+
+1032 painted "page 1..4" on LEDs 43 42 41 40, the Digitakt's PAGE LEDs; on a Rytm they are the LFO / AMP / FLTR / SMPL keys'
+(seen on the owner's unit; 1044's open point (b); probably also the "SMPL / FLTR / AMP stay lit" of pgb). The Rytm's
+PATTERN PAGE LEDs 1:4 .. 4:4 are 64 .. 67:
+- [code] PatternGridView's painter 0x4003c106..0x4003c1f2 walks page 0..3 over the OS's LEDs 0x70..0x73 with the count of
+  pages, the page viewed and the page playing; the OS's LED table 0x40287b14 has 0x70..0x73 at entries 64..67.
+- [code] It calls 0x400a05ca (LED, on, blink, level), which passes colour family 0 (red) always; the keys' setter 0x400a053e
+  takes a family. Whether the parts are red only cannot be read from code: [inferred], as every value ever sent is red.
+- [measured, rytm-emu, a pattern of 64 steps in GRID REC] the page viewed 0x0f, the others 0x04, the page playing, when not
+  viewed, 0x04 and 0 by turns every two steps; PAGE steps the bright one 64, 65, 66, 67, 64.
+
+So 2F's colours are shown as stock shows them (`pg_red`): a full colour 0x0f, white (the page playing) 0x04 / 0 by the master step's
+bit 1, any other 0x04, an off one 0. LEDs 40..43 are never touched. TRIG's LED 38 (the OS's 0x40; stock lights it red on the TRIG
+page) is blue 47 while the host's 34 is on the trig keys and its 2F names a page. Both go through 1032's overlay as five LEDs, with
+pgb's second pass, which stays: it now covers these LEDs, with the selector bytes of groups 16 (0x30) and 9 (0x29).
+`rled_emu.py pgleds`, `pgback`.
+
+## nog: 3A 1 0 closes the page and leaves GRID REC
+
+NO on the host's SEQ page closed the page only; seq mode stayed on. The host now sends `3A 1 0` for it: `leave()`, then
+`rec_off()`: with GRID REC on, live record off (0x4003638a (grid object, 0)) and the grid object's toggle 0x40036304, the two calls
+RECORD's handler makes (0x400418da..0x400418ea): the toggle also ends step record, lets held trigs go and tells the views. In step
+record also 0x40036040, as RECORD's branch there (0x40041896) does. In live record GRID REC is off (RECORD would turn it on): only the
+page closes. A 3A 0 0 after it in the same tick does not take it back. Nothing if the page is already closed. An older build reads the second byte only: it closes. `3A 0 0` is unchanged. `sq_emu.py recout recouts`.
+
+sqn's RAM is in re/os/1.74.toml's [[data]] (`ostarget.py data 1.74`) and re/symbols.toml, with the two RECORD calls.
+
+## The owner of a shared voice: the switch and the states (vo, 2026-12-22)
+
+0025 design.md "The owner of a shared voice" has the whole; here: `vo_cmd` (the MIDI task, from `qp_cmd`: `5A 01 0F 0 / 1 / 4`, answered by the ack
+ring) and `vo_tick` (the UI tick, last in `rui_tick`): the switch, and the states `2D 01 1A` with 40h set. The switch
+stays on over a port drop, so the first tick after a short one brings the host up to date, before the hello (10 ticks later); a quiet link
+clears it. Asked for by nobody it is a few compares a tick. A state is read, checked against 0025's `vo.raw` (a change that waits
+is told by the interrupt, not here) and stamped with the block before the running one; an interrupt between the read and the send is the
+host's business (it goes by the blocks). `rui_tick`'s two branch displacements that read as `cpushl bc` are gone (registry/cacr_sites.toml).
+
+## PERF on the Sidecar's parameters: the amounts (prf, 2026-12-22)
+
+SFX1 / SFX2 and SEND FX P2..P5 are played by the host, so a PERF macro has to move them there. The host gets the macros' **final amounts** and
+the kit's depths and does the sum itself; the audio interrupt sends nothing for it.
+
+**Where** (1.74 addresses). Stock keeps one amount a macro, 12 words at 0x8000e57c, and stores them in one place: `perf_amount` 0x400b9110 calls
+0x4011f704, and nothing else does. All sources come through it: `macro_set` 0x400b2c6a (pads, QUICK PERF: the UI task), the CC path 0x400b0504, the
+NRPN path 0x400b05d8 (the MIDI task), Overbridge 0x401035fc. The last one to write wins; nothing is added up. The target of that call (4 bytes at
+0x400b9120) is `prf_amount`: stock's store, then the macro's mark. With ENCODER DEST = EXT stock stores nothing, and its own sound stands still
+too. The MIDI output is no place to read it: with INT, the default, nothing goes out there.
+
+**When.** `prf_loop` runs in the UI task's event loop, right before it waits for the next event (the target of its call of the queue's receive, 0x400a46fa, is
+`prf_recv`), so after every event and 60 times a second at rest: one message with
+every marked macro, so what one turn of QUICK PERF moves lands together. While more events are queued they go first, 50 ms at most. An amount
+set by another task (a CC, an NRPN) is sent by that task at once if the gap has passed, as a busy project makes the UI task late. The gap is 20 blocks
+(13 ms); a macro that leaves 0 or comes back to it waits 12 (8 ms). A sender that is busy keeps the marks for the next pass. `prf.in` lets one
+task at a time build a message, or the one that read first could send last. The marks go before the amounts are read.
+
+**What** (docs/HELLO-OPS.md "PERF"): `5A 01 0E <0 off | 1 on | 4 state>`, `2D 01 18`. All 12 after an on, a state ask, the port's return, a
+change of the mute, and once 250 ms after the last change: a drop of the port for some ms can swallow a message in the sender's ring unseen. The
+switch stays on over a port drop; a quiet link clears it. Not asked: the hook stores and returns.
+
+`prf_emu.py`; `prf.isr` counts messages made at an interrupt level (never), `prf.stray` amounts that changed by another path (none known).
+
+### The depths and a kit change
+
+The kit's performance list (live kit + 1950, 48 x {depth 8.8, track, code, macro}) holds the entries on the Sidecar's 10 fields with their own lock codes (0029's
+`sfu_codes`); stock's table for the audio interrupt takes a code it does not know as a word nobody uses. The host gets each kit's entries on them as a table (`2D 01 19`), **ahead of its use**, so
+that a kit change needs two short messages only.
+- `prf_look(k)`: kit k's list against the last look (a hash of the entries, `prf_sig`); a change gives the table another number (`prf_num`, 1..127, 0 none) and
+  marks it. Looked at: the active kit each UI tick, two of the others in turn (a round 3.2 s; 8 a tick after a load or an on: 0.8 s), 0029's set of a depth
+  at once (`prf_edit`), the end of a kit copy. The marked tables leave from `prf_loop`, one a pass, the active kit's first.
+- `2D 01 1B` begin / end come from 0025's `sfx_block`, as only the interrupt knows which `0x20` is the first and the last of a new kit. Both count in its 4 messages a block.
+  It sees a pattern's other kit itself. A load goes through the kit copy (kit_push, 1.74 0x4011f90a; core-ar2 has the first 8 bytes): `prf_push_a` (0x4011f912)
+  asks for the begin and holds the end (`prf_kx.hold`), `prf_push_b` (0x4011f98c, after the PERF table's rebuild) looks at the list and lets the end go once a
+  changed table is out. The mute is the kit's (its + 2495), so the end carries it.
+- the end's kit and number once more 250 ms later, from the UI tick, as a state: it repairs a group a short port drop swallowed.
+
+0029 lets a depth on the 10 fields be made, and draws its box, while `prf.on` is set (a host plays them), else as before.
+
+**The way back.** Nothing new is stored: the entries are those core-ar2's lockable fields make (perfs of a 0.6.0 kit had them), and an older OS reads their code as
+"None" and moves nothing.
+
+**When the switch goes off** (`OP_LEASE`, prf's and vo's): a host that knows the op asks for it at every hello, at once and six times in 3 s. If none comes within 4 s of a hello,
+another host is on the cable, one that does not know it: off, and 0029 refuses the depths again. It counts from the hello of a link that is up, so drops do not run it
+out: with one every few seconds each hello starts it again. After a drop the amounts and the kit go at the port's return, the tables with the ask at the hello to come; a drop too short for a
+hello (only 0025 saw it) brings the tables too. `prf_emu.py prflease prfblips`.
+
+**Known limits, accepted.** A change of a kit's table is found by a 32-bit hash of its entries: two tables with the same hash would pass as one until the next change or ask. The number
+goes round after 127 changes. Between a depth's change and its table (one UI pass) a kit change can name a number the host has not got: it then plays that kit without depths until the
+table comes, some ms later. Stock writes the kit's mute (0x8000ed74) in the kit copy's tail call, after `prf_push_b`; an end
+sent in between carries the old mute until the UI loop's next message with flags (one pass; at the latest the state 250 ms later).
+
+## The freeze probe: where a running task is (2026-12-23)
+
+A UI task that loops was reported as `4E 01 1 <s>` with nine zero words: the probe knew the pc only of a task that had been switched out
+(TCB + 72). Now a RUNNING task's words are the interrupted PC and up to eight return addresses, nearest caller first. The message, its
+length and its rate (2.05 .. 2.22 s after the last tick, then every 4.95 s) are as before; a host that prints the nine words needs no change.
+
+- **The PC.** The audio interrupt (1.74 0x4011fb66, `linkw %fp,#-180`) runs on the interrupted task's stack, so its exception frame is at the
+  interrupt's a6 + 4, the PC in the long after. `rui_render_in`'s stub writes a6 to `fp_a6` on its way to `rin_slow`, before any compiled code of ours. Up to there a6 is the
+  interrupt's [code, r32's image]: 0x4011fb6a saves the registers, 0x4011fb6e is core's `core_render_in` (0x47b4818a: a2 for its table, d1 / a0 / a1 saved), and the handlers before
+  ours are C or asm functions that keep a6. Checked at every look: format 4..7, vector 191 (forced on INTC1 source 63), SR's supervisor bit
+  (`(w & 0xcffc2000) == 0x42fc2000`), a PC that is even and in the OS's code or the mods' area; else the words stay 0. The first version searched upward from its own frame
+  and took a false match in the dead slots of the interrupt's 180 bytes, where the task's older frames lie (the review: 1 of 120 blocks).
+- **The callers.** Above the frame, at most 192 longs of the task's stack are read; a long counts when it is even, points into the OS's
+  code or the mods' area, and a `jsr` (every form) or `bsr` (.b .w .l) ends right before it. A stale return address left in a dead local can be among them.
+- **Another interrupt.** When the frame's SR has a mask level, the audio interrupt cut into another interrupt or a masked stretch: the
+  look is given up and the next one (0.17 s) tried, at most 6 times (`fp.spare` counts them; cleared when the UI ticks).
+- **What "running" proves.** Only that the UI task was the current one (0x42f67924) at the look. A task of a higher priority that spins
+  or an exhausted CPU below the interrupts reads otherwise: the first as "blocked" with the PC the UI task was cut off at, the second as "running" with PCs that
+  differ from report to report. A loop shows the same few PCs and the same callers in every report.
+- **Cost.** `fp_check` runs only past `FP_LOOKS`, and `fp_where` is not inlined, so `rin_slow` (every 256th block, and the blocks after a
+  panel message) saves as many registers as before (7) and does nothing new while the UI task ticks. Stuck, at most 194 longs are read
+  once in 4.95 s. The stub's store of a6 is on the way to `rin_slow` only.
+
+Tests: `sq freezeprobe` (the forced loop's PC in `rui_tick`, a caller in the stock UI loop, in every 4E; 0 on the build before); `sq freezeframe` (a loop that keeps false
+frames dead below its stack and moves its stack depth, a report at every look: every PC in the loop, its callers by `bsr.l` and both indexed `jsr`; a core or a compiler that touched
+a6 before the stub would fail here); `sq freezeport` (stuck with the port down, then up).

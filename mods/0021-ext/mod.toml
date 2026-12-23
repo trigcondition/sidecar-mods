@@ -6,7 +6,7 @@ enabled = false
 
 # 0020-dmach replaces the same page-2 lookups (0x4003795a, 0x4003793c,
 # 0x40007028); 0002-euclid-accents detours param_value_text's entry
-# (0x400a85e0), which 0021 patches to reach ext_pvt: never in one image.
+# (0x400a85e0), core-ar2's core_param_text site, where 0021's ext_ui_tick runs (a core_params entry): never in one image.
 # 0006-comp-preview and 0013-voice-dac: their caves (cave4, cave9, cave3, cave5) hold the user slots (R6, the user's decision of 2026-10-10).
 # 0009-main-rms: its cave (cave7's head) holds the machine choice's hooks (.us5, Task 11 review; the user's decision of 2026-10-10).
 # 0004-lfo-rnd: it packs its settings into sound index 0, which held the user slots' sound tag until 2026-10-16 and is
@@ -73,9 +73,6 @@ diag = 0
 # Default 0 so that no hardware command gains the user slots without asking for them (FLASHING.md:
 # the hardware builds say slots=0, the user-slot builds us1 / hwus1 slots=1).
 slots = 0
-# idleaudit: tests only, never a release. 1: the idle sample skip skips nothing; every block it would have skipped runs
-# stock's loops and is compared with what the skip would have left (ext.c "The idle skip"; us_emu.py smpaudit).
-idleaudit = 0
 
 [requires]
 shared = false
@@ -83,3 +80,19 @@ symbols = []
 # the Sidecar's messages (user slots, names) reach it only through 0022's SysEx router; elekloader's `requires` (with what build.py finds in the bytes; tools/build.py cross_refs)
 # 0029: its ev_tick runs us_live, so md_tick (MD's set-ups, its page) and the live slot refresh (build.py refuses slots=1 without it)
 mods = ["0022-looper", "0029-sendfx-ui"]
+
+[elek]
+# The core storage step (core-ar2 0.20+ mod storage; slots=1 only, the area build): the arpeggiator code and the sound tag as core fields,
+# pinned to the bits 0.5.x kept them in (stored slots 46 / 47), so a 0.5.x project reads the same bits; us_adopt takes
+# them over from a sound with no layout ID. No init: an older build's bits must read as they are.
+storage = [
+  { sym = "sc_arp", scope = "sound", bits = 10, offset = 30 },
+  { sym = "sc_tag", scope = "sound", bits = 14, offset = 42 },
+]
+subscribe = [{ event = "ev_store_adopt", fn = "us_adopt", order = 50 }]
+# the core-ar2 port: the UI tick at every value text (ext_ui_tick) is a core_params text entry that always passes, asked
+# first (order 0), for ids below 469 (ext.c ext_pvt_param); it was ext_pvt, a jmp.l at param_value_text's entry
+# 0x400a85e0, core's core_param_text site
+contribute = [
+  { to = "core_params", order = 0, data = "00000000", relocs = [[0, "abs32", "sym:ext_pvt_param", 0]] },
+]

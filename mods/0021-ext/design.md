@@ -701,7 +701,12 @@ The user's decision of 2026-10-16 (rytm-teensy `docs/superpowers/specs/2026-10-1
 on **every** track, user slots included, so the tag moves to a stored, non-lockable place. Only with `slots=1`; the
 `slots=0` image is unchanged (its stub section is identical but for a comment's line number).
 
-- **Where:** live sound `+0x6e/+0x6f` (spare, not serialized; 0013's bytes, 0021 excludes 0013), stored slot 47
+- **Since the core storage step (2026-11-27)** the tag is core-ar2 storage field `sc_tag` (14 bits @42: live `+0x77` low 6 bits and `+0x7a`,
+  stored slot 47) and the arp code `sc_arp` (10 bits @30: live `+0x71` low 2 bits and `+0x74`, stored slot 46). Core loads,
+  saves and clears them; `us_adopt` (ev_store_adopt) takes over a 0.5.x sound with 0.5.x's load rules below; the UI task
+  uses core_store_get/set; us_tag_copy_c and ext_render read the live bytes (mods/0027-elekloader/design.md section 13).
+  The hooks `us_tag_save`, `us_tag_load` and `us_snd_init` below are **until the core storage step** (removed); `us_tag_copy` stays.
+- **Where (until the core storage step):** live sound `+0x6e/+0x6f` (spare, not serialized; 0013's bytes, 0021 excludes 0013), stored slot 47
   (`+0x7a/+0x7b`; slots 42..47 are written by every stored-format copy and never read by stock's `sound_load`).
 - **Hooks** (code in `.ust`, 302 B at 0x402ccd7c, the end of 0002-euclid-accents' block; 0021 excludes 0002):
   - `us_tag_save` at 0x40008492 (`sound_save` after its memset; 0013's site): slot 47 = live `+0x6e`, for machines
@@ -948,7 +953,7 @@ Proof that the move alone changes nothing [measured, rytm-emu, tag mdm1 = this c
 sfx 101, sq 326, bk 320, cu 100, sp 37, sv 88, pc 37, mrep 21, td 12, frz 16, fxin 33, rui 100: all PASS, 0 FAIL. dtboot's
 `--count` hook window must reach the area (`HOOK_WINDOW` 0x0800_0000, tools/emu/README.md): us_emu counts dsp_excite there.
 
-## MD (machine 42; backlog 7k, the Sidecar's docs/MD-BUILTIN.md, 2026-10-30)
+## MD (machine 42; the Sidecar's docs/MD-BUILTIN.md, 2026-10-30)
 
 Machine 42 is named MD / MD; the Sidecar plays it (core/md), old sounds keep DIGIDRUM's page. slots=0 keeps DIGIDRUM.
 
@@ -962,7 +967,7 @@ Machine 42 is named MD / MD; the Sidecar plays it (core/md), old sounds keep DIG
 - **Page 2:** on an MD sound P9..P16 are the shared records (us_p2rec), set up as a slot's, on the sample words 17..24, so
   they save, lock and LFO as those do; P12..P16 draw as unused boxes. Before any 1A (no Sidecar) P9..P11 show as P9 P10 P11
   with numbers, and the title is MD. ENGINE and TYPE become stepped lists through ext_steps_us once 1B has come (0029).
-- **No automatic conversion** (decided 2026-10-31 for the owner, may change; to go back, call md_setup from a scan in
+- **No automatic conversion** (decided 2026-10-31, may change; to go back, call md_setup from a scan in
   md_tick): a pattern's p-locks stay on their knobs, so converting could silently change how it sounds. A sound with no tag
   plays as in 0.3.0 (`same030`: screens, records and reports equal to the 0.3.0 image's): tag 0 in the reports (the host's DIGIDRUM mapping), DIGIDRUM's page (dd_descriptors, the records' ranges as us_init kept them: ENG with its 11
   stepped zones, labels per engine, all eight knobs in the SRC row, stock's SMPL page and record lookups by md_old, its
@@ -976,7 +981,7 @@ Machine 42 is named MD / MD; the Sidecar plays it (core/md), old sounds keep DIG
     10 B); then the missing lists, one per 4 ticks.
   A track the list's cursor previews (`us.ch`) is skipped. us_live (given ctrl by 0029) clears the note at the first tick
   MachineListView is not among the views, so a list left by GLOBAL or the TRACK menu blocks nothing (SLOT PRINTS too).
-- **The marker is the tag word.** `0x224D` (`MD_TAG`) in sound slot 47 / live +0x6e. us_tag_load keeps it only when it is
+- **The marker is the tag word.** `0x224D` (`MD_TAG`) in sound slot 47 / the field sc_tag (live +0x6e until the core storage step). us_tag_load (since the core storage step us_adopt, for a 0.5.x sound) keeps it only when it is
   exactly that, on machine 42; save and the trig's copy carry it as a U sound's. So a report says 0x224D exactly when the
   sound is in MD's layout.
 - **The second marker:** slot 47 is zeroed by a save on 0.3.x or stock. P15's and P16's fraction bytes (sample words every
@@ -1014,7 +1019,7 @@ Test: `us_emu.py TAG enum36`; on 0.3.0's image with a real 36-name package: the 
 slots=1: the SRC row of machine 45 starts with record 441, written at the descriptors; dsps_p2_order has ENG (416) in SMP's place.
 No word, index or registry record moved (mods/0026-remote-ui/design.md "7h").
 
-MIX's default on DSP SAMPLE is 0 since 0.4.0's hardware pass (the owner: a sample player with the resonator as an option): record 439's
+MIX's default on DSP SAMPLE is 0 since 0.4.0's hardware pass (a sample player with the resonator as an option): record 439's
 default, written with the row (slots=1). Only a fresh choice takes a record's default; saved sounds keep their word (`md_emu.py dspmix`).
 
 ## 7o: MIDI (machine 50; 2026-10-31, emulator only)
@@ -1028,7 +1033,7 @@ rytm-teensy core/midim/midim.h.
 
 ## 7ae: the arpeggiator's code in the sound (2026-11-01)
 
-rytm-teensy core/arp/arp.h reads 10 opaque bits. **Stored:** slot 46 (+0x78 / +0x79). **Live:** +0x6d and the two bits above the tag (+0x6e bits 6, 7): the last spare bits of a live sound, which is what raw copies carry
+the Sidecar firmware's core/arp/arp.h reads 10 opaque bits. **Since the core storage step** core-ar2 field `sc_arp` (live +0x71 low 2 bits and +0x74, stored slot 46; `us_snd_init` and the load/save hooks below are gone). **Until the core storage step:** **Stored:** slot 46 (+0x78 / +0x79). **Live:** +0x6d and the two bits above the tag (+0x6e bits 6, 7): the last spare bits of a live sound, which is what raw copies carry
 (sound-tag-research.md). `us_tag_load_c` / `us_tag_save_c` carry them for every machine; the three writers of the live tag keep the two bits. An old sound's slot is 0, OFF; a stock save zeroes it. `us_snd_init`, a new detour in
 `sound_init_defaults` (0x400122e6): a fresh sound's spare bytes are the allocator's, so all three are cleared there. 0026 writes and reports the code (below in its design). Tests: tools/emu/ar_emu.py.
 
@@ -1060,7 +1065,7 @@ The host's Digitakt-style sample player as a machine of its own; DSP SAMPLE (45)
   | G | LOOP | P15 | 23 | 404 | 0..120, 0 = OFF |
   | H | LEV  | P16 | 24 | 405 | 0..127, fader |
 
-  **Knob order (owner, 2026-11-12 hardware test):** STRT and END on B and C (their values show in the waveform), TUNE
+  **Knob order (2026-11-12 hardware test):** STRT and END on B and C (their values show in the waveform), TUNE
   and FINE on E and F (where the display shows values); it was SMP TUNE FINE PLAY / STRT END LOOP LEV. Only the SRC row
   (registry 0x402882d8) and 0026's `sv_word` knob map changed: the P-numbers stay the words (P9..P16 = words 17..24),
   so stored sounds, locks, LFO / XY targets and the host's 48 / 2A / 03 / 04 mean the same as before.
@@ -1083,6 +1088,10 @@ Tests [measured, rytm-emu-mdpage]: `cu_emu.py TAG sa saknobs`, `bk_emu.py TAG sa
 on bfd (43 not in the list: 23 downs reach PLAITS), pass on saa.
 
 ## The sample layer under a Sidecar voice (P2, slots=1 only, emulator only)
+
+(Until core-ar2 0.23. The sites described in this section and in "0.5.2 sample skip" below are removed: core's
+sample-layer mute does their work, see "The sample layer's mute on core-ar2 0.23". The measurements and the marking
+rules still hold.)
 
 A 0.4.4 user heard the Rytm's own samples under PLAITS and SOPHIE: page 2 of every Sidecar machine is the sample words
 17..24, and the stock sample player reads them for every voice. 0021's `SGAIN(v) = 0` (0x80007000 + 8v) was meant to
@@ -1186,6 +1195,126 @@ words between ss0 and ss1/ss2: probably timing (the build changes how many instr
 proven. smpref compares words 0..7 (the 8 voice columns) only; smpall checks words 0..7 and reports a difference in any word (none). (An earlier
 note here said no CPU touches words 8..15: that `--watch-read` probe could not see SRAM reads, so it proved nothing.)
 
+## The value-text tick through core (2026-11-28, area build only)
+
+core-ar2 0.22 owns param_value_text's entry (1.74 0x400a864c, 1.73 0x400a85e0: `jmp.l core_param_text`, pages.s). Until
+the second time 0021 patched the same 6 bytes (`jmp.l ext_pvt`): `ext_pvt` ran `ext_ui_tick` (the descriptors once, `us_tick`,
+JUNO's 15 knobs) and redid the routine's `lea/moveml`. Both registry patches are gone. `ext_ui_tick` now runs from a
+`core_params` entry (mod.toml [elek] contribute, `ext_pvt_param` in ext.c): ids `INT32_MIN..468` (every stock record;
+the linker refuses an entry over core's lockable ids 469..554, and no Sidecar page has ids of its own), `text` =
+`ext_pvt_text`, which runs the tick and returns 0 (pass), so the text stays core's, the other mods' and stock's. Order 0:
+asked before every other mod's entry (upstream's smpl-knob-c / smpl-machines use 40), so a mod's entry that answers
+an id cannot skip the tick. That holds while no other entry has order 0 or below (a tie's order is the linker's):
+build.py's bundle check refuses a second core_params entry at order <= 0.
+
+What differs from ext_pvt: (1) core asks `core_held_text` first (a performance's depth on a mod parameter's knob, ids
+from 555); such a text does not tick. (2) A value text for an id from 469 up does not tick (no Sidecar page shows one).
+Neither happens on the Sidecar's pages today. (3) The tick runs inside core's routine, a few words deeper on the stack.
+`us_emu.py pvtcore`: the entry is core's jmp, and over 300 M with knob A turned on BD, core_param_text and ext_ui_tick run
+equally often (40 / 40, the same 40 ticks as ext_pvt gave on tb1); fails on tb1 (texts 0, ticks 40; the entry is ours).
+No 0021 image works outside the area any more (build.py check_elek_area refuses it, slots=0 too).
+
+### The trig's tag from core's item (2026-11-28; audio interrupt)
+
+core_trig_sound (1.74 0x4011f5f6, 1.73 0x4011f58a) is core's site on the push of a sound to a track's engine (a kit's
+sound on a plain trig or a kit apply, a pool sound on a sound lock; from the audio interrupt and the UI's kit apply). It
+files the item in `core_trig_items[t]`. `us_tag_copy` (our detour there) and `us_tag[]` are gone: ext_render's report
+and the MD guard (`ext_layer_kept`) call `us_track_tag(OWNER(voice))`, which reads the sc_tag field of
+`core_track_sound(t)` live (+0x77 low 6 bits, +0x7a), for machines 35..39 and 42, else 0. The UI task's writes are the
+field's only (`US_TAG_SET` in us_defaults, us_untag, md_tag_store, all with IPL 7 as before); md_store's report hold
+(`md_wr`) still covers the time its words and tag go in.
+
+Interrupt safety: the pointer is one aligned long that core writes with one `move.l` (sound.s), so a read never sees
+half of it; the items are the kits' and the pool's fixed RAM sounds (never freed or moved). The tag's two bytes are
+written by the UI task under IPL 7 (the audio interrupt runs at 5: it cannot land between them) or by core's sound load,
+where a report taken during the load of that very sound may carry half the old tag for one block (as stock plays half a
+sound then). Behaviour change: the tag follows the sound itself, so a tag written to the kit sound after its push shows
+at the next report without a new copy (before: at the next copy only; `us_emu.py taglive` fails on tb3, passes on tb4).
+
+The 0x03 (params only) reports now carry the live tag too: during a kit or pool-sound load into the item's sound, the
+reports before the next push carry the new tag (for one block perhaps half of it) where they carried the push's old one.
+What the host does with a 0x03's tag [read, the Sidecar's core and Teensy sources of release 0.5.2]: a user slot
+(U1..U5, voiceloop's plug_report) never sets or clears its tag-mismatch bit on a 0x03, only a 0x04 does, and the
+older-Rytm tag lookup is asked on a trig only, so a 0x03's tag changes nothing there; DSP SAMPLE's SAMPLER flag
+(voices.cpp) takes 0021's fixed SAMPLER tag, which us_track_tag does not give; MD (md.cpp report) takes its knob layout
+(the MD tag or DIGIDRUM's old page) from every report, 0x03 included. So the one consumer is MD's layout: it now follows
+the sound the 0x03's knobs come from (before, the old tag went with the new sound's knobs until the push, a longer
+mismatch); a half tag for one block reads one report's knobs in DIGIDRUM's layout, and the next report puts it right.
+Accepted; no test.
+
+Cost [measured, rytm-emu]: BD on U1 on every step, 5 s (7,500 audio blocks at 1500 a second): 584,492,613 executed
+instructions on tb3, 584,493,601 on tb4 (+988, about 0.13 a block; the report path). The MD guard (`ext_layer_kept` on
+every block for each DIGIDRUM voice): MD on BD, BD on every step, 5 s: 585,744,353 on tb3, 585,970,355 on tb4 (+226,002,
+about 30 a block for the one voice, 45 k a second; 8 MD voices would be about 0.36 M a second, 0.3% of modcost).
+modcost (stock machines, a pattern) 116.52 M/s on both.
+
+### The sample layer's mute on core-ar2 0.23 (`core_sample_mute`)
+
+core-ar2 0.23 has a per-slot mute in its sample player (SDK `analog-rytm-mk2/voice.h`): a mod stores 1 in
+`core_sample_mute[slot]` in the audio interrupt before the sample player, in each block the slot's sample layer must be
+silent; core's first site in the voice loop (1.74 0x4011cc08) then clears the byte, stops the slot (+40 and +41 = 0),
+clears its filter state (+44, 48 bytes), leaves out the resampler and the filter, and its second site (1.74 0x4011cd46)
+writes S as zeros. That is what this mod's own three sites did (sections above: the mixer's call `ext_mix_det` with
+`ext_smute_apply`, and `ext_sr_mac` / `ext_sr_filt` in the voice loop), so they are gone:
+
+- `ext_render` stores 1 in `core_sample_mute[voice & 7]` where it set the voice's `ext_smute` bit, under the same
+  conditions (not UT NOISE, not a kept layer, the owner track on a Sidecar machine). A plain byte store, never 0 and
+  never a read-modify-write (core's rule, so several mods can mute).
+- `ext_smute`, `ext_smute_apply` and the three detours (1.73 0x4012122e, 0x4011cbae, 0x4011ccda) are removed. The bundle
+  has no site in the sample player or at the mixer's call any more, and none that overlaps core-ar2's.
+- Differences from the old sites, none of them heard (the slot is stopped either way): core also clears the fade flag
+  (+41), clears the playing flag before the player's DMA bookkeeping instead of after it, still advances the slot's
+  phase words while muted and writes the gain word (+16) as for a stopped slot (level squared x 2) instead of leaving
+  it (both as its skip does); S is written as zeros by the player itself instead of being zeroed before the mixer. As
+  before, a voice that is no longer marked stays silent until its next trig.
+
+Tests (us): `smpcore` (core's calls at both sites, stock's bytes where ours were, core counts one muted slot a block
+with BD on PLAITS and none on a stock kit, the bytes 0 after the player); the earlier `smplayer smpvoices smpnoise
+smpswitch smpseq smpcpu smpref smpall smpshared smplong` hold unchanged.
+
+## Page records: the gate (slots=1, 2026-12-03)
+
+Stock asks the parameter page's record lookup (0x4003795a, `record(view, k)`) for every knob it draws, and with trigs
+held on the TRIG page it scans each held step's pages for locks (0x400c8a1e: per page, the record of knobs 0..7 through
+the view's vtable +156, then the lock through +112), about 770 lookups a second per held trig [measured, emulator].
+The whole-function detour at 0x4003795a sent every one of them into the area. With slots=1 the lookup now stays in the
+OS for every page id but 4 / 5:
+
+- **0x4003795a, 50 B rewritten in place** (patch): `moveq #7,%d0; cmp.l 8(%sp),%d0; bcs.s 0x40037942` (k > 7: 0, as
+  stock), the view's page id through its vtable +104 (as stock), `move.l %d0,(%sp)` (the id replaces the pushed view as
+  page_info's argument), `subq.l #4,%d0; lsr.l #1,%d0; beq.s 0x4003794a` (ids 4, 5), then stock's `jsr page_info`
+  (the port translates its address), `addq.l #4,%sp`, the record `4(%a0,k*4)` and `rts`. %d2 is no longer saved
+  (not used); %d1, %a0, %a1 are scratch as in stock.
+- **The two exits in the page-title lookup's body**, dead since 0021's `ext_page_title` detour at 0x4003793c replaces
+  that function whole: 0x40037942 `clr.l %d0; rts` (patch); 0x4003794a `nop` (patch) and at 0x4003794c a detour
+  (`jmp ext_page_record_id`, 6 B = stock's `jsr page_info` there) with the stack {id, return, view, k}.
+- **ext_page_record_id** (asm in ext.c, .ext4) passes the id on to `ext_page_record_k(view, id, k)`: the view is not
+  asked for its id a second time, and stock's answer for ids 4 / 5 is read from page_info's own table (1.73
+  0x4028843c, 36 B a page: page_info's answer for ids 0..11) instead of calling page_info, whose entry is core-ar2's
+  (`core_page_info`: core_page_fns, then core_pages, then stock). Exact while neither core table holds page 4 or 5:
+  in this bundle core_page_fns is empty and core_pages holds 0029's pages 12..14 (us_emu.py `heldp2` checks both).
+  The table's address is kept whole in the code (an empty asm on it) so the port translates it.
+  Core's page-info-low patch keeps page_info's entry stock's while no core table has a
+  page 0..11, and its boot guard writes the jmp to core_page_info back when one does (a +Drive mod's page, say). So
+  ext_page_record_k reads the entry's first word (1.73 0x400ff574, kept whole as the table's) on every call: stock's
+  `moveq #11,%d1` (0x720b) -> the table; anything else -> page_info itself, core's answer. us_emu.py `heldcore`:
+  with the entry made core's jmp and core_pages' first entry made page 4, a held trig's knob A on a stock machine's
+  SMPL page locks core's record (word 0), not stock's (word 17); the control locks word 17. `heldp2` also takes page
+  id 5 (SRC, SMPL twice on a stock machine) and fails when core's symbols are missing.
+- slots=0 keeps the entry detour (gate `!slots`), byte for byte.
+
+Measured (timing emulator, `tools/emu/skips_emu.py heldtrig`'s scenario, 4 held trigs, 30 detents, stopped): 3923 of
+4947 lookups no longer leave the OS, but the held trigs' extra cycles only fall 38.5 -> 37.8 M: an area visit for a
+lookup that stays cheap was not the cost. The cost is in the ids 4 / 5 that remain (1024 calls): `ext_view_machine`'s
+slot call (the SMPL view's vtable +0x90, 0x4003891a) builds a functor with `new` and walks the held steps for a common
+sound lock, the same heavy call stock makes once for the lock (+112); 0021 makes it a second time per knob. Leaving out
+the ids 4 / 5 path (measurement only) takes 10.3 M off. Making that exact and cheap needs the held steps' sound lock
+without a second walk (a memo of the slot per view and scan, say): not done here.
+
+(2026-12-03, later) A memo of the machine per scan is not exact: the MIDI task (higher priority, preemptive) writes a
+track's machine byte (CC 15, 1.74 pc 0x400bd24c), so it can change between the scan's knobs. Measured on the lock scan
+(0x400c8a1e) instead: the slot call exits early here (selection +352 is 0), and an ids 4 / 5 call costs about 230
+instructions, of which the second id fetch and the call through core's page_info are removed above (exact).
 ## Per-block gates: the gate line, and ext_mix_det tests it (slots=1 only, emulator only)
 
 `ext_smute` is now byte 0 of `hook_gate`: 16 bytes on a 16-byte boundary in `.usr` (zero at every boot), one cache line
@@ -1288,3 +1417,17 @@ helper does what. Tests: `sfx_emu.py quiet quietwake quietback`.
 Fix round 1 (review LOW-3): the slot-prints scan (`sp_tick`) treats quiet (`rui_quiet == 1`; 2 is the port down) as no host. A refused `ext_ui_lock` while
 quiet waits for the next scan (20 ticks), not 4, so the 128-kit scan runs once a second in the quiet, as with no host,
 not 5 times.
+
+## After the 0.5.3 merge: one idle sample skip, core-ar2's (2026-12-03)
+
+0.5.3's idle sample skip lives in 0021's two detours in the sample player's voice loop (0x4011cbae, 0x4011ccda on 1.73's
+addresses) and its mixer detour (0x4012122e, ext_mix_det / ext_smute_apply). On this line those bytes are core-ar2
+0.23's sample-player sites (core_sample_h1 / h2) and the mixer's call is stock's: 0021 marks a Sidecar voice in
+core_sample_mute, and core's idle sample skip (core_sample_skip_want, set at boot by 0027's stub) leaves out the loops
+for a slot that is not playing with zero filter history and no trig this block or the last. The merge keeps core's:
+0021's skip cannot be built beside it (elekloader refuses the overlap) and there is no ext_idle, ext_sr_mac or
+ext_sr_filt in the image. Core's skip does not take a voice playing the OFF sample (0021's did); those are the 248
+frames after a trig with the slot OFF. hook_gate (0.5.3's gate line) stays, byte 0 free.
+Tests on core's skip (us_emu.py): smpidle, smpstate, smpwav (0.5.3's, moved onto core_sample_skip_want and
+core_sample_skips), smpcore, smpskip; skips_emu.py boot and null (16 channels). mixgate and smpaudit (0021's mixer gate
+and its audit build) are dropped with the code they tested; the idleaudit param is gone.

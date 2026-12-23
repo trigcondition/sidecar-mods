@@ -18,9 +18,10 @@ summary = """
 A second press of AMP opens AMPLITUDE 2 with SFX1 / SFX2, the track's SEND FX 1 / 2 levels in
 sound index 0 (hi / lo half); on the FX track a second DELAY (SRC) press opens SEND FX 1 and a
 second REVERB (SMPL) press SEND FX 2: TYPE + P1..P5 in FX words 29/38/39 and 0/40/41 (hi / lo
-halves; the mapping of rytm-teensy sim/protocol.py). Values are stored in the kit and p-locked
-through the stock paths (parameter records 14..27 given a real container index; the parameter
-sets' read / write / lock entries wrapped so two knobs share a word); TYPE and P1 are kit-only.
+halves; the mapping of the Sidecar firmware's sim/protocol.py). Values are stored in the kit; SFX1 / SFX2 are
+p-locked through the stock paths (records 14 / 15 on sound word 0; the sets' read / write / lock entries
+wrapped so two knobs share a word); TYPE and P1 are kit-only; P2..P5 are core-ar2 lockable kit
+fields, one a knob, locked as core's rows (LOCK MEM FULL! on a full pattern from the knob).
 TYPE shows the Sidecar's names (host-link 21) and !NAME for a missing effect (22); P1 is ROUT
 (PRE 0..63 / POST 64..127); P2..P5 take the Sidecar's per-TYPE labels and zone names (24), else
 P2..P5 and numbers. The ASK never waits on USB (try-lock). Needs
@@ -28,7 +29,7 @@ P2..P5 and numbers. The ASK never waits on USB (try-lock). Needs
 BASE / WID, each send FX's return filter, held by the Sidecar (host-link 22 ver 2 both ways,
 records 1..4, never stored in the kit, no locks). Full names in the upper left (51). A user
 effect with P5..P16 gets pages 2 / 3 (a further press of SRC / SMPL on SEND FX 1 / 2; held by the
-Sidecar, 22 ver 3, no locks; the page's own records switched while shown). Based on twwwy's #18
+Sidecar, 22 ver 3, no locks; the page's own records switched while shown). Based on a community pull request (#18)
 and #19. Emulator only. design.md.
 """
 
@@ -37,7 +38,59 @@ stub = "stub.s"      # generated from sfu.c by build.sh
 
 [elek]
 subscribe = [{ event = "ev_tick", fn = "sfu_tick", order = 60 },
-             { event = "ev_key", fn = "sfu_key", order = 5 }]   # sendfx-pages: SRC / SMPL's further press, before 0026 (10)
+             { event = "ev_enc", fn = "sfu_enc", order = 50 },     # LOCK MEM FULL! for P2..P5 (the time of a turn)
+             { event = "ev_key", fn = "sfu_key", order = 5 },   # sendfx-pages: SRC / SMPL's further press, before 0026 (10)
+             { event = "ev_store_adopt", fn = "sfu_adopt", order = 50 },
+             { event = "ev_seq_step", fn = "sfu_seq_step", order = 50 },   # an FX trig clears the base-edit marks
+             { event = "ev_project", fn = "sfu_project", order = 50 },     # (2026-12-13) old half-word SFX locks relabelled
+             { event = "ev_transport", fn = "sfu_transport", order = 50 }]   # (2026-12-13) STOP: the SFX latch forgets
+# core-ar2 0.22 mod p-locks (2026-11-29, layout B): SEND FX P2..P5 are 8 lockable kit fields of 7 bits, one a
+# knob: word 38 + k's hi half sc_fx<38+k>h at bit 16 k + 1, its lo half sc_fx<38+k>l at 16 k + 8, the bytes the
+# 15-bit fields had (stored kit 0x816..0x81D, as 0.5.x's 0025: sfu_adopt takes them over from a kit with no layout ID).
+# The hi halves are declared first, so their lock codes are 42..45 and the lo halves' 46..49, as 0025's old lock types.
+# A lock is core's row (core_lock_params below); the records' container index is off stock's 0..41 so core takes the knob.
+# Pages 12..14 on core-ar2's routes (were 0029's page_info detour and its view-factory page lists): page_info
+# answers each from a core_pages entry (sfu.c sfu_pages: SEND FX 1 / 2's title and knobs change at run time, core reads
+# the entry on each call), the page key reaches each as the second page of its view's list (core_view_pages)
+contribute = [
+  { to = "core_pages", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_pages", 0]] },    # 12 AMPLITUDE 2
+  { to = "core_pages", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_pages", 40]] },   # 13 SEND FX 1
+  { to = "core_pages", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_pages", 80]] },   # 14 SEND FX 2
+  { to = "core_view_pages", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_view_amp", 0]] },
+  { to = "core_view_pages", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_view_del", 0]] },
+  { to = "core_view_pages", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_view_rev", 0]] },
+  { to = "core_lock_params", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_lp", 0]] },
+  { to = "core_lock_params", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_lp", 24]] },
+  { to = "core_lock_params", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_lp", 48]] },
+  { to = "core_lock_params", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_lp", 72]] },
+  { to = "core_lock_params", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_lp", 96]] },
+  { to = "core_lock_params", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_lp", 120]] },
+  { to = "core_lock_params", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_lp", 144]] },
+  { to = "core_lock_params", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_lp", 168]] },
+  { to = "core_lock_params", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_lp", 192]] },   # SFX1
+  { to = "core_lock_params", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_lp", 216]] },   # SFX2
+  { to = "core_param_scales", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_scale1", 0]] },
+  { to = "core_param_scales", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_scale2", 0]] },
+  { to = "core_param_scales", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_scale3", 0]] },   # SFX1 / SFX2
+  { to = "core_params", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:sfu_cparams", 0]] },   # P2..P5's text
+]
+storage = [
+  { sym = "sc_fx38h", scope = "kit", bits = 7, offset = 1, lock = true },
+  { sym = "sc_fx39h", scope = "kit", bits = 7, offset = 17, lock = true },
+  { sym = "sc_fx40h", scope = "kit", bits = 7, offset = 33, lock = true },
+  { sym = "sc_fx41h", scope = "kit", bits = 7, offset = 49, lock = true },
+  { sym = "sc_fx38l", scope = "kit", bits = 7, offset = 8, lock = true },
+  { sym = "sc_fx39l", scope = "kit", bits = 7, offset = 24, lock = true },
+  { sym = "sc_fx40l", scope = "kit", bits = 7, offset = 40, lock = true },
+  { sym = "sc_fx41l", scope = "kit", bits = 7, offset = 56, lock = true },
+  # (2026-12-13, sidecar-mods#29) SFX1 / SFX2, each its own lockable sound field: sound scope bits 0..6 and 7..13 (stored
+  # sound +0x70 / +0x71, live +0x6d / +0x6e: bytes no field used), declared after the FX halves so the lockfile gives
+  # them codes 50 / 51. The committed lockfile bumps the sound generation (1 -> 2), so a sound of 0.6.0-rc1's layout
+  # comes to ev_store_adopt too and its slot 41 (sound index 0) is taken in (sfu_adopt; 0021's us_adopt keeps its tag and
+  # arp code)
+  { sym = "sc_sfx1", scope = "sound", bits = 7, offset = 0, lock = true },
+  { sym = "sc_sfx2", scope = "sound", bits = 7, offset = 7, lock = true },
+]
 
 [requires]
 shared = false

@@ -40,19 +40,55 @@ sources the build uses (Makefile, tools/build.py, re/os/<os>.toml):
     by elekloader's own builder from mods/core-ar2 and mods/core at
     elekloader commit 8972d70629f230af99c63c8624a886b33ec08299
     (https://github.com/irpina/elekloader, GPL-2.0-or-later);
-  - core-0.1-os1.74.elemod (OS 1.74) is the same core-ar2 0.1 with
-    upstream's own port to OS 1.74 (the "ports" block of its mod.json, by
-    irpina and Iced-Cream), built unchanged by the same builder from
-    mods/core-ar2 and mods/core at elekloader commit
-    13fa795d601c52a7152c17554ae3b3f6f6ca8b05;
+  - the OS 1.74 core (core-<version>-os1.74.elemod) is elekloader's
+    core-ar2 0.23 (https://github.com/elekloader/elekloader,
+    GPL-2.0-or-later), built by elekloader's own builder from mods/core-ar2
+    and mods/core at elekloader commit
+    a3b106ff71632d03489a42c839b0e8076c93c663, WITH OUR CHANGE: the patch files
+    re/os/1.74.toml core_patches names (mods/0027-elekloader/core-patches/,
+    13 patch files: fx.s, the FX send trim's L/R accumulators; lock.c, a
+    per-id early out in core_lock_by_id_in; pages.s, page_info's site on its
+    out-of-range branch; lock.c / rows.c, stock's lock-get for a stock id no
+    parameter has without the C path; looks.s, uirec's answer for a plain
+    stock id without the call; and the core trim and parameter gates, which
+    leave sites out of the audio interrupt or skip its idle work: the
+    silent-voice skip's site (no-voice-site), core_lfo_apply's site
+    (no-lfo-apply), the audio load meter (no-load-meter), the sample-layer
+    skip also for the OFF sample (sample-skip-off), the delay's and reverb's
+    sites (no-fx-sites), the sample intake's site (no-intake-site), the
+    render's exit site (no-render-out), and three exact skips in the
+    parameter pass (param-gates, a new file param.s)), applied before
+    the build;
   - the builder, linker and packer are elekloader at commit
-    2bcafa17c5ebd9a00f33b0e74d6993f37ab18266.
+    a3b106ff71632d03489a42c839b0e8076c93c663.
+
+Change notice for the elekloader files we changed (GPL-2.0 section 2(a)). The 13 patch files above change these files
+of elekloader's core-ar2 0.23 at a3b106f, and only these. Each file below was changed by trigcondition on the dates
+given, each changed file carries a "modified by trigcondition" comment line near its top (mod.json, being JSON, cannot),
+each patch file in mods/0027-elekloader/core-patches/ is the change itself with what it does and why, and the built
+core says so in its source archive (SIDECAR-PATCHES/):
+  - mods/core-ar2/fx.s: 2026-12-03 (the send trim's accumulators);
+  - mods/core-ar2/lock.c: 2026-12-03 (an early out per id, and the lock-get entry), 2026-12-04 (no mod parameter is
+    an LFO destination);
+  - mods/core-ar2/rows.c: 2026-12-03 (the lock-get paths);
+  - mods/core-ar2/pages.s and store.s: 2026-12-03 (page_info's out-of-range branch and its guard);
+  - mods/core-ar2/looks.s: 2026-12-03 (uirec's answer for a plain stock id);
+  - mods/core-ar2/load.s: 2026-12-04 (the load meter's site and the render's exit site);
+  - mods/core-ar2/sample.s: 2026-12-04 (the sample-layer skip for the OFF sample);
+  - mods/core-ar2/param.s: a new file, 2026-12-05 (the parameter pass's three skips);
+  - mods/core/render.s: 2026-12-04 (the render's exit site, the block count);
+  - mods/core-ar2/mod.json: 2026-12-03 (page_info's site), 2026-12-04 (the sites that are left out), 2026-12-05
+    (the parameter gates).
+The changed files keep elekloader's own copyright and licence, GPL-2.0-or-later; our changes to them are under the same
+licence.
 
 Their source is also in each release folder, beside the files (GPL-2.0
 section 3): for OS 1.73 elekloader-8972d70-core-ar2-src.tar.gz (mods/core and
-mods/core-ar2 at 8972d70, with elekloader's LICENSE and NOTICE), for OS 1.74
-elekloader-13fa795-core-ar2-src.tar.gz (the same at 13fa795), and in both
-elekloader-2bcafa1-src.tar.gz (all of elekloader at 2bcafa1).
+mods/core-ar2 at 8972d70, with elekloader's LICENSE and NOTICE); for OS 1.74
+elekloader-a3b106f-core-ar2-src.tar.gz (mods/core and mods/core-ar2 at
+a3b106f with our patches applied, the patch files in SIDECAR-PATCHES/, and
+elekloader's LICENSE and NOTICE), and elekloader-a3b106f-src.tar.gz (all of
+elekloader at a3b106f, unchanged).
 
 Some of our stubs are generated from C (mods/*/build.sh says how); the C file
 is the source, the generated stub.s is committed beside it.

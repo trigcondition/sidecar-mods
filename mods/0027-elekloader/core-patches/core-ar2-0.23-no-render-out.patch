@@ -1,0 +1,85 @@
+Sidecar patch on elekloader's core-ar2 0.23 (a3b106f), the core trim, second trim (one of the three files that were
+core-ar2-0.23-no-idle-sites.patch; applied in the order no-fx-sites, no-intake-site, no-render-out): the render's
+exit site in the audio interrupt is not installed, and the block count moves into core_render_in. Drop this file
+(and its entry in re/os/1.74.toml core_patches) to put the site back; the block count's move would then need a
+patch of its own (it does not depend on the site).
+
+- The render's exit site (0x401216c2, core_render_out; ev_render_out). Its only subscriber was the load meter's
+  core_load_out, gone since the trim's cut 3. Without the site the interrupt ends with stock's own
+  `movem.l -0xb4(%a6),%d0-%d7/%a0-%a5`, which is all core_render_out did with an empty list.
+- core_load_in, since cut 3 only `addq.l #1, core_block`, was the one ev_render_in handler core kept (order 0). The
+  count moves to core_render_in's first instruction (../core/render.s, which this build compiles for core-ar2 only):
+  before every handler, as order 0 was, and core_load_in is not subscribed. smooth.c and idle.c read core_block as
+  before.
+
+Nothing else in the core calls core_render_out or core_load_in (grep: the site and the subscription were the only
+uses). The Sidecar's tools/build.py refuses a mod that subscribes to ev_render_out while this file is in
+core_patches. Measured (tools/emu/skips_emu.py costsites, timing emulator, idle base): the four sites of the three
+files together -> 0 us a block.
+
+diff --git a/mods/core-ar2/load.s b/mods/core-ar2/load.s
+--- a/mods/core-ar2/load.s
++++ b/mods/core-ar2/load.s
+@@ -2,6 +2,7 @@
+ | Copyright (C) 2026 irpina, Iced-Cream and the elekloader contributors.
+ | Part of elekloader, https://github.com/elekloader/elekloader (see NOTICE).
+ | modified by trigcondition, 2026-12-04: the load meter is not kept
++| modified by trigcondition, 2026-12-04: the render's exit site is not installed
+ | core-ar2: the audio interrupt's load, for mods with work they can skip.
+ |
+ | Core subscribes to its own ev_render_in first (order 0) and ev_render_out
+@@ -22,10 +23,11 @@
+ 
+         .section .run, "ax"
+         .globl  core_load_in, core_load_out
+-| (Sidecar's core trim: only the block count. core_load_out is not
+-| subscribed, so core_audio_load stays 0, which a mod reads as "not busy".)
++| (Sidecar's core trim: neither is subscribed. core_audio_load stays 0, which
++| a mod reads as "not busy"; core_block is counted by core_render_in itself,
++| ../core/render.s, before any ev_render_in handler, as core_load_in at
++| order 0 did.)
+ core_load_in:
+-        addq.l  #1, core_block
+         rts
+ 
+ core_load_out:
+diff --git a/mods/core-ar2/mod.json b/mods/core-ar2/mod.json
+index d250c2f..2b5071a 100644
+--- a/mods/core-ar2/mod.json
++++ b/mods/core-ar2/mod.json
+@@ -6,7 +6,6 @@
+  "device": "analog-rytm-mk2", "os": "1.74",
+  "sources": ["../core/core.s", "../core/settings.s", "../core/render.s", "store.c", "store.s", "route.s", "pages.s", "load.s", "machines.c", "lock.c", "lock.s", "rows.c", "rows.s", "scenes.c", "scenes.s", "midi.c", "midi.s", "smooth.c", "routes.c", "routes.s", "finish.s", "restart.s", "steps.c", "steps.s", "moments.c", "moments.s", "seq.c", "seq.s", "payload.c", "scale.c", "screen.c", "looks.c", "looks.s", "drive.c", "drive.s", "sound.c", "sound.s", "pads.c", "voiceio.c", "view.c", "usbin.s", "idle.c", "idle.s", "sample.s", "cast.s", "fx.c", "fx.s", "submenu.s", "std.c", "stdui.s", "ui.c", "ui.s", "stdmidi.c", "stdmidi.s", "stdvoice.c", "stdvoice.s", "flags.c", "flags.s", "usbring.c", "usbring.s", "intake.c", "intake.s"],
+  "subscribe": [
+-  {"event": "ev_render_in", "fn": "core_load_in", "order": 0},
+   {"event": "ev_tick", "fn": "core_edit_tick", "order": 0},
+   {"event": "ev_tick", "fn": "core_steps_tick", "order": 1},
+   {"event": "ev_tick", "fn": "core_moments_tick", "order": 2},
+@@ -86,7 +85,6 @@
+   {"addr": "0x400db8ea", "stock": "205248780002", "op": "jmp", "target": "core_settings"},
+   {"addr": "0x4011fb6e", "stock": "203c7fffffff", "op": "jsr", "target": "core_render_in"},
+   {"addr": "0x4011fc98", "stock": "20398000ee7c", "op": "jsr", "target": "core_usb_in_site"},
+-  {"addr": "0x401216c2", "stock": "4cee3fffff4c", "op": "jsr", "target": "core_render_out"},
+   {"addr": "0x4000937c", "stock": "4fefffe848d71c1c", "op": "jmp", "target": "st_pat_save"},
+   {"addr": "0x40009146", "stock": "4fefffe048d77c1c", "op": "jmp", "target": "st_pat_load"},
+   {"addr": "0x40011ab8", "stock": "4fefffe048d70cfc", "op": "jmp", "target": "st_pat_init"},
+diff --git a/mods/core/render.s b/mods/core/render.s
+--- a/mods/core/render.s
++++ b/mods/core/render.s
+@@ -1,6 +1,7 @@
+ | SPDX-License-Identifier: GPL-2.0-or-later
+ | Copyright (C) 2026 irpina and the elekloader contributors.
+ | Part of elekloader, https://github.com/elekloader/elekloader (see NOTICE).
++| modified by trigcondition, 2026-12-04: the block count moves into core_render_in
+ | core: the audio render's hooks (ev_render_in, ev_render_out). Built with
+ | core.s by the cores whose device renders on the ColdFire: the Digitakt mk1
+ | (mods/core) and the Digitone mk1 (mods/core-dn1). From mod.json:
+@@ -15,6 +16,8 @@
+ | d0-d7/a0-a5; a6 is its frame. d1/a0/a1 are kept around the handlers.
+         .globl  core_render_in
+ core_render_in:
++        addq.l  #1, core_block          | (Sidecar's core trim, core-ar2 only:
++                                        | load.s's count, before any handler)
+         lea     -16(%sp), %sp
+         movem.l %d1/%a0-%a2, (%sp)
+         lea     ev_render_in, %a2

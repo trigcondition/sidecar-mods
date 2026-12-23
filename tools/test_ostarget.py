@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """tools/ostarget.py's map and port, without firmware: re/os/1.74.toml as committed, against the registry and sources.
+(No 1.73 table is compared: OS 1.73 is dropped on this branch. The map's own 1.73 -> 1.74 translation, the registry's
+hashes, the [[data]] entries' shape and the port itself are what is tested.)
 
     python3 tools/test_ostarget.py
 """
@@ -116,18 +118,20 @@ class MapTest(unittest.TestCase):
         self.assertEqual(pools - set(self.doc.get("pool", {})), set())
 
     def test_data_entries_agree(self):
-        """[[data]] (0.5.0): the same RAM in both OSes, each 1.74 site the map's translation of the 1.73 one (the
-        bytes themselves: tools/ostarget.py data OS, which needs the stock images)."""
-        a = {d["name"]: d for d in ostarget.load("1.73").get("data", [])}
+        """[[data]] in re/os/1.74.toml (OS 1.73 is gone on this branch, so there is no 1.73 table to compare with):
+        what remains tested is that the entries are well formed (value, size, site, at), that qperf_pos and qp_muted
+        are there, and that a 4-byte value is an address the map leaves as it is (RAM). The bytes themselves:
+        tools/ostarget.py data OS, which needs the stock images."""
         b = {d["name"]: d for d in self.doc.get("data", [])}
-        self.assertEqual(set(a), set(b))
-        self.assertIn("qperf_pos", a)
-        for n in a:
+        self.assertIn("qperf_pos", b)
+        self.assertIn("qp_muted", b)
+        for n, d in b.items():
             with self.subTest(n):
-                self.assertEqual((a[n]["value"], a[n]["size"], a[n]["at"]), (b[n]["value"], b[n]["size"], b[n]["at"]))
-                self.assertEqual(self.m.tr(a[n]["site"]), b[n]["site"])
-                if a[n]["size"] == 4:   # an address the port leaves as it is (RAM)
-                    self.assertEqual(self.m.tr(a[n]["value"]), a[n]["value"])
+                for k in ("value", "size", "site", "at"):
+                    self.assertIn(k, d)
+                if d["size"] == 4 and d.get("kind") != "code":   # an address the port leaves as it is (RAM); a
+                    # "code" entry is an instruction's bytes (lm_sw_first), not an address
+                    self.assertEqual(self.m.tr(d["value"]), d["value"])
 
     def test_port_refuses_nothing(self):
         with tempfile.TemporaryDirectory() as d:
@@ -139,6 +143,18 @@ class MapTest(unittest.TestCase):
             self.assertEqual(meta["target"], "OS1.74")
             self.assertEqual(meta["mainos_sha256"], self.doc["meta"]["mainos_sha256"])
             self.assertEqual(ostarget.tree_os(Path(d) / "t"), "1.74")
+
+    def test_os_minor_names_the_os(self):
+        # review L3: a mod built for one OS asks for it by name (os_minor, 73 or 74 from [meta] target), not by an
+        # address that differs; in its own file, so no release elemod gets a new symbol
+        import symbols
+        for tgt, minor in (("OS1.73", 73), ("OS1.74", 74)):
+            with tempfile.TemporaryDirectory() as d:
+                symbols.emit_os_minor({"meta": {"target": tgt}}, Path(d) / "o.inc")
+                self.assertIn(f".equ    os_minor, {minor}\n", (Path(d) / "o.inc").read_text())
+        with tempfile.TemporaryDirectory() as d:
+            symbols.emit_inc({"meta": {"target": "OS1.74"}}, Path(d) / "s.inc")
+            self.assertNotIn("os_minor", (Path(d) / "s.inc").read_text())
 
 
 if __name__ == "__main__":

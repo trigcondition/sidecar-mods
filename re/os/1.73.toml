@@ -150,4 +150,89 @@ value = 0x8000ed74
 size  = 4
 site  = 0x40120f54
 at    = 2
-note  = "the QUICK PERF macros muted (u32, nonzero; the active kit's + 2495 copied each block): stage G's tst.l; 0026 qp_isr's QP_MUTED (morph v2)"
+note  = "the QUICK PERF macros muted (u32, nonzero; the active kit's + 2495 copied each block): stage G's tst.l; 0026 qp_isr's QP_MUTED (scene morph)"
+
+# The cache control in the stock MAIN OS (tools/cacr_sites.py, the build guard of 0026's I-cache half lock: mods/0026-remote-ui
+# design.md "icl"): every even address whose word is MOVEC Rn,CACR (4E7B x002), INTOUCH (F428+n) or CPUSHL dc / ic / bc
+# (F468 / F4A8 / F4E8+n), by opcode class and address. movec_cacr: the start-up's own write (once per reset); cpushl_dc's run
+# of 27 at the start-up's data pushes; every other one is a word of another instruction or data by its neighbours (none ran
+# in a cold boot, the key tours or the timing runs). A word not listed here fails the build (tools/build.py).
+[cacr_sites]
+movec_cacr = [
+    0x400008e4,
+]   # 1
+intouch = [
+    0x400b9114, 0x401314e4, 0x40139e0e, 0x40157720, 0x4018f486, 0x4018f692, 0x401f2f1a, 0x401fa7c2,
+    0x40203bba, 0x40206972, 0x402083ee, 0x40210eb6, 0x40215e9e, 0x40218f96, 0x4021bbc2, 0x40221694,
+    0x40221af0, 0x4022200c, 0x40228498, 0x4022fc1a, 0x4026218a, 0x4026b942, 0x40270614, 0x40283f6a,
+    0x4028ba8c, 0x4028ea14, 0x4028f5aa,
+]   # 27
+cpushl_dc = [
+    0x40004a2a, 0x40004a32, 0x40004a44, 0x40004a4c, 0x40004a5e, 0x40004a66, 0x40004a78, 0x40004a80,
+    0x40004a94, 0x40004a9c, 0x40004aae, 0x40004ab6, 0x40004ac2, 0x40004ace, 0x40004ada, 0x40004ae6,
+    0x40004af2, 0x40004afe, 0x40004b0a, 0x40004b16, 0x40004b22, 0x40004b2e, 0x40004b3a, 0x40004b46,
+    0x40004b52, 0x40004b5e, 0x40004b6a, 0x4000815a, 0x4001f352, 0x400633c0, 0x40092480, 0x400b906e,
+    0x400db7f0, 0x400ef27a, 0x4013ac52, 0x40166ba4, 0x4019f488, 0x401e0bfa, 0x401f107c, 0x4020b91e,
+    0x40213d8a, 0x402164be, 0x40217cae, 0x402230c8, 0x40223698, 0x4022fe12, 0x40283f86, 0x4028bc08,
+    0x4028e7d0,
+]   # 49
+cpushl_ic = [
+    0x40037930, 0x4004201e, 0x40042072, 0x4004a74e, 0x4006205a, 0x400d1e60, 0x400d264a, 0x4013ac0c,
+    0x40164d58, 0x4019f4de, 0x401df886, 0x401e085a, 0x401edaaa, 0x401f19d2, 0x401f28fa, 0x401fbc62,
+    0x401fdf9e, 0x40203a76, 0x402081ce, 0x4020f35a, 0x40221402, 0x40221fd0, 0x4022d536, 0x4022f132,
+    0x40265288, 0x40283fa6, 0x4028f0f4, 0x4028f532,
+]   # 28
+cpushl_bc = [
+    0x4003dfdc, 0x4005aa64, 0x40093962, 0x400c2f1c, 0x400c477e, 0x400c4972, 0x40133156, 0x40133d4e,
+    0x40142b22, 0x40142b4c, 0x40142b56, 0x40142b62, 0x40142b6a, 0x40142b74, 0x40142d50, 0x401495a6,
+    0x401495ae, 0x4014f1a2, 0x4014f1c4, 0x40150948, 0x4015096c, 0x40150976, 0x4015097e, 0x40150cea,
+    0x40150cfc, 0x401667ce, 0x4016ceb4, 0x4019ca1e, 0x4019cb94, 0x401ed866, 0x4020243a, 0x4020247e,
+    0x40206dfa, 0x40207eca, 0x4020d09e, 0x4021712e, 0x402215d4, 0x40221a78, 0x40222ae0, 0x40223674,
+    0x402255b6, 0x40225e22, 0x4022878a, 0x4022a00a, 0x4025f720, 0x4027cbb2, 0x40283fc2, 0x4028dfb0,
+    0x4028e8d4, 0x4028eb78, 0x4028ee30,
+]   # 51
+[[data]]
+name  = "smp_table"
+value = 0x41329e70
+size  = 4
+site  = 0x4011bf38
+at    = 2
+note  = "DDR, the sample table, 16 B a slot (+0 the samples, 16-bit big-endian; +8 frames; entry 0 the OFF sample, an empty slot a copy of it): the sample player's lea; 0026's slot read (sw) SW_TAB"
+[[data]]
+name  = "smp_rows"
+value = 0x41940cd0
+size  = 4
+site  = 0x4009cc74
+at    = 2
+note  = "DDR, the project slots' +Drive rows, 16 B a slot (inode, ffffffff none; the file's hash; size in bytes; inode): the sample loader's lea; 0026's slot read (sw) SW_ROW"
+[[data]]
+name  = "fx_delay_out"
+value = 0x80007c44
+size  = 4
+site  = 0x4010eb70
+at    = 2
+note  = "SRAM, the delay's output, 64 longs (fx_reverb_out right before it): the PRE return mixer's lea; 0026's FX gate zeroes both at a close"
+[[data]]
+name  = "fx_reverb_out"
+value = 0x80007b44
+size  = 4
+site  = 0x4010eb82
+at    = 2
+note  = "SRAM, the reverb's output (and send input), 64 longs: the PRE return mixer's lea; 0026's FX gate zeroes both at a close"
+[[data]]
+name  = "fx_delay_offset"
+value = 0x8000e1c4
+size  = 4
+site  = 0x4010e5a0
+at    = 2
+note  = "SRAM, the delay's time as the pre-block's smoother leaves it (move.l %d2 to it, in fx_pre_block); 0026's FX gate ends a flush once it held still 16 blocks"
+
+# 0026's LFO 2 (mods/0026-remote-ui/design.md "lf2"): the stock LFO pass with the random helper it calls pc-relative (right
+# before it), copied from the running OS at 0026's first UI tick and run a second time a block over LFO 2's own state,
+# settings and random words. tools/lf2_clone.py checks this entry against the stock image (the length, the rts, the
+# opcode words of the 9 sites 0026 changes, the operand pairs, the hash) and writes build/lf2_clone.inc; 0026 hashes the
+# running bytes against fnv1a32 (FNV-1a 32) before it copies anything.
+[lfo2_clone]
+lo      = 0x4009e774
+len     = 876
+fnv1a32 = 0xfaeafa38

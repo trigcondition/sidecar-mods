@@ -28,13 +28,20 @@ only.
 Also the mix report for the Sidecar's through mode: F0 7D 52 54 50 <8 stems'
 pans> <route byte> F7, on a change at most 20 a second and once a second, from
 the same tick: reads only, works with the switch off.
+
+0.6.0: the USB return gain. Both stock return mixers read the host's USB
+coefficient from 0030's word (fxin_gain) instead of an immediate: stock's
+0xeb2a7c30 by default, 4x (0xaca9f0c0) after F0 7D 52 54 5B 01 F7 from USB;
+5B 00 stock, 5B 7F asks; answered 5C <on>; stock again when the port goes down.
 """
 
 [sources]
 stub = "stub.s"      # generated from fxin.c by build.sh
 
 [elek]
-subscribe = [{ event = "ev_tick", fn = "fxin_tick", order = 75 }]
+subscribe = [{ event = "ev_tick", fn = "fxin_tick", order = 75 },
+             # 0.6.0: the USB return gain (5B), before 0022's router (order 10), which takes every 0x0A.. id
+             { event = "ev_sysex_in", fn = "fxin_sysex", order = 5 }]
 
 [requires]
 shared = false

@@ -5,9 +5,11 @@ host's answers are built here from the tables the host answers with (plugins/mdk
     tools/emu/md_emu.py TAG all | TEST ...     (RYTM_EMU, RYTM_TEENSY as tools/emu/us_emu.py; base: tools/emu/us_base.sh TAG)
 """
 import json
+import math
 import os
 import re
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import us_emu as U     # noqa: E402  (Emu, check, the protocol module as U.P)
@@ -22,7 +24,6 @@ MD_TAG = 0x224D
 REC_MD = 390
 P2REC = [438, 457, 458, 459, 460, 403, 404, 405]   # page 2's shared records (0021 us_p2rec)
 KIT = 0x41255933          # kit 0's BD word 9 (P1); + 152 t a track, + 2 i a P
-TAG_KIT = 0x41255921 + 0x5a
 TAG_PROJ = 0x4076598d
 REC_PROJ = 0x40765913     # BD's project-copy record (stored format, 162 B a track): words at +0x14.. as slots
 BASE, COUNT = (0, 8, 17), (8, 9, 13)
@@ -86,7 +87,7 @@ def kit16(e, s, t=0):
 
 
 def tag_kit(e, s, t=0):
-    return int.from_bytes(e.peek(s, TAG_KIT + 152 * t, 2), "big")
+    return U.tag_at(e, s, U.snd_of(t))   # (since the core storage step core field sc_tag: live +0x77 low 6 bits, +0x7a)
 
 
 def tag_proj(e, s, t=0):
@@ -100,7 +101,7 @@ def marker(e, s, t=0):
 
 
 def tag_live(e, s, t=0):
-    return int.from_bytes(e.peek(s, U.sym("us_tag") + 2 * t, 2), "big")
+    return U.track_tag(e, s, t)   # the tag of the sound core filed for track t (was us_tag[t], the core-ar2 port)
 
 
 def rec_names(e, s, recs=None):
@@ -147,7 +148,7 @@ def t_fresh(e):
     s = e.run("fresh", t + 500, ev, save=True)
     want = DEFAULTS[0] + [0, 0, 100, 0, 0, 0, 0, 0]
     check("fresh: BD's sixteen words are FM BD's", kit16(e, s) == want, str(kit16(e, s)))
-    check("fresh: tag 0x224D in the kit, the project copy and us_tag", (tag_kit(e, s), tag_proj(e, s), tag_live(e, s)) ==
+    check("fresh: tag 0x224D in the kit, the project copy and BD's core item", (tag_kit(e, s), tag_proj(e, s), tag_live(e, s)) ==
           (MD_TAG, MD_TAG, MD_TAG), f"{tag_kit(e, s):#x} {tag_proj(e, s):#x} {tag_live(e, s):#x}")
     tr = [m for m in e.sent if len(m) > 20 and m[4] == 0x04]
     check("fresh: a trig: 04 of 43 B, voice flag 0x40, ending 44 4D F7", bool(tr) and len(tr[-1]) == 43 and tr[-1][5] & 0x78 == 0x40
@@ -312,7 +313,7 @@ def t_kit(e):
           tag_kit(e, s2) == MD_TAG and marker(e, s2), f"{e.counts.get(0x4011f6bc)} {kit16(e, s2)} {tag_kit(e, s2):#x}")
     ev4, t4 = U.sound_manager(50, True, load=False)
     s3 = e.run("kit-store", t4 + 100, ev4, snap=s2, start=e.clock + t + 800 + t3 + 800, save=True)
-    check("kit: the pool's entry 1 holds the tag", int.from_bytes(e.peek(s3, 0x41313cb5, 2), "big") == MD_TAG, e.peek(s3, 0x41313cb5, 2).hex())
+    check("kit: the pool's entry 1 holds the tag", U.tag_at(e, s3, 0x41313c47) == MD_TAG, hex(U.tag_at(e, s3, 0x41313c47)))
 
 
 def t_paste(e):
@@ -328,7 +329,7 @@ def t_paste(e):
           and kit16(e, s2, 1)[:11] == DEFAULTS[0] + [0, 0, 100], f"{e.peek(s2, 0x8000ea00, 2).hex()} {tag_kit(e, s2, 1):#x} {kit16(e, s2, 1)}")
     # the pool's entry made an older build's: tag 0, no marker, P1 in zone 3
     pool = 0x41313c47 + 0x26   # entry 1's P1 in the live pool (the kit format)
-    ed = {0x407bd331: b"\0\0", 0x41313cb5: b"\0\0", pool: bytes([40, 0, 11, 0]), pool + 2 * 14: bytes(4)}
+    ed = {0x407bd331: b"\0\0", **U.tag_zero(0x41313c47), pool: bytes([40, 0, 11, 0]), pool + 2 * 14: bytes(4)}
     s3 = e.run("paste-load2", t3 + 700, ev2, snap=s1, start=clock, save=True, extra=S.pokes(e, s1, ed))
     k = kit16(e, s3, 1)
     check("paste: an untagged pool sound on 42 stays untagged, its words as stored", e.peek(s3, 0x8000ea00, 2)[1] == 42 and tag_kit(e, s3, 1) == 0 and k[:2] == [40, 11], f"{tag_kit(e, s3, 1):#x} {k}")
@@ -403,7 +404,7 @@ def t_kitload(e):
     """A kit stored old, loaded with RELOAD: nothing converts, whenever a trig falls."""
     s, t = chosen(e, "kitload-chosen")
     w = bytes([12, 0, 11, 0, 22, 0, 33, 0, 44, 0, 55, 0, 66, 0, 77, 0])
-    ed = {KIT: w, TAG_KIT: b"\0\0", KIT + 2 * 14: bytes(4), U.sym("us_tag"): b"\0\0"}
+    ed = {KIT: w, **U.tag_zero(U.snd_of(0)), KIT + 2 * 14: bytes(4)}   # (us_tag[0] gone in the core-ar2 port: the tag is read from the sound)
     ev, t2 = U.kit_menu(50, 2)
     ev += [(t2 + 200, "press", "YES"), (t2 + 400, "press", "YES")]
     s2 = e.run("kitload-saved", t2 + 1000, ev, snap=s, start=e.clock + t, save=True, extra=S.pokes(e, s, ed))
@@ -556,7 +557,68 @@ def t_same030(e):
     check("same030: the SRC row", a["row"] == b["row"], f"{a['row']} {b['row']}")
     check("same030: the SRC screen", a["src"] == b["src"], "PNGs differ")
     check("same030: the SMPL screen", a["smp"] == b["smp"], "PNGs differ")
-    check("same030: the reports", a["tr"] == b["tr"] and bool(a["tr"]), str([(x.hex(), y.hex()) for x, y in zip(a["tr"], b["tr"]) if x != y][:2]))
+    ok, why = same_glide(a["tr"], b["tr"])
+    check("same030: the reports: 0.3.0's, a gliding word within one block of 0.3.0's (a report may leave a block later)",
+          ok, str(why or ""))
+
+
+GLIDE = 0.035   # a glide's step a block, of what is left to the target (the reports show about 3 %)
+
+
+def rep_words(m):
+    """a 0x03 report's words (7-bit pairs, high first) after its 6 header bytes"""
+    return [m[i] << 7 | m[i + 1] for i in range(6, len(m) - 1, 2)]
+
+
+def same_glide(new, rel):
+    """The reports of `new` as `rel`'s: the same count and kinds, the 0x04s and the first and last 0x03 byte for byte,
+    every header byte the same; a word that has reached rel's last value (its target) equal; a word still gliding
+    within one block's step of rel's (ceil(GLIDE x what is left) + 1). A report can leave a block later (the sender
+    busy: ext_render keeps it for the next block), and the glide has moved one block on by then; nothing else may
+    differ. -> (ok, the first difference)"""
+    if not new or len(new) != len(rel) or [len(m) for m in new] != [len(m) for m in rel]:
+        return False, ("count or lengths", len(new), len(rel))
+    r3 = [i for i, m in enumerate(rel) if m[4] == 3]
+    if [m[4] for m in new] != [m[4] for m in rel] or not r3:
+        return False, ("kinds", [m[4] for m in new][:4], [m[4] for m in rel][:4])
+    for i, (x, y) in enumerate(zip(new, rel)):
+        if x[4] != 3 or i in (r3[0], r3[-1]):
+            if x != y:
+                return False, (i, x.hex(), y.hex())
+            continue
+        if x[:6] != y[:6] or x[-1] != y[-1] or (len(x) - 7) % 2:
+            return False, (i, x.hex(), y.hex())
+        for j, (v, w, to) in enumerate(zip(rep_words(x), rep_words(y), rep_words(rel[r3[-1]]))):
+            if w == to and v != to:
+                return False, (i, j, v, w, "at its target in 0.3.0")
+            if abs(v - w) > math.ceil(GLIDE * max(abs(to - w), abs(to - v))) + 1:
+                return False, (i, j, v, w, to, "more than a block's step")
+    return True, None
+
+
+def t_samecmp(e):
+    """same030's comparison on the reports dumped from a build where one left a block later (tools/emu/fixtures/
+    same030-reports.json): it passes them; it fails a lost report, a wrong last value, a word held further back than a
+    block and a non-gliding word off by one"""
+    d = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "same030-reports.json")))
+    new, rel = ([bytes.fromhex(m) for m in d[k]] for k in ("new", "rel"))
+
+    def word(ms, i, j, f):
+        m = bytearray(ms[i])
+        v = f(rep_words(m)[j])
+        m[6 + 2 * j], m[7 + 2 * j] = v >> 7 & 0x7f, v & 0x7f
+        return ms[:i] + [bytes(m)] + ms[i + 1:]
+    lost = new[:17] + new[18:]
+    kept = lost[:-1] + [lost[-2], lost[-1]]          # (one gone, the count kept: the last but one twice)
+    cases = {"lost": lost, "lost, count kept": kept, "last value": word(new, len(new) - 1, 0, lambda v: v - 1),
+             "held back": word(new, 17, 0, lambda v: v - 40), "still word": word(new, 9, 1, lambda v: v + 1)}
+    ok, why = same_glide(new, rel)
+    held = sum(x != y for x, y in zip(new, rel))
+    print(f"    {len(new)} reports, {held} differ by bytes; the comparison: {ok} {why}")
+    check("samecmp: the dumped reports pass (a gliding word one block on from report 17)", ok and held > 0, str(why or ""))
+    bad = {k: same_glide(v, rel) for k, v in cases.items()}
+    check("samecmp: a lost report, a wrong last value, a word held back 40, a still word off by one: each fails",
+          not any(ok for ok, _ in bad.values()), str({k: w for k, (ok, w) in bad.items()}))
 
 
 def t_dspold(e):
@@ -611,7 +673,7 @@ def t_switch(e):
 
 TESTS = {"list": t_list, "fresh": t_fresh, "sound": t_sound, "labels": t_labels, "nohost": t_nohost, "stops": t_stops, "ask": t_ask,
          "plock": t_plock, "kit": t_kit, "paste": t_paste, "tracks": t_tracks, "old": t_old, "kitload": t_kitload, "convert": t_convert,
-         "hold": t_hold, "marker": t_marker, "stuck": t_stuck, "same030": t_same030, "dspold": t_dspold, "dspmix": t_dspmix, "switch": t_switch}
+         "hold": t_hold, "marker": t_marker, "stuck": t_stuck, "same030": t_same030, "samecmp": t_samecmp, "dspold": t_dspold, "dspmix": t_dspmix, "switch": t_switch}
 
 
 def main():

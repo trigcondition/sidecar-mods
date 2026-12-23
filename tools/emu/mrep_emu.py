@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sidecar_host as SH   # noqa: E402  (0.5.3: the host speaks)

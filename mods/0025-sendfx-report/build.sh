@@ -3,7 +3,11 @@
 # P_MAXB is read by the assembler (the build's param maxb).
 set -e
 cd "$(dirname "$0")"
-m68k-elf-gcc -mcpu=5475 -msoft-float -Os -ffreestanding -fno-builtin -fomit-frame-pointer -fno-tree-loop-distribute-patterns -S sfx.c -o sfx.s.tmp
+# the flags that turn off a pass with known wrong code on m68k, where the compiler has them (fold-mem-offsets,
+# late-combine-instructions): tools/m68k_probed_cflags.sh
+export M68K_GCC="${M68K_GCC:-m68k-elf-gcc}"   # one compiler for the probe and the compile
+PROBED=$(../../tools/m68k_probed_cflags.sh)
+"$M68K_GCC" -mcpu=5475 -msoft-float -Os -ffreestanding -fno-builtin -fomit-frame-pointer $PROBED -fno-tree-loop-distribute-patterns -S sfx.c -o sfx.s.tmp
 {
   echo "| Mod 0025 - Sidecar send FX reporter: sound index 0 per track and FX words 0/29/38..41 as host-link SysEx 0x20."
   echo "| GENERATED from sfx.c by build.sh (m68k-elf-gcc -mcpu=5475 -Os); edit sfx.c."

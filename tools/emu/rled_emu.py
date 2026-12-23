@@ -18,12 +18,15 @@ import re
 import shutil
 import subprocess
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EMU = os.environ.get("RYTM_EMU", "../rytm-emu")
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ostarget  # noqa: E402  the tree's OS (1.73, or a port's: tools/ostarget.py)
+import linkreset  # noqa: E402
 STOCK = str(ostarget.info()["stock_path"])
 # the stock base's files in rytm-emu: 1.73's as always, another OS's beside them
 STOCK_BASE = "rled_stock" + ("" if ostarget.tree_os() == "1.73" else "_os" + ostarget.tree_os())
@@ -70,6 +73,7 @@ class Emu:
         self.tmp = tempfile.mkdtemp()
         self.alive = os.path.join(self.tmp, "alive.syx")
         open(self.alive, "wb").write(bytes.fromhex(sx(0x3C)))
+        self.late = {}   # a snapshot saved by a run rerun after a harness link reset: its clock is that much later (M)
 
     def sym(self, name):
         return self.syms["rytm-0026-remote-ui:" + name]
@@ -77,7 +81,7 @@ class Emu:
     def run(self, name, length, events=(), alive=(0, None), fw=None, snap=None, clock=None, card=None, extra=()):
         """events: (at, 'press', KEY[:hold M]) / (at, 'sx', HEX). alive: keepalives every 20 M from .. to (None: the
         end; () none). -> dict(msgs, snap, oled)."""
-        start = self.clock if clock is None else clock
+        start = (self.clock if clock is None else clock) + self.late.get(snap, 0)
         end_snap = os.path.join(self.out, f"rled_{name}.snap")
         cmd = ["./target/release/dtboot", fw or self.fw, "--load", snap or self.snap, "--card", card or self.card,
                "--instr", f"{length}M", "--every", f"{length}M", "--usb-host", "--usb-midi-real", "--save", end_snap]
@@ -93,15 +97,21 @@ class Emu:
                 cmd += ["--usb-midi", f"{val}@{start + at}M"]
             elif kind == "turn":   # 1041: "ENC:DELTA" three times, 4 M (20 ms) apart
                 cmd += ["--turn", f"{val}@{start + at}Mx3/4M"]
-        cmd += list(extra)   # fk: e.g. --usb-host-gone A:B (absolute M)
+        cmd += list(extra) + linkreset.count_args()   # fk: e.g. --usb-host-gone A:B (absolute M)
         out = os.path.join(self.tmp, f"{name}.usb")
         env = dict(os.environ, DTEMU_STRICT="1", DTBOOT_USB_OUT=out, DTBOOT_OLED="1")
-        r = subprocess.run(cmd, cwd=EMU, env=env, capture_output=True, text=True)
-        log = r.stdout + r.stderr
-        open(os.path.join(self.out, f"rled_{name}.dt.txt"), "w").write(log)
-        bad = r.returncode != 0 or "FAULT" in log or "strict:" in log
+        rc = [0]
+
+        def go(c):
+            r = subprocess.run(c, cwd=EMU, env=env, capture_output=True, text=True)
+            rc[0] = r.returncode
+            open(os.path.join(self.out, f"rled_{name}.dt.txt"), "w").write(r.stdout + r.stderr)
+            return r.stdout + r.stderr, open(out, "rb").read() if os.path.exists(out) else b""
+        log, moved = linkreset.guard(name, cmd, go, EMU, self.syms.get("rytm-0026-remote-ui:st"), check)   # a link reset at the restore: rerun from a cut later (linkreset.py)
+        self.late[end_snap] = self.late.get(snap, 0) + moved
+        bad = rc[0] != 0 or "FAULT" in log or "strict:" in log
         check(f"{name}: dtboot ran clean (strict, no fault)", not bad,
-              "" if not bad else str(re.findall(r".*(?:FAULT|strict:).*", log)[:3] or f"rc {r.returncode}"))
+              "" if not bad else str(re.findall(r".*(?:FAULT|strict:).*", log)[:3] or f"rc {rc[0]}"))
         raw = open(out, "rb").read() if os.path.exists(out) else b""
         i = log.rfind("panel MCU OLED")
         return dict(msgs=[m.group(0) for m in re.finditer(rb"\xf0[^\xf0\xf7]*\xf7", raw)], snap=end_snap,
@@ -116,6 +126,10 @@ class Emu:
             if m:
                 b += bytes.fromhex(m.group(1).replace(" ", ""))
         return bytes(b[:n])
+
+    def st_sym(self, res, name):
+        """a static 32-bit word of 0026 by its symbol"""
+        return int.from_bytes(self.peek(res, self.sym(name), 4), "big")
 
     def st(self, res, field):
         return int.from_bytes(self.peek(res, self.sym("st") + OFF[field], 4), "big")
@@ -408,15 +422,29 @@ def t_upstock(e):
                   (sorted(dm ^ ds)[:6], vals[:4]))
 
 
+def timing_bytes(a, b):
+    """the memory bytes (item, offset) that differ between two states of one gesture (a timing-control pair)"""
+    return {(x, i) for x in a if x.startswith("mem") for i in range(len(a[x])) if a[x][i] != b[x][i]}
+
+
 def t_upamp(e):
     """1047: UP + AMP is the Sidecar's now, so everything around it stays stock's: on the main screen and in GRID REC,
     AMP alone, TRK held + AMP, UP tapped (10 ms, released) then AMP, and a held trig (T1) + AMP change on rui1047
     what they change on stock 1.73 (deltas against the same run without the gesture, as upstock). That UP held + AMP is
-    free on stock is stockupkeys' (UPKEYS=AMP)."""
+    free on stock is stockupkeys' (UPKEYS=AMP).
+    Timing control (as the null tests'): these are exact comparisons of free-running RAM too, and a change of a few
+    cycles in the UI task's timing can move a free-running or time-stamp byte in one run and not the other (seen on x36c /
+    x36f). Where the delta differs from stock's, the mod's two runs are repeated with 0030's FX-in switch poked on (audio
+    interrupt work, nothing else); a memory byte that differs between a run and its timing-control twin is timing's and
+    excused, byte by byte. A byte the gesture writes the same way in both twins (a real write) is never excused."""
     kw = stock_kw(e)
+    fxin = open(os.path.join(ROOT, "mods", "0030-fx-in", "fxin.c")).read()
+    burn = ["--poke", "%x=46584931" % int(re.search(r"#define FXIN_WORD\s+\(\*\(volatile uint32_t \*\)(0x[0-9a-fA-F]+)u?\)",
+                                                     fxin).group(1), 16)]
     for ctx, pre in (("main", []), ("grid", [(10, "press", "RECORD")])):
         nm = stock_state(e, e.run(f"upa-{ctx}-none", 300, pre))
         ns = stock_state(e, e.run(f"upa-{ctx}-none-stock", 300, pre, **kw))
+        nmb = None
         for name, ev in (("AMP", [(50, "press", "AMP")]), ("TRK+AMP", [(30, "press", "TRK:60"), (50, "press", "AMP")]),
                          ("UPtap+AMP", [(30, "press", "UP:10"), (80, "press", "AMP")]),
                          ("T1+AMP", [(30, "press", "T1:100"), (50, "press", "AMP")])):
@@ -425,8 +453,26 @@ def t_upamp(e):
             dm = {x for x in bm if bm[x] != nm[x]}
             ds = {x for x in bs if bs[x] != ns[x]}
             vals = [x for x in dm & ds if x.startswith("mem") and bm[x] != bs[x]]
-            check(f"upamp {ctx}: {name} changes on rui1047 what it changes on stock", dm == ds and not vals,
-                  (sorted(dm ^ ds)[:6], vals[:4]))
+            odd, excused = sorted(dm ^ ds), []
+            if odd or vals:
+                if nmb is None:
+                    nmb = stock_state(e, e.run(f"upa-{ctx}-none-tc", 300, pre, extra=burn))
+                bmb = stock_state(e, e.run(f"upa-{ctx}-{name}-tc", 300, pre + ev, extra=burn))
+                tb = timing_bytes(bm, bmb) | timing_bytes(nm, nmb)
+                left = []
+                for x in sorted(set(odd) | set(vals)):
+                    if not x.startswith("mem"):
+                        left.append(x)
+                        continue
+                    bad = [i for i in range(len(bm[x])) if (x, i) not in tb and
+                           ((bm[x][i] != nm[x][i]) != (bs[x][i] != ns[x][i]) or
+                            (bm[x][i] != nm[x][i] and bm[x][i] != bs[x][i]))]
+                    (left if bad else excused).append(x if not bad else (x, bad[:6]))
+                odd, vals = left, []
+                if excused:
+                    print(f"    upamp {ctx} {name}: timing's (moved by the timing control, excused byte by byte): {excused}")
+            check(f"upamp {ctx}: {name} changes on rui1047 what it changes on stock", not odd and not vals,
+                  (odd[:6], vals[:4]))
 
 
 UPKEYS = ["TRIG", "SRC", "SMPL", "FLTR", "AMP", "LFO", "FX", "YES", "NO", "RECORD", "PLAY", "STOP", "PAGE",
@@ -882,7 +928,7 @@ def t_uplr(e):
             if ctx == "main" and k == "RIGHT":
                 hs = [m for m in r["msgs"] + n["msgs"] if m[4] == 0x35]
                 check("uplr: a hello in the runs carries caps2 (its 4th byte) bit 0", bool(hs) and all(
-                      len(m) == 11 and m[9] & 1 for m in hs), [m.hex() for m in hs])
+                      len(m) in (11, 13) and m[9] & 1 for m in hs), [m.hex() for m in hs])
     for name, ev in (("gridtrig", [(10, "press", "RECORD"), (150, "press", "T1:200"), up, (220, "press", "RIGHT")]),
                      ("menu", [(10, "press", "GLOBAL"), up, (220, "press", "RIGHT")]),
                      ("trk", [(190, "press", "TRK:60"), up, (220, "press", "RIGHT")]),
@@ -919,7 +965,7 @@ def t_uplrclaim(e):
     """fk2 (review M2): the claim 4A 7E <flags>. A short one (4A 7E, no flags) counts rx_bad and leaves the claim as it
     was; a longer one (4A 7E 1 5) is taken by its first byte (L4: room for later claim bytes), no rx_bad; flags with bit
     0 clear and the other bits set (7E) drop the claim, all bits (7F) set it; the host's release 4A 7E 0 drops it. The USB port's drop clears the claim: after
-    the host comes back (a hello again, 11 bytes, caps2 bit 0) UP + RIGHT is no request until the host claims again."""
+    the host comes back (a hello again, 11 bytes or 13 with the slot read's room, caps2 bit 0) UP + RIGHT is no request until the host claims again."""
     def pages(r):
         return [m[7] for m in r["msgs"] if m[4:7] == b"\x49\x01\x01" and len(m) == 9]
 
@@ -945,9 +991,9 @@ def t_uplrclaim(e):
         r = e.run(f"uplrc-{name}", 560, ev, extra=gone)
         hs = [m for m in r["msgs"] if m[4] == 0x35]
         print(f"  {name}: 49 1 1 {pages(r)}, hellos {[m.hex() for m in hs]}")
-        check(f"uplrclaim {name}: the port dropped after the claim, a hello again (11 bytes, caps2 bit 0); UP + RIGHT: 49 1 1 "
+        check(f"uplrclaim {name}: the port dropped after the claim, a hello again (11 or 13 bytes, caps2 bit 0); UP + RIGHT: 49 1 1 "
               f"{want}" + (" (claimed again)" if want else " (the drop cleared the claim)"),
-              pages(r) == want and bool(hs) and all(len(m) == 11 and m[9] & 1 for m in hs), (pages(r), [m.hex() for m in hs]))
+              pages(r) == want and bool(hs) and all(len(m) in (11, 13) and m[9] & 1 for m in hs), (pages(r), [m.hex() for m in hs]))
 
 
 STOCK_ARROW_CTX = (("src", [(10, "press", "SRC")]), ("fltr", [(10, "press", "FLTR")]), ("amp", [(10, "press", "AMP")]),
@@ -988,8 +1034,154 @@ def t_stockuparrows(e):
             print(f"  {ctx:8s} {table[(ctx, 'LEFT')]:8s} {table[(ctx, 'RIGHT')]:8s}")
 
 
+def shown(slots, sel):
+    """{led: the palette index it shows} (its slot by the selector of its group of four)"""
+    g = [int(x, 16) if x else None for x in re.findall(r"Some\((\w\w)\)|None", sel)]
+    return {i: s[g[i >> 2] >> 2 * (i & 3) & 3] for i, s in slots.items() if i >> 2 < len(g) and g[i >> 2] is not None}
+
+
+SEQHOST = [(105, "sx", sx(0x2E, 1, 0, 0)), (160, "sx", sx(0x2F, 0x2F, 0x2B, 0x2B, 0x2B)), (160, "sx", leds([BLUE] * 16))]
+
+
+def t_pick(e):
+    """Stock's own selections on the trig keys while the host's steps are on them (BD a poly track, GRID REC, the host's 34
+    and 2F): the pattern selection (a BANK key held, or tapped: its menu for ~3.5 s), SCALE, the TRIG MUTE / ACCENT / SWING /
+    SLIDE menus (FUNC + BANK_E..H), QPER held, the sound browser - the stock views that light T1..T16 themselves [measured].
+    While one is open T1..T16, the page LEDs and TRIG show what the run without the host shows; the host's colours are back
+    when it goes. T3 under a held or tapped BANK_A picks A03 and is no key of the host's (2F of the owner's list,
+    2026-12-22: the LEDs stayed on the host's steps). The page closed and open."""
+    grid = [(10, "press", "RECORD")]
+    opened = [(130, "sx", sx(0x3A, 0, 1)), (140, "sx", mask_trigs())]
+    ids = list(range(16)) + [38, 64, 65, 66, 67]
+    F = lambda k: [(250, "press", "FUNC:60"), (265, "press", k)]   # noqa: E731
+    gest = {"BANK_A held": [(250, "press", "BANK_A:400")], "BANK_B tapped": [(250, "press", "BANK_B:30")],
+            "SCALE": F("PAGE"), "TRIG MUTE": F("BANK_E"), "ACCENT": F("BANK_F"), "SWING": F("BANK_G"), "SLIDE": F("BANK_H"),
+            "QPER held": [(250, "press", "QPER:400")], "SOUND BROWSER": F("PUSH_LEVEL")}
+    for name, g in gest.items():
+        c = shown(*e.panel(e.run(f"pick-{name}-ctl", 420, grid + g))[:2])
+        for pg, o in (("", []), (", page open", opened)):
+            a = shown(*e.panel(e.run(f"pick-{name}{pg}", 420, grid + o + SEQHOST + g))[:2])
+            bad = [(i, a.get(i), c.get(i)) for i in ids if a.get(i) != c.get(i)]
+            check(f"pick {name}{pg}: T1..T16, the page LEDs and TRIG are stock's", not bad, bad[:4])
+    # PAGE and TRIG are the view's too, the page closed and open (review: PAGE stepped the host's page behind SCALE), and a trig
+    # pressed 10 ms after the BANK key or the menu (before the next tick) is its pick already
+    fast = {"BANK_A, T3 at once": [(250, "press", "BANK_A:100"), (252, "press", "T3:30")],
+            "SCALE, T3 at once": [(250, "press", "FUNC:60"), (265, "press", "PAGE:8"), (275, "press", "T3:30")]}
+    keyed = {f"{n}, {k}": g + [(350, "press", f"{k}:30")] for n, g in gest.items() if n in
+             ("SCALE", "TRIG MUTE", "ACCENT", "SWING", "SLIDE") for k in ("PAGE", "TRIG")}
+    for name, g in {**keyed, **fast}.items():
+        rc = e.run(f"pick-{name}-ctl", 430, grid + g)
+        c = shown(*e.panel(rc)[:2])
+        for pg, o in (("", []), (", page open", opened)):
+            r = e.run(f"pick-{name}{pg}", 430, grid + o + SEQHOST + g)
+            a = shown(*e.panel(r)[:2])
+            bad = [(i, a.get(i), c.get(i)) for i in ids if a.get(i) != c.get(i)]
+            kk = [k for k in keys(r["msgs"]) if k[0] != 0x80]
+            same = r["oled"] == rc["oled"] or "at once" in name
+            check(f"pick {name}{pg}: stock's (LEDs, screen), no key to the host", not kk and same and
+                  ("at once" in name or not bad), (kk, same, bad[:3]))
+            if "BANK_A" in name:
+                check(f"pick {name}{pg}: A03 picked", e.peek(r, 0x405C8D04, 1) == b"\2", e.peek(r, 0x405C8D04, 1))
+    for name, g, n in (("BANK_A held", [(250, "press", "BANK_A:60")], 420), ("BANK_B tapped", [(250, "press", "BANK_B:30")], 1200),
+                       ("BANK_A held + T3", [(250, "press", "BANK_A:150"), (300, "press", "T3:30")], 1200),
+                       ("BANK_A tapped, T3", [(250, "press", "BANK_A:30"), (320, "press", "T3:30")], 600)):
+        n = 1200 if "held" in name else n
+        r = e.run(f"pick-{name}-back", n, grid + SEQHOST + g)
+        a = shown(*e.panel(r)[:2])
+        check(f"pick {name}: then the host's colours again", all(a[i] == BLUE for i in [*range(16), 38]) and
+              [a[i] for i in range(64, 68)] == [15, 4, 4, 4], [a[i] for i in ids])
+        if "T3" in name:
+            check(f"pick {name}: A03 picked, no key to the host", e.peek(r, 0x405C8D04, 1) == b"\2" and keys(r["msgs"]) == [],
+                  (e.peek(r, 0x405C8D04, 1), keys(r["msgs"])))
+
+
+def t_pgleds(e):
+    """The host's 2F on the Rytm's PATTERN PAGE LEDs 64..67 (1:4 .. 4:4) in stock's reds of GRID REC - the page viewed (a
+    full colour) 0F, the page playing (white) 04 and off by turns while the transport runs, the rest 04, off 0 - and TRIG's
+    LED 38 the host's blue; the LFO / AMP / FLTR / SMPL keys' (43..40, 1032's) stock's at all times: no byte for them from the
+    host. Stock itself (64 steps, no host): the viewed page 0F, the others 04, PAGE steps 64 -> 67 [the same colours]."""
+    grid = [(10, "press", "RECORD")]
+    a0 = (0x407DD8E3 + 85683) & ~3   # A01: 64 steps, one length for all tracks (+85683 a word, +85689 the scale mode)
+    w = bytearray(e.peek(dict(snap=e.snap, fw=e.fw), a0, 12))
+    o = 0x407DD8E3 + 85683 - a0
+    w[o:o + 7] = bytes([0, 64, 0, 64, 0, 0, 0])
+    pk = [x for i in range(0, 12, 4) for x in ("--poke", f"{a0 + i:x}={w[i:i + 4].hex()}")]
+    for k in range(4):
+        a = shown(*e.panel(e.run(f"pgl-stock{k}", 120 + 60 * k, grid + [(60 + 60 * i, "press", "PAGE") for i in range(k)],
+                                 extra=pk))[:2])
+        check(f"pgleds stock, page {k + 1} viewed: 0F on LED {64 + k}, 04 on the others",
+              [a[64 + i] for i in range(4)] == [15 if i == k else 4 for i in range(4)], [a[64 + i] for i in range(4)])
+    c = shown(*e.panel(e.run("pgl-ctl", 420, grid))[:2])
+    a = shown(*e.panel(e.run("pgl-host", 420, grid + SEQHOST))[:2])
+    check("pgleds: page 1 viewed 0F, 2..4 04, TRIG blue", [a[i] for i in (64, 65, 66, 67, 38)] == [15, 4, 4, 4, BLUE],
+          [a[i] for i in (64, 65, 66, 67, 38)])
+    check("pgleds: LFO AMP FLTR SMPL and SRC stock's", [a[i] for i in range(39, 44)] == [c[i] for i in range(39, 44)],
+          [a[i] for i in range(39, 44)])
+    ev = grid + SEQHOST[:1] + [(160, "sx", leds([BLUE] * 16)), (160, "sx", sx(0x2F, 0x2B, 0x2F, 0x6F, 0))]
+    a = shown(*e.panel(e.run("pgl-view2", 420, ev))[:2])
+    check("pgleds: page 2 viewed, 3 white stopped, 4 off: 04 0F 04 00", [a[i] for i in range(64, 68)] == [4, 15, 4, 0],
+          [a[i] for i in range(64, 68)])
+    got = [shown(*e.panel(e.run(f"pgl-play{t}", t, ev + [(250, "press", "PLAY")]))[:2]) for t in range(500, 600, 12)]
+    check("pgleds: playing, the white page 04 and off by turns, the others as they are",
+          {g[66] for g in got} == {0, 4} and all((g[64], g[65], g[67]) == (4, 15, 0) for g in got), [g[66] for g in got])
+    a = shown(*e.panel(e.run("pgl-7f", 420, grid + SEQHOST + [(300, "sx", sx(0x2F, 127, 127, 127, 127))]))[:2])
+    check("pgleds: 2F 7F: the page LEDs and TRIG stock's", [a[i] for i in (*range(64, 68), 38)] ==
+          [c[i] for i in (*range(64, 68), 38)], [a[i] for i in (*range(64, 68), 38)])
+
+
+def t_pgback(e):
+    """The host's page LEDs (2F: LEDs 64..67, until 0.6.0 43..40), TRIG's (38) and trig LEDs (34) while a
+    poly track is the selected one in GRID REC, and the hand-back when the track changes (the tester's report on the
+    0.6.x line: after a poly track -> a non-poly track the SMPL / FLTR / AMP keys stayed lit on a normal SYNTH page
+    until any key made stock repaint them). Nothing in rytm-emu loses UART bytes, so the hand-back's end state is stock's
+    in every flow modelled here (also on the base); what the hand-back must do besides is what the 1051 fix did for the
+    trig LEDs: say it again PG_AGAIN ticks later (and write stock's selector bytes of their groups), so a hand-back lost
+    to the UART's queue at the busiest moment (every track change makes stock repaint the panel) ends with what stock
+    last sent. Checks, for the SD pad, TRK + SD and the host's page open then closed: LEDs 0..15, 38..43 and 64..67 equal the run
+    without the host's paints (slots and selectors); one second pass; none after a track that never was the host's; the
+    reverse (non-poly -> poly: the host's paints come back after the select and the second pass does not blank them)."""
+    pgc = [0x2F, 0x2B, 0x2B, 0x2B]
+    host = [(105, "sx", sx(0x2E, 1, 0, 0)), (160, "sx", sx(0x2F, *pgc)), (160, "sx", leds(COLS))]
+    opened = [(130, "sx", sx(0x3A, 0, 1))]
+    again = "rytm-0026-remote-ui:pg_agains" in e.syms
+
+    def agains(r):
+        return e.st_sym(r, "pg_agains") if again else -1
+    grid = [(10, "press", "RECORD")]
+    for name, sel, close in (("SD", [(250, "press", "SD")], []),
+                             ("TRK+SD", [(250, "press", "TRK:30"), (262, "press", "SD")], []),
+                             ("SD, page open, host closes", [(250, "press", "SD")], [(270, "sx", sx(0x3A, 0, 0))])):
+        ev = grid + (opened if close else []) + host + sel + close
+        a = e.run(f"pgb-{name}", 480, ev)
+        c = e.run(f"pgb-{name}-ctl", 480, grid + sel)
+        s, sl, _ = e.panel(a)
+        cs, csl, _ = e.panel(c)
+        diff = [i for i in [*range(16), *range(38, 44), *range(64, 68)] if s[i] != cs.get(i)]
+        check(f"pgback {name}: the trig and PAGE LEDs are stock's again (slots as the run without the host's paints)",
+              not diff, [(i, s[i], cs.get(i)) for i in diff[:4]])
+        check(f"pgback {name}: and the selectors", sl == csl)
+        check(f"pgback {name}: the hand-back said once more after PG_AGAIN ticks (pg_agains 1)", agains(a) == 1, agains(a))
+    # a track that never was the host's: no hand-back at all, so no second pass
+    n = e.run("pgb-none", 480, grid + [(250, "press", "SD")])
+    check("pgback: no host paints -> no second pass", agains(n) == (0 if again else -1), agains(n))
+    # the reverse: SD (non-poly) -> BD (poly): the host paints again after the select, the second pass leaves them
+    rev = grid + host + [(250, "press", "SD"), (330, "press", "BD"), (345, "sx", sx(0x2F, *pgc)), (345, "sx", leds(COLS))]
+    r = e.run("pgb-rev", 560, rev)
+    s, _, _ = e.panel(r)
+    ours = lambda s: [s[i] for i in (64, 65, 66, 67, 38)] == [[c] * 4 for c in (15, 4, 4, 4, BLUE)]   # noqa: E731
+    check("pgback reverse: back on the poly track the host's page LEDs are on 64..67, TRIG's blue, its trig colours on T1..T16",
+          ours(s) and all(s[i] == [COLS[i]] * 4 for i in range(16)), [s[i] for i in (64, 65, 66, 67, 38, 0)])
+    check("pgback reverse: one second pass (the first hand-back's), none for the second selection", agains(r) == 1, agains(r))
+    # the host takes the LEDs again between the first and the second pass (BD selected 12 M after SD): its colours survive
+    q = e.run("pgb-retake", 560, grid + host + [(250, "press", "SD"), (262, "press", "BD"), (285, "sx", sx(0x2F, *pgc)),
+                                                (285, "sx", leds(COLS))])
+    s, _, _ = e.panel(q)
+    check("pgback retake: the host's page LEDs and TRIG's survive the second pass", ours(s),
+          [s[i] for i in (64, 65, 66, 67, 38)])
+
+
 TESTS = dict(levelhdr=t_levelhdr, stocktrktrig=t_stocktrktrig, stocktrkfx=t_stocktrkfx, stockyes=t_stockyes, stockup=t_stockup, stockupkeys=t_stockupkeys, stocktrigup=t_stocktrigup, upstock=t_upstock, upamp=t_upamp, kit=t_kit, hostclose=t_hostclose, stockcombo=t_stockcombo, combo=t_combo, leds=t_leds, ledexit=t_ledexit, bad=t_bad, trigs=t_trigs, trkled=t_trkled, upmap=t_upmap, menustock=t_menustock, upmappage=t_upmappage,
-             stocklockpush=t_stocklockpush, upmaplist=t_upmaplist, upmapmenu=t_upmapmenu, upt14=t_upt14, uplr=t_uplr, uplrclaim=t_uplrclaim, stockuparrows=t_stockuparrows)
+             stocklockpush=t_stocklockpush, upmaplist=t_upmaplist, upmapmenu=t_upmapmenu, upt14=t_upt14, uplr=t_uplr, uplrclaim=t_uplrclaim, stockuparrows=t_stockuparrows, pgback=t_pgback, pick=t_pick, pgleds=t_pgleds)
 
 
 def main():

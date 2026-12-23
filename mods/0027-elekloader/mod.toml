@@ -11,6 +11,9 @@ excludes_params = ["0022-looper:keys"]
 # re-only | built | hardware-verified | retracted
 status  = "built"
 
+# its own code (stub.s: core's exact skips on at boot, design.md) is linked into the area with the bundle
+area    = "elek"
+
 summary = """
 Builds the image through elekloader (vendor/elekloader, GPL-2.0-or-later, pinned): build.py
 applies every other mod's caves, detours and patches as before, then hands the result to
@@ -18,12 +21,18 @@ elekloader as one format-2 mod (each changed run a site with its stock bytes) to
 the code of the mods marked area = "elek", and elekloader links that code into
 0x47BE0000-0x47C00000, appends its core-ar2 boot copier and repacks. core-ar2 0.1 itself
 is hardware-verified by elekloader (Rytm 1.73, 2026-10-11); this combination is emulator
-only. design.md.
+only. Its own code (stub.s) turns core-ar2's three exact skips on at boot: the sample
+layer's, the UI's cast memo and the FX send trim (design.md sections 18 and 20).
 """
 
 # elekloader core this mod pulls in (vendor/elekloader/mods/<core>), and its expected id
 [elek]
 core = "core-ar2"
+# core's std_boot table (core_boot_init's last call, before the OS starts): the three exact skips on (stub.s)
+subscribe = [{ event = "std_boot", fn = "ek_skips_boot", order = 50 }]
+
+[sources]
+stub = "stub.s"
 
 [requires]
 shared = false

@@ -1,65 +1,40 @@
-/* Mod 0023 - the Teensy's SD card as a folder TEENSY in the Rytm's own file
- * browser (design.md). Milestone 1: the hooks, with a fixed test listing.
- *
- * The browser fills a folder through readdir(dir handle, record) and asks node
- * functions about each entry's id [measured, OS 1.73; design.md]. Teensy ids
- * are 0x7E000000 | kind << 23 | folder << 12 | entry (kind 1: a file); folder
- * 0 is TEENSY itself. Four functions are wrapped:
- *   readdir  0x4007c048  Teensy folders served here; after the +Drive root's
- *                        last entry, one more: TEENSY
- *   resolve  0x40080498  Teensy ids -> a fake node (bit 0 of byte 0: folder),
- *                        outside the node cache, which release ignores
- *   exists   0x40080766  Teensy ids exist
- *   size     0x400808a4, 0x4008084a  Teensy files: their size
+/* Mod 0023 - the Sidecar's SD card as a folder SIDECAR in the Rytm's own file
+ * browser (design.md), through core-ar2's mod folders (analog-rytm-mk2/drive.h,
+ * core 0.15+): mod.toml contributes td_folder to core_drive_folders, and core
+ * owns every stock filesystem site this needs - readdir, the node calls, the
+ * guards that keep the folder read-only, LOAD TO PROJ's file reference and the
+ * load. This file keeps the listings (asked for over SysEx, cached) and answers
+ * core's four calls from the cache; it never waits.
+ *   list(folder)        the cached count, or -1 (the ask goes out)
+ *   entry(folder, i, e) entry i of the cached listing
+ *   parent(folder)      the cached listing's parent
+ *   load(folder, i)     LOAD TO PROJ: 10 <project>, 0F <folder> <file> (the pool)
  * Nothing here writes to the card.
  */
 #include <stdint.h>
+#include <analog-rytm-mk2/drive.h>   /* core-ar2's SDK (build.sh: -I the pinned elekloader's sdk/include) */
 
 #define TD __attribute__((section(".td")))
 #define TDD __attribute__((section(".tdd")))   /* constant data */
-#define TDS __attribute__((section(".tds")))   /* the fake nodes, the cache (written) */
-#define TD2 __attribute__((section(".td2"), noinline))   /* the Teensy side: ask, wait, 0E */
-#define TDN __attribute__((section(".tdn")))   /* the two fake nodes (written) */
+#define TDS __attribute__((section(".tds")))   /* the cache (written) */
+#define TD2 __attribute__((section(".td2"), noinline))   /* the Sidecar side: ask, 0E */
 
-#define TID 0x7E000000u
-#define IS_TID(id) (((uint32_t)(id) & 0xFF000000u) == TID)
-#define FILE_BIT 0x00800000u
-#define ROOT_ID 2u                    /* the +Drive root's id [measured] */
-#define DONE_MARK 0x7E7E7E7Eu         /* dir handle +12: TEENSY already given */
-
-struct dirh { uint32_t id, block, offset, index; };
-struct rec {                          /* the browser's entry record [measured] */
-  uint32_t id;
-  uint16_t type;                      /* 1 folder, 0 file */
-  uint16_t pad;
-  uint32_t parent, pos0, pos1;
-  char name[256];
-};
-/* A node, full size [review, 2026-10-08]: the filesystem reads past the first
-   16 bytes (+16, the extent count at +30), so the fake ones are 128 zeroed bytes
-   rather than whatever follows them. */
-struct node { uint8_t b0, b1; uint16_t pad; uint32_t f4, f8, f12; uint8_t rest[112]; };
-
-/* The Teensy's listings (milestone 2). The browser fills a folder in one go
- * (readdir until the end, in the UI task); the first readdir of a Teensy folder
- * asks the Teensy for it and sleeps in 10 ms steps (sleep_us, 0x40098c18: a
- * DMA-timer wait that blocks only the calling task, measured in rytm-emu) until
- * the answer is complete, at most ~400 ms. One folder is cached at a time, up
- * to kCap entries, in a buffer from the firmware's allocator (0x400829d4).
- *   Rytm -> Teensy  F0 7D 52 54 0D <folder hi> <lo> F7
- *   Teensy -> Rytm  F0 7D 52 54 0E <folder hi lo> <parent hi lo> <first hi lo>
- *                   <total hi lo> { <kind> <id hi lo> <size 4 x 7 bits, high
- *                   first> <name length> <name> } F7
+/* The Sidecar's listings. Core reads a folder in one go (the browser's fill, UI task) and must not wait: the first
+ * read of a folder not in the cache sends 0D and answers -1 (empty); when the 0E listing is complete, td_sysex
+ * (MIDI task) calls core_drive_refill and core reads the folder again at the browser's next UI tick. One folder is
+ * cached at a time, up to kCap entries, in a buffer from the firmware's allocator (0x400829d4).
+ *   Rytm -> Sidecar  F0 7D 52 54 0D <folder hi> <lo> F7
+ *   Sidecar -> Rytm  F0 7D 52 54 0E <folder hi lo> <parent hi lo> <first hi lo>
+ *                    <total hi lo> { <kind> <id hi lo> <size 4 x 7 bits, high
+ *                    first> <name length> <name> } F7
  * kind 1: a subfolder (id: its folder number), 0: a file (id: its position).
- * Teensy folder numbers are the Teensy index's (0: /Samples = TEENSY). The
- * Teensy's SysEx reaches 0e_handler through 0022's router, which calls the
- * hook in the mailbox at 0x401b9a74 (magic 'TDRV') when it is there. The mailbox
- * is 12 B since 2026-10-10: magic, td_hook (0E listings, 14 pool tables; MIDI
- * task) and td_pool_tab (0021's pool knobs read the project's pool table through
- * it, UI task; 0021 reads the third word only after the magic, and both are built
- * from one tree). */
+ * Folder numbers are the Sidecar index's (0: /Samples = SIDECAR). The SysEx
+ * reaches td_sysex through 0022's router, which calls the hook in the mailbox at
+ * 0x401b9a74 (magic 'TDRV', registry patches) when it is there. The mailbox is
+ * 12 B with slots=1: magic, td_hook (0E listings, 14 pool tables; MIDI task) and
+ * td_pool_tab (0021's pool knobs read the project's pool table through it, UI
+ * task). */
 #define kCap 512
-#define SLEEP_US ((void (*)(uint32_t))0x40098c18u)
 #define NEW ((void *(*)(uint32_t))0x400829d4u)
 typedef void (*void_fn)(void);
 typedef void (*send_fn)(int32_t len, const uint8_t *data);
@@ -74,77 +49,32 @@ int td_usb_free(int n);
 struct tentry { uint8_t kind, pad; uint16_t id; uint32_t size; char name[24]; };   /* 32 B */
 struct tcache {
   uint16_t folder, parent, total, received;
-  uint8_t valid, failed, pad[2];     /* failed: the host did not answer the last wait (none: 0) */
-  uint32_t t_ask, t_fail;            /* US_NOW() of the last 0D sent / of the last wait that got no answer */
+  uint8_t valid, pad[3];
+  uint32_t t_ask;                    /* US_NOW() of the last 0D sent */
   struct tentry *e;
 };
 /* The audio block counter, 1500 a second (48 kHz / 32) [measured, OS 1.73: +1500 per 200M instructions; 0021's
-   US_NOW]: the clock of the ask and the give-up below. */
+   US_NOW]: the clock of the asks. */
 #define US_NOW() (*(volatile const uint32_t *)0x419ca2acu)
-#define WAIT_BLOCKS 600u                     /* 400 ms: the longest the UI waits for one listing */
-#define GIVE_UP_BLOCKS 90000u                /* 60 s: after a wait with no answer the UI does not wait again */
+#define ASK_BLOCKS 1500u                     /* 1 s: a folder not (fully) answered is asked again at most this often */
 int td_sysex(const uint8_t *d, int32_t len);
 int td_hook(const uint8_t *d, int32_t len);   /* 0E -> td_sysex, 14 -> the pool */
-#if TD_SLOTS   /* build param slots: 1 with 0021's user slots (the 12 B mailbox; 8 B and .td2 4 B lower without) */
+#if TD_SLOTS   /* build param slots: 1 with 0021's user slots (td_pool_tab in the mailbox's third word) */
 struct pslot;
 struct pslot *td_pool_tab(void);   /* the project's pool table for 0021's pool knobs (below) */
-struct tmailbox {
-  uint32_t magic;                            /* 'TDRV': live */
-  int (*hook)(const uint8_t *, int32_t);     /* 0022's router: 0E, 14 */
-  struct pslot *(*pool_tab)(void);           /* 0021 (UI task): the table, asked for when stale */
-};
-struct tmailbox td_mailbox __attribute__((section(".tdm"))) = {0x54445256u, td_hook, td_pool_tab};
 #define TD_POOL_TAB
 #else
-struct tmailbox { uint32_t magic; int (*hook)(const uint8_t *, int32_t); };
-struct tmailbox td_mailbox __attribute__((section(".tdm"))) = {0x54445256u, td_hook};
 #define TD_POOL_TAB static
 #endif
-struct tcache td_cache TDS = {0, 0, 0, 0, 0, 0, {0, 0}, 0, 0, 0};
+struct tcache td_cache TDS = {0, 0, 0, 0, 0, {0, 0, 0}, 0, 0};
 
-static const char td_dot[] TDD = ".";
-static const char td_dotdot[] TDD = "..";
 static const char td_teensy[] TDD = "SIDECAR";   /* the folder's name (1021: was TEENSY) */
 
-/* +1 bit 0: write-protected - DELETE, RENAME, MOVE answer "WRITE PROTECTED". */
-struct node td_dir_node TDN = {1, 1, 0, 0, 0, 0, {0}};
-/* A file node as the browser wants it [measured]: +12 bit 0 set (else the row
-   draws a bar instead of the size), +1 bit 1 = size at +8 held, +1 bit 0 set
-   (write-protected; else YES does not tick the file, so LOAD TO PROJ is not
-   offered). */
-struct node td_file_node TDN = {0, 3, 0, 0, 0, 1, {0}};
-
-typedef int32_t (*readdir_fn)(struct dirh *, struct rec *);
-typedef void *(*resolve_fn)(uint32_t);
-typedef int32_t (*id_fn)(uint32_t);
-int32_t td_readdir_stock(struct dirh *, struct rec *);
-void *td_resolve_stock(uint32_t);
-int32_t td_exists_stock(uint32_t);
-int32_t td_size_stock(uint32_t);
-int32_t td_count_stock(uint32_t);
-
-TD static void td_name(char *dst, const char *src) {
-  int i;
-  for (i = 0; i < 255 && src[i]; ++i) dst[i] = src[i];
-  dst[i] = 0;
-}
-
-TD static void td_fill(struct rec *r, uint32_t id, uint16_t type, uint32_t parent, const char *name) {
-  r->id = id;
-  r->type = type;
-  r->parent = parent;
-  r->pos0 = r->pos1 = 0;
-  td_name(r->name, name);
-}
-
-TD static uint32_t td_file_size(uint32_t id) {
-  struct tcache *c = &td_cache;
-  uint32_t f = (id >> 12) & 0x3ff, e = id & 0xfff, k;
-  if (!c->valid || !c->e || c->folder != f) return 0;
-  for (k = 0; k < c->received && k < kCap; ++k)
-    if (c->e[k].kind == 0 && c->e[k].id == e) return c->e[k].size;
-  return 0;
-}
+int32_t td_list(uint32_t f);
+int32_t td_entry(uint32_t f, uint32_t i, struct core_drive_entry *e);
+int32_t td_parent(uint32_t f);
+int32_t td_load(uint32_t f, uint32_t i);
+const struct core_drive_folder td_folder TDD = {td_teensy, td_list, td_entry, td_parent, td_load};
 
 __attribute__((section(".td5"), noinline)) static void td_ask(uint32_t f) {
   uint8_t m[8] = {0xf0, 0x7d, 0x52, 0x54, 0x0d, (uint8_t)((f >> 7) & 0x7f), (uint8_t)(f & 0x7f), 0xf7};
@@ -167,81 +97,64 @@ __attribute__((section(".td5"), noinline)) static int td_alloc(void) {
   return 1;
 }
 
-/* Folder f asked for, once: the cache emptied for it, 0D out (never waits). */
+/* Folder f asked for: the cache emptied for it, 0D out (never waits). td_sysex (MIDI task) may run between any two
+   of these stores: the folder is first set to none (0xffff, no 0E matches it) and set to f only after the rest, so an
+   0E of the old folder or an early one of f never fills a half-reset cache. */
 __attribute__((section(".td5"), noinline)) static void td_start(uint32_t f, uint32_t now) {
   struct tcache *c = &td_cache;
+  c->folder = 0xffff;
+  __asm__ volatile("" ::: "memory");
   c->valid = 0;
-  c->folder = (uint16_t)f;
   c->received = 0;
   c->total = 0xffff;
   c->t_ask = now;
+  __asm__ volatile("" ::: "memory");
+  c->folder = (uint16_t)f;
   td_ask(f);
 }
 
-/* The browser's root read has TEENSY in it: ask for TEENSY's own listing now, without waiting, so entering
-   it finds the answer in the cache (the host's round trip overlaps the user's key press). The UI task never waits
-   here, and not at all when a wait got no answer lately. */
-TD static void td_prefetch(void) {
+/* core's list(f), UI task: the entries cached for f, or -1 (none yet). Core calls it at every read of the folder and
+   of its rows' sizes, and for folder 0 when the +Drive root is listed, which asks for SIDECAR ahead of the user's
+   YES. A folder not cached is asked for at once, then again at most once a second until its listing is complete. */
+TD int32_t td_list(uint32_t f) {
   struct tcache *c = &td_cache;
   uint32_t now = US_NOW();
-  if ((c->failed && now - c->t_fail < GIVE_UP_BLOCKS) || !td_alloc()) return;
-  if (c->folder == 0 && (c->valid || now - c->t_ask < WAIT_BLOCKS)) return;   /* given, or asked just now */
-  td_start(0, now);
+  if (f > 0x3fe || !td_alloc()) return -1;   /* core's folder numbers end at 1022 */
+  if (c->folder != f) {
+    td_start(f, now);
+    return -1;
+  }
+  if (c->valid && c->received >= c->total) return c->received;
+  if (now - c->t_ask > ASK_BLOCKS) {
+    if (c->valid) {                     /* a part came: keep it, ask for the rest again */
+      c->t_ask = now;
+      td_ask(f);
+    } else {
+      td_start(f, now);
+    }
+  }
+  return c->valid ? c->received : -1;
 }
 
-/* The Teensy's listing of folder f in the cache: asked for (unless asked already) and waited on - 10 ms steps, at
-   most WAIT_BLOCKS from the ask (an ask older than that, from td_prefetch, is given up at once) - unless complete. A host that has not answered within the wait is not waited
-   for again for GIVE_UP_BLOCKS: the folder shows empty at once (the ask goes out again, at most once a second, so
-   a late or newly attached host fills the cache for the next visit). */
-TD2 static void td_ensure(uint32_t f) {
+/* core's entry(f, i, e): the cached subfolders and files, as the Sidecar listed them. */
+TD int32_t td_entry(uint32_t f, uint32_t i, struct core_drive_entry *e) {
   struct tcache *c = &td_cache;
-  uint32_t now = US_NOW(), k;
-  if (!td_alloc()) return;
-  if (c->valid && c->folder == f && c->received >= c->total) return;
-  if (c->failed && now - c->t_fail < GIVE_UP_BLOCKS) {
-    if (now - c->t_ask > 1500u || c->folder != f) td_start(f, now);
-    return;
-  }
-  if (c->folder != f || c->valid || c->total != 0xffff) td_start(f, now);   /* else asked already (td_prefetch): wait for that */
-  for (k = (now - c->t_ask) / 15; k < 40; ++k) {
-    SLEEP_US(10000);
-    if (c->valid && c->folder == f && c->received >= c->total) return;
-  }
-  c->failed = 1;
-  c->t_fail = US_NOW();
-  c->total = 0;                       /* nothing asked and waited for any more */
+  struct tentry *t;
+  if (!c->valid || !c->e || c->folder != f || i >= c->received || i >= kCap) return 1;
+  t = &c->e[i];
+  e->name = t->name;                    /* NUL-terminated (td_sysex keeps 23 characters at most) */
+  e->size = t->size;
+  e->folder = t->kind ? (int32_t)(t->id & 0x3ff) : -1;
+  return 0;
 }
 
-/* One entry of Teensy folder f at position i: ".", "..", then the cached
-   subfolders and files, as the Teensy listed them. */
-TD2 static int32_t td_serve(struct dirh *d, struct rec *r) {
+/* core's parent(f): where ".." goes; -1 the +Drive's root. */
+TD int32_t td_parent(uint32_t f) {
   struct tcache *c = &td_cache;
-  uint32_t f = d->id & 0x3ff, i = d->index;
-  d->index = i + 1;
-  if (i == 0) {
-    td_ensure(f);
-    td_fill(r, d->id, 1, d->id, td_dot);
-    return 1;
-  }
-  if (i == 1) {
-    td_fill(r, (f && c->valid && c->folder == f) ? TID | c->parent : ROOT_ID, 1, d->id, td_dotdot);
-    return 1;
-  }
-  i -= 2;
-  if (!c->valid || !c->e || c->folder != f || i >= c->received || i >= kCap) return 0;
-  {
-    struct tentry *e = &c->e[i];
-    char nm[25];
-    int k;
-    for (k = 0; k < 24 && e->name[k]; ++k) nm[k] = e->name[k];
-    nm[k] = 0;
-    if (e->kind) td_fill(r, TID | (e->id & 0x3ff), 1, d->id, nm);
-    else td_fill(r, TID | FILE_BIT | f << 12 | (e->id & 0xfff), 0, d->id, nm);
-  }
-  return 1;
+  return (f && c->valid && c->folder == f) ? (int32_t)c->parent : -1;
 }
 
-/* 0E from the Teensy (through 0022's router): entries into the cache. */
+/* 0E from the Sidecar (through 0022's router): entries into the cache; a complete listing is shown at once. */
 TD2 int td_sysex(const uint8_t *d, int32_t len) {
   struct tcache *c = &td_cache;
   uint32_t f, first, total, k;
@@ -252,7 +165,6 @@ TD2 int td_sysex(const uint8_t *d, int32_t len) {
   total = (uint32_t)d[11] << 7 | d[12];
   if (f != c->folder) return 1;              /* not the folder being read */
   c->parent = (uint16_t)(((uint32_t)d[7] << 7 | d[8]) & 0x3ff);
-  c->failed = 0;
   c->total = (uint16_t)(total < kCap ? total : kCap);
   for (p = 13, k = first; p + 8 <= len - 1; ++k) {
     struct tentry *e;
@@ -269,80 +181,29 @@ TD2 int td_sysex(const uint8_t *d, int32_t len) {
     p += n;
     if (k + 1 > c->received) c->received = (uint16_t)(k + 1);
   }
+  __asm__ volatile("" ::: "memory");
+  if (f != c->folder) {                      /* td_start (UI task) ran meanwhile: leave its reset as it set it */
+    c->received = 0;
+    c->total = 0xffff;
+    return 1;
+  }
   c->valid = 1;
+  if (c->received >= c->total) core_drive_refill(&td_folder, (int32_t)f);
   return 1;
 }
 
-TD int32_t td_readdir(struct dirh *d, struct rec *r) {
-  int32_t got;
-  if (!d || !r) return -1;
-  if (IS_TID(d->id)) return td_serve(d, r);
-  if (d->id == ROOT_ID && d->index == DONE_MARK) return 0;
-  got = td_readdir_stock(d, r);
-  if (got == 0 && d->id == ROOT_ID) {           /* an error (< 0) stays one */
-    td_fill(r, TID, 1, ROOT_ID, td_teensy);
-    d->index = DONE_MARK;
-    td_prefetch();
-    return 1;
-  }
-  return got;
-}
-
-TD void *td_resolve(uint32_t id) {
-  if (IS_TID(id)) {
-    if (id & FILE_BIT) {
-      td_file_node.f4 = td_file_node.f8 = td_file_size(id);
-      return &td_file_node;
-    }
-    return &td_dir_node;
-  }
-  return td_resolve_stock(id);
-}
-
-TD int32_t td_exists(uint32_t id) {
-  if (IS_TID(id)) return 1;
-  return td_exists_stock(id);
-}
-
-TD int32_t td_size(uint32_t id) {
-  if (IS_TID(id)) return (id & FILE_BIT) ? (int32_t)td_file_size(id) : -1;
-  return td_size_stock(id);
-}
-
-TD int32_t td_count(uint32_t id) {
-  if (IS_TID(id)) return (id & FILE_BIT) ? (int32_t)td_file_size(id) : -1;
-  return td_count_stock(id);
-}
-
 /* ---------------------------------------------------------------------------
- * Milestone 3: LOAD TO PROJ on TEENSY files adds them to the Teensy's pool (the
- * "static" list, streamed from its card) instead of the Rytm's memory ("flex").
- * The load job (lambda 0x400ea710) runs per ticked entry [measured, OS 1.73]:
- *   slot = 0x400b81c4(...)                  a free sample slot (< 0: memory full)
- *   ref  = 0x4007e62c(model, index)         16-byte file reference (via
- *                                           0x4007fa6e(id, ...)), struct return
- *   ok   = 0x400b712e(manager, &ref, slot)  load; counted for "N SAMPLES LOADED"
- * The job's call of 0x4007e62c (0x400ea7b4) goes to td_ref_entry - not the
- * function itself, which the browser also calls per visible row. For a Teensy
- * file it sends 0F <folder hi lo> <file hi lo> to the Teensy and returns a
- * marked reference. The load function itself is wrapped (td_load_entry): a
- * marked reference counts as loaded, touching neither the card nor the Rytm's
- * sample memory; any other Teensy reference fails before the stock code copies
- * it into the slot (it does that first, so a project could save it).
- *
- * Milestone 4 guards [review, 2026-10-08; design.md]:
- *   0x4007c5d4  id -> path: Teensy ids have none (0), at once - not after a
- *               walk of the fake node
- *   0x4007fff4  a reference's check: Teensy ids are not found (-1), so the
- *               stock loaders (the slot browser 0x400e37fe, ..) pass them over
- *   0x400ea646  CREATE DIR's mkdir: refused (-1, "ERROR") when the folder's
- *               path is "" - inside TEENSY, which has none; else it made the
- *               folder in the +Drive's root
+ * LOAD TO PROJ on SIDECAR files adds them to the Sidecar's pool (the "static"
+ * list, streamed from its card) instead of the Rytm's memory ("flex"). Core's
+ * LOAD TO PROJ job asks td_load(folder, i) for each ticked file of the folder:
+ * nonzero takes it (core's reference counts as loaded in stock's "N SAMPLES
+ * LOADED", nothing read, no Rytm sample memory used), 0 refuses it. Core keeps
+ * the folder read-only (no path, CREATE DIR, RENAME, DELETE, MOVE, UPLOAD; no
+ * real root entry named SIDECAR) and none of its files reaches stock's loader.
  * ------------------------------------------------------------------------- */
-#define POOL_MARK 0x7E504F4Fu      /* "~POO" */
 
 /* 10 <name>: the active project (16 bytes at 0x407c89d3, up to 15 characters
-   [measured]), so the Teensy adds to that project's pool. 0021 sends it too. */
+   [measured]), so the Sidecar adds to that project's pool. 0021 sends it too. */
 #define TD4 __attribute__((section(".td4"), noinline))
 TD4 static void td_project(void) {
   const volatile uint8_t *name = (const volatile uint8_t *)0x407c89d3u;
@@ -357,19 +218,15 @@ TD4 static void td_project(void) {
   MIDI_UNLOCK();
 }
 
-__attribute__((section(".td5"), noinline)) int32_t td_ref(uint32_t *out, const uint8_t *model, int32_t index) {
-  const uint8_t *begin = *(const uint8_t *const *)(model + 260);
-  const uint8_t *end = *(const uint8_t *const *)(model + 264);
-  const struct rec *r;
-  uint32_t id, f, e;
-  if (index < 0 || begin + 8 * index >= end) return 0;
-  r = *(const struct rec *const *)(begin + 8 * index);
-  if (!r) return 0;
-  id = r->id;
-  if (!IS_TID(id) || !(id & FILE_BIT)) return 0;
-  f = (id >> 12) & 0x3ff;
-  e = id & 0xfff;
-  if (!USB_FREE(4)) return 0;   /* the host is not reading: the load fails visibly */
+/* core's load(f, i): file i of the cached folder f -> 0F <folder hi lo> <file hi lo> (the file's id in the Sidecar's
+   listing, not its row). Refused (0) when the host is not reading (the load fails visibly) or the row is not a cached
+   file. */
+__attribute__((section(".td5"), noinline)) int32_t td_load(uint32_t f, uint32_t i) {
+  struct tcache *c = &td_cache;
+  uint32_t e;
+  if (!c->valid || !c->e || c->folder != f || i >= c->received || i >= kCap || c->e[i].kind) return 0;
+  e = c->e[i].id;
+  if (!USB_FREE(4)) return 0;
   td_project();
   {
     uint8_t m[10] = {0xf0, 0x7d, 0x52, 0x54, 0x0f, (uint8_t)((f >> 7) & 0x7f), (uint8_t)(f & 0x7f),
@@ -378,181 +235,63 @@ __attribute__((section(".td5"), noinline)) int32_t td_ref(uint32_t *out, const u
     USB_MIDI_SEND(10, m);
     MIDI_UNLOCK();
   }
-  out[0] = POOL_MARK;
-  out[1] = id;
-  out[2] = out[3] = 0;
   return 1;
 }
 
-/* The stock functions' first instructions, re-emitted, then back in. */
-__asm__(
-    "  .section .td,\"ax\"\n"
-    "  .align 2\n"
-    "  .globl td_readdir_entry\n"
-    "td_readdir_entry:\n"
-    "  jmp td_readdir\n"
-    "  .globl td_readdir_stock\n"
-    "td_readdir_stock:\n"
-    "  lea %sp@(-24),%sp\n"
-    "  moveml %d2-%d5/%a2-%a3,%sp@\n"
-    "  jmp 0x4007c050\n"
-    "  .globl td_resolve_entry\n"
-    "td_resolve_entry:\n"
-    "  jmp td_resolve\n"
-    "  .globl td_resolve_stock\n"
-    "td_resolve_stock:\n"
-    "  lea %sp@(-16),%sp\n"
-    "  moveml %d2-%d3/%a2-%a3,%sp@\n"
-    "  jmp 0x400804a0\n"
-    "  .globl td_exists_entry\n"
-    "td_exists_entry:\n"
-    "  jmp td_exists\n"
-    "  .globl td_exists_stock\n"
-    "td_exists_stock:\n"
-    "  movel %d2,%sp@-\n"
-    "  movel %sp@(8),%d1\n"
-    "  jmp 0x4008076c\n"
-    "  .globl td_size_entry\n"
-    "td_size_entry:\n"
-    "  jmp td_size\n"
-    "  .globl td_size_stock\n"
-    "td_size_stock:\n"
-    "  lea %sp@(-32),%sp\n"
-    "  moveml %d2-%d5/%a2,%sp@\n"
-    "  jmp 0x400808ac\n"
-    /* No real folder or file named TEENSY (any case) in the +Drive's root: it
-       would list as a second TEENSY beside the Teensy's (review MEDIUM 6;
-       Transfer's mkdir /TEENSY/x made one, as on stock). td_tname(a0 = a name):
-       d0 = -1 (flags set) when it is TEENSY ended by 0 or '/', else 0. */
-    "td_tname:\n"
-    "  lea td_teensy,%a1\n"
-    "1:\n"
-    "  moveb %a1@+,%d1\n"
-    "  jeq 2f\n"
-    "  moveb %a0@+,%d0\n"
-    "  oril #0x20,%d0\n"
-    "  oril #0x20,%d1\n"
-    "  cmpb %d1,%d0\n"
-    "  jeq 1b\n"
-    "3:\n"
-    "  moveq #0,%d0\n"
-    "  rts\n"
-    "2:\n"
-    "  moveb %a0@,%d0\n"
-    "  jeq 4f\n"
-    "  cmpib #47,%d0\n"
-    "  jne 3b\n"
-    "4:\n"
-    "  moveq #-1,%d0\n"
-    "  rts\n"
-    /* 0x4007b3b0(parent, name, node, ..) -> 0, -1: every new entry in a folder
-       (mkdir, file create, rename, move): none named TEENSY in the root (id 2) */
-    "  .globl td_link_entry\n"
-    "td_link_entry:\n"
-    "  moveq #2,%d0\n"
-    "  cmpl %sp@(4),%d0\n"
-    "  jne 5f\n"
-    "  moveal %sp@(8),%a0\n"
-    "  bsr td_tname\n"
-    "  jne 6f\n"
-    "5:\n"
-    "  lea %sp@(-56),%sp\n"
-    "  moveml %d2-%d7/%a2-%fp,%sp@\n"
-    "  jmp 0x4007b3b8\n"
-    /* 0x4007c170(path) -> 0, -1: mkdir. Refused for /TEENSY and anything under
-       it: Transfer's mkdir makes each level in turn, and stock mkdir reads the
-       name at a stale offset when the parent is missing [measured: stock 1.73,
-       mkdir /factory/x/y, a wild read at 0x4007c1d2] */
-    "  .globl td_mkdir_entry\n"
-    "td_mkdir_entry:\n"
-    "  movel %sp@(4),%d0\n"
-    "  jeq 7f\n"
-    "  moveal %d0,%a0\n"
-    "  moveb %a0@+,%d0\n"
-    "  cmpib #47,%d0\n"
-    "  jne 7f\n"
-    "  bsr td_tname\n"
-    "  jeq 7f\n"
-    "6:\n"
-    "  moveq #-1,%d0\n"
-    "  rts\n"
-    "7:\n"
-    "  linkw %fp,#-24\n"
-    "  moveml %d2-%d3/%a2-%a3,%sp@\n"
-    "  jmp 0x4007c178\n"
-    "  .globl td_count_entry\n"
-    "td_count_entry:\n"
-    "  jmp td_count\n"
-    "  .globl td_count_stock\n"
-    "td_count_stock:\n"
-    "  movel %a2,%sp@-\n"
-    "  movel %d2,%sp@-\n"
-    "  tstl 0x41843c70\n"
-    "  jmp 0x40080854\n"
-    /* 0x4007e62c(model, index), the reference returned through a0: Teensy files
-       get a marked one (td_ref), the rest stock's */
-    "  .globl td_ref_entry\n"
-    "td_ref_entry:\n"
-    "  movel %a0,%sp@-\n"
-    "  movel %sp@(12),%sp@-\n"
-    "  movel %sp@(12),%sp@-\n"
-    "  movel %sp@(8),%sp@-\n"
-    "  jsr td_ref\n"
-    "  lea %sp@(12),%sp\n"
-    "  moveal %sp@+,%a0\n"
-    "  tstl %d0\n"
-    "  jeq 1f\n"
-    "  movel %a0,%d0\n"
-    "  rts\n"
-    "1:\n"
-    "  linkw %fp,#-16\n"
-    "  moveal %fp@(8),%a1\n"
-    "  jmp 0x4007e634\n"
-    "  .section .td3,\"ax\"\n"
-    "  .align 2\n"
-    /* 0x4007c5d4(id, .., buffer) -> path or 0 */
-    "  .globl td_path_entry\n"
-    "td_path_entry:\n"
-    "  movel %sp@(4),%d0\n"
-    "  andil #0xFF000000,%d0\n"
-    "  cmpil #0x7E000000,%d0\n"
-    "  jne 1f\n"
-    "  moveq #0,%d0\n"
-    "  rts\n"
-    "1:\n"
-    "  lea %sp@(-324),%sp\n"
-    "  moveml %d2-%d7/%a2-%fp,%sp@\n"
-    "  jmp 0x4007c5dc\n"
-    /* 0x4007fff4(&ref, out) -> 1..4 found, -1 not */
-    "  .globl td_check_entry\n"
-    "td_check_entry:\n"
-    "  movel %sp@(4),%d0\n"
-    "  jeq 1f\n"
-    "  moveal %d0,%a0\n"
-    "  movel %a0@,%d0\n"
-    "  andil #0xFF000000,%d0\n"
-    "  cmpil #0x7E000000,%d0\n"
-    "  jne 1f\n"
-    "  moveq #-1,%d0\n"
-    "  rts\n"
-    "1:\n"
-    "  lea %sp@(-24),%sp\n"
-    "  moveml %d2/%a2-%fp,%sp@\n"
-    "  jmp 0x4007fffc\n"
-    /* CREATE DIR (invoker 0x400ea54a): mkdir(path) -> 0 made. a4 is the
-       invoker's, its +4 the folder's path */
-    "  .globl td_mkdir_guard\n"
-    "td_mkdir_guard:\n"
-    "  movel %a4@(4),%d0\n"
-    "  jeq 1f\n"
-    "  moveal %d0,%a0\n"
-    "  tstb %a0@\n"
-    "  jne 2f\n"
-    "1:\n"
-    "  moveq #-1,%d0\n"
-    "  rts\n"
-    "2:\n"
-    "  jmp 0x4007c170\n");
+/* A browser row's or a picked reference's id -> the Sidecar file's folder and id (its id in the listing), 0 when the
+   id is not one of SIDECAR's cached files. Core numbers a mod folder's entries 0x7E000000 | slot << 21 | 1 << 20 (a
+   file) | folder << 10 | index (core-ar2 0.15..0.22 drive.c, not in the SDK header; design.md "core's ids"), slot
+   being the folder's place among the core_drive_folders entries core shows (the same rules as its count(): a valid
+   name, list and entry given, the first of one name, at most 8). */
+extern const struct core_drive_folder *const core_drive_folders[];
+
+__attribute__((section(".td5"), noinline)) static int td_lower(int ch) {
+  return ch >= 'A' && ch <= 'Z' ? ch + 32 : ch;
+}
+
+__attribute__((section(".td5"), noinline)) static int td_same(const char *a, const char *b) {
+  while (*b) {
+    if (td_lower((uint8_t)*a) != td_lower((uint8_t)*b)) return 0;
+    a++, b++;
+  }
+  return *a == 0;
+}
+
+/* SIDECAR's slot in core's folders, -1 none (worked out once: the table is fixed after boot). */
+__attribute__((section(".td5"), noinline)) static int32_t td_slot(void) {
+  static int8_t slot TDS = -2;
+  const struct core_drive_folder *seen[8];
+  uint32_t k, n = 0, j;
+  if (slot != -2) return slot;
+  slot = -1;
+  for (k = 0; core_drive_folders[k] && n < 8; ++k) {
+    const struct core_drive_folder *d = core_drive_folders[k];
+    const char *s = d->name;
+    int ok = s && s[0] && d->list && d->entry && !td_same(s, "mods");
+    for (j = 0; ok && s[j]; ++j)
+      if (j >= 23 || s[j] == '/') ok = 0;
+    for (j = 0; ok && j < n; ++j)
+      if (td_same(s, seen[j]->name)) ok = 0;
+    if (!ok) continue;
+    if (d == &td_folder) {
+      slot = (int8_t)n;
+      break;
+    }
+    seen[n++] = d;
+  }
+  return slot;
+}
+
+__attribute__((section(".td5"), noinline)) static int td_file_of(uint32_t id, uint32_t *f, uint32_t *e) {
+  struct tcache *c = &td_cache;
+  uint32_t i = id & 0x3ff;
+  int32_t s = td_slot();
+  if ((id & 0xFF000000u) != 0x7E000000u || !(id & 0x00100000u) || s < 0 || ((id >> 21) & 7) != (uint32_t)s) return 0;
+  *f = (id >> 10) & 0x3ff;
+  if (!c->valid || !c->e || c->folder != *f || i >= c->received || i >= kCap || c->e[i].kind) return 0;
+  *e = c->e[i].id;
+  return 1;
+}
 
 /* ---------------------------------------------------------------------------
  * The project's Teensy pool in the stock slot list (2026-10-09; research:
@@ -567,11 +306,12 @@ __asm__(
  *   0x400e45e8  YES/FUNC+YES: new browser    td_browse_entry: slot | 0x1000
  *   0x400e38c8  the browser's slot file      td_slotref_entry: none for
  *                                            | 0x1000 (opens at the root)
- *   0x400e60ac  a row's ">N" mark            td_mark_entry: a TEENSY file's
+ *   0x400e60ac  a row's ">N" mark            td_mark_entry: a SIDECAR file's
  *                                            pool slot
- * Picking a TEENSY file in such a browser reaches td_load_entry (the load,
- * 0x400b712e) with slot | 0x1000: td_assign sends 10 <project> and
- * 12 <slot> <f hi lo> <e hi lo>, and puts the file in the table at once. The
+ * Picking a SIDECAR file in such a browser reaches the slot browser's call of
+ * the load (0x400e3ab4, td_pick_entry) with slot | 0x1000: td_assign sends
+ * 10 <project> and 12 <slot> <f hi lo> <e hi lo>, and puts the file in the
+ * table at once. Any other pick goes on to the load (core's site there). The
  * Teensy keeps the pool (slot N = line N-1 of its pool file) and pushes the
  * table: 14 <replace> <count> {<slot> <f hi lo> <e hi lo> <13 name bytes>};
  * asked for with 13 when a list draws a table that is missing or another
@@ -690,26 +430,24 @@ TD5 const char *td_pool_name(int32_t i) {
   return s && s[i].name[0] ? s[i].name : 0;
 }
 
-/* The pool slot holding TEENSY file id (first one), else -1. */
+/* A mod entry's row mark: on a DSP SAMPLE track the pool slot holding SIDECAR file id (first one), else -1. */
 TD5 int32_t td_mark(uint32_t id) {
   struct pslot *s = td_pool.s;
-  uint32_t f = (id >> 12) & 0x3ff, e = id & 0xfff;
+  uint32_t f, e;
   int32_t k;
-  if (!s) return -1;
+  if (!s || !td_pool_ctx() || !td_file_of(id, &f, &e)) return -1;
   for (k = 1; k < 128; ++k)
     if (s[k].name[0] && s[k].f == f && s[k].e == e) return k;
   return -1;
 }
 
-/* A file picked in a pool slot's browser: a TEENSY file goes into the slot
-   (12 to the Teensy, and the table at once); a +Drive file is refused (0). */
+/* A file picked in a pool slot's browser: a SIDECAR file goes into the slot
+   (12 to the Sidecar, and the table at once); a +Drive file is refused (0). */
 TD5 int32_t td_assign(const uint32_t *ref, uint32_t slot) {
-  uint32_t id = ref ? ref[0] : 0, f, e, k;
+  uint32_t f, e, k;
   struct pslot *s;
   slot &= 0x7f;
-  if ((id & 0xFF800000u) != (TID | FILE_BIT) || slot == 0) return 0;
-  f = (id >> 12) & 0x3ff;
-  e = id & 0xfff;
+  if (!ref || slot == 0 || !td_file_of(ref[0], &f, &e)) return 0;
   td_project();
   {
     uint8_t m[11] = {0xf0, 0x7d, 0x52, 0x54, 0x12, (uint8_t)slot, (uint8_t)((f >> 7) & 0x7f), (uint8_t)(f & 0x7f),
@@ -738,11 +476,10 @@ TD5 int32_t td_assign(const uint32_t *ref, uint32_t slot) {
 __asm__(
     "  .section .td5,\"ax\"\n"
     "  .align 2\n"
-    /* 0x400b712e(manager, &ref, slot): a pool slot's pick (slot | 0x1000) is
-       td_assign's; a marked reference is loaded already, another Teensy one
-       fails (0) */
-    "  .globl td_load_entry\n"
-    "td_load_entry:\n"
+    /* The slot browser's pick, its jsr 0x400b712e(manager, &ref, slot): a pool
+       slot's pick (slot | 0x1000) is td_assign's, any other the load's */
+    "  .globl td_pick_entry\n"
+    "td_pick_entry:\n"
     "  movel %sp@(12),%d0\n"
     "  andil #0x1000,%d0\n"
     "  jeq 4f\n"
@@ -752,22 +489,7 @@ __asm__(
     "  addql #8,%sp\n"
     "  rts\n"
     "4:\n"
-    "  moveal %sp@(8),%a0\n"
-    "  movel %a0@,%d0\n"
-    "  cmpil #0x7E504F4F,%d0\n"
-    "  jne 2f\n"
-    "  moveq #1,%d0\n"
-    "  rts\n"
-    "2:\n"
-    "  andil #0xFF000000,%d0\n"
-    "  cmpil #0x7E000000,%d0\n"
-    "  jne 3f\n"
-    "  moveq #0,%d0\n"
-    "  rts\n"
-    "3:\n"
-    "  linkw %fp,#-28\n"
-    "  moveml %d2-%d4/%a2,%sp@\n"
-    "  jmp 0x400b7136\n"
+    "  jmp 0x400b712e\n"
     /* 0x400b8126(acc, i): stock's own first instructions, then back in */
     "  .globl td_empty_stock\n"
     "td_empty_stock:\n"
@@ -823,21 +545,16 @@ __asm__(
     "  clrl %a0@(12)\n"
     "  movel %a0,%d0\n"
     "  rts\n"
-    /* 0x400b8348(accessor, reference by value): a TEENSY file's pool slot */
+    /* 0x400b8348(accessor, reference by value): a mod entry's mark is td_mark's
+       (a SIDECAR file's pool slot, else none) */
     "  .globl td_mark_entry\n"
     "td_mark_entry:\n"
     "  movel %sp@(8),%d0\n"
-    "  andil #0xFF800000,%d0\n"
-    "  cmpil #0x7E800000,%d0\n"
+    "  andil #0xFF000000,%d0\n"
+    "  cmpil #0x7E000000,%d0\n"
     "  jeq 4f\n"
     "  jmp 0x400b8348\n"
     "4:\n"
-    "  jsr td_pool_ctx\n"
-    "  tstl %d0\n"
-    "  jne 5f\n"
-    "  moveq #-1,%d0\n"
-    "  rts\n"
-    "5:\n"
     "  movel %sp@(8),%sp@-\n"
     "  jsr td_mark\n"
     "  addql #4,%sp\n"

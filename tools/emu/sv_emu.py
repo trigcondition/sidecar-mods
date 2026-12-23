@@ -17,6 +17,8 @@ import socket
 import struct
 import subprocess
 import sys
+import obclient
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -39,14 +41,9 @@ def host(link, log, frame, answer, stop_at, secs=900, sends=None):
     import protocol as P
     h, p = link.rsplit(":", 1)
     t0 = time.time()
-    while True:
-        try:
-            s = socket.create_connection((h, int(p)), timeout=1)
-            break
-        except OSError:
-            if time.time() - t0 > 60:
-                sys.exit("no link")
-            time.sleep(0.2)
+    s = obclient.connect(h, p, timeout=60)
+    if s is None:
+        sys.exit("no link")
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     s.settimeout(0.05)
     s.sendall(bytes([ord("H"), 1, 1 | 2 | 4]))
@@ -142,6 +139,40 @@ def host(link, log, frame, answer, stop_at, secs=900, sends=None):
 
 
 # ---- the runs ------------------------------------------------------------------------------------------------------
+# A run started from a snapshot that was saved with the host attached starts with the emulator's USB host enumerating
+# again: the Rytm's port reads "not configured" for a moment about 65 ms in [measured: 1 at 55 ms, 0 at 65 ms, 1 at
+# 75 ms]. A UI tick (50 ms) that lands in it is a port drop to the mod: the host's announces and armings are forgotten
+# and a hello goes out 0.5 s later. Whether a tick lands there depends on the build's boot. So such a run first waits
+# RESTART_MS: the test's keys, sends and stop_at count from the end of the wait, the events' times too, and what the
+# Rytm sent during the wait is kept apart in the result's "restart" (a hello there is named, not a test's event).
+# The wait may hold the one hello of that port drop and nothing else of the kind: a second hello in it, or a hello in
+# its last RESTART_CLEAR_MS (its reports would run into the test), fails the run.
+RESTART_MS = 1000
+RESTART_CLEAR_MS = 300
+HOSTED = set()                         # snapshots saved by a run with the host attached
+
+
+def restart_ms(snap, host=True):
+    """the wait a run from this snapshot starts with (ms)"""
+    return RESTART_MS if host and snap and snap[0] in HOSTED else 0
+
+
+def restart_split(name, res, wait):
+    """the events' times from the end of the wait; those of the wait itself to res["restart"], a hello among them named"""
+    res["restart"] = []
+    if not wait:
+        return
+    for x in res["events"]:
+        x["t"] = round(x["t"] - wait / 1000.0, 4)
+    res["restart"] = [x for x in res["events"] if x["t"] < 0]
+    res["events"] = [x for x in res["events"] if x["t"] >= 0]
+    h = [x["t"] for x in res["restart"] if x["ev"] == "hello"]
+    if h:
+        print(f"  {name}: port drop at restart (a hello {-h[0]:.2f} s before the test's start, waited out)")
+        check(f"{name}: the restart wait holds one hello at most, none in its last {RESTART_CLEAR_MS} ms",
+              len(h) == 1 and h[0] < -RESTART_CLEAR_MS / 1000.0, h)
+
+
 class Emu:
     def __init__(self, tag):
         self.tag = tag
@@ -158,7 +189,9 @@ class Emu:
     def run(self, name, ms, events=(), host=True, answer=True, stop_at=None, snap=None, sends=()):
         """events: (ms, 'press', KEY[, hold ms]) / (ms, 'turn', 'ENC:DELTA', count, spacing ms); snap: (path, clock M)."""
         snap = snap or self.base
-        at = lambda t: f"{snap[1] + t / 5:g}M"   # noqa: E731
+        wait = restart_ms(snap, host)
+        ms += wait
+        at = lambda t: f"{snap[1] + (t + wait) / 5:g}M"   # noqa: E731
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -179,28 +212,38 @@ class Emu:
                 os.remove(f)
         hp = None
         sf = os.path.join(self.out, f"sv_{name}.sends.json")
-        json.dump([(t / 1000.0, m.hex()) for t, m in sends], open(sf, "w"))
-        if host:
-            hp = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--host", f"127.0.0.1:{port}", log, frame,
-                                   "1" if answer else "0", "" if stop_at is None else str(stop_at), sf],
-                                  stdout=subprocess.DEVNULL, stderr=open(log + ".err", "w"))
-        r = subprocess.run(cmd, cwd=EMU, env=dict(os.environ, DTEMU_STRICT="1", DTBOOT_OLED="1",
-                                                  DTBOOT_END_PNG=os.path.join(self.out, f"sv_{name}.png")),
-                           capture_output=True, text=True)
-        if hp:
-            try:
-                hp.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                hp.kill()
+        json.dump([((t + wait) / 1000.0, m.hex()) for t, m in sends], open(sf, "w"))
+        env = dict(os.environ, DTEMU_STRICT="1", DTBOOT_OLED="1", DTBOOT_END_PNG=os.path.join(self.out, f"sv_{name}.png"))
+
+        def start(attempt):
+            if not host:
+                return None
+            return subprocess.Popen([sys.executable, os.path.abspath(__file__), "--host", f"127.0.0.1:{port}", log, frame,
+                                     "1" if answer else "0", "" if stop_at is None else str(stop_at + wait / 1000.0), sf],
+                                    env=dict(os.environ, OBLINK_ATTEMPT=str(attempt)), stdout=subprocess.DEVNULL,
+                                    stderr=open(log + ".err", "w"))
+
+        ended = []
+
+        def finish(hp):
+            ended.append(obclient.wait_host(hp))
+        # the link drops the Rytm's MIDI until the host has said hello: a run whose host was late goes again (a host that
+        # stops on purpose, stop_at, leaves before the end: what it misses then is not a late start)
+        r, _, _, miss = obclient.run(name, cmd, EMU, env, start, finish, stays=stop_at is None) if host else \
+            (subprocess.run(cmd, cwd=EMU, env=env, capture_output=True, text=True), None, 1, 0)
         out = r.stdout + r.stderr
         open(os.path.join(self.out, f"sv_{name}.dt.txt"), "w").write(out)
         bad = r.returncode != 0 or "FAULT" in out or "strict:" in out
         check(f"{name}: dtboot ran clean (strict, no fault)", not bad,
               "" if not bad else str(re.findall(r".*(?:FAULT|strict:).*", out)[:3] or f"rc {r.returncode}"))
+        what, ok, why = obclient.host_check(stop_at, miss, ended)
+        check(f"{name}: {what}", ok, why)
         from rui_emu import oled
         res = dict(snap=(save, snap[1] + ms // 5), oled=oled(out), events=[])
         if os.path.exists(log):
-            res["events"] = [json.loads(x) for x in open(log)]
+            res["events"] = obclient.read_events(log)
+        restart_split(name, res, wait)
+        HOSTED.add(save) if host else HOSTED.discard(save)
         res["frame"] = open(frame, "rb").read() if os.path.exists(frame) else None
         return res
 
@@ -536,7 +579,7 @@ def t_bank(e):
 
 
 def t_popups(e):
-    """The owner's lead for the same report: a stock toast over the shown view (CLEAR, UNDO CLEAR, COPY, PASTE on the SRC
+    """A lead for the same report: a stock toast over the shown view (CLEAR, UNDO CLEAR, COPY, PASTE on the SRC
     page and in GRID REC, SAVE PATTERN) covers it while it is up, then the host's frame is back, 9 views, not covered."""
     juno(e)
     F = lambda t, k: [(t, "press", "FUNC", 400), (t + 100, "press", k)]   # noqa: E731
@@ -556,7 +599,7 @@ def t_popups(e):
 
 
 def t_held(e):
-    """1027e (the owner's report on 0.4.3: a p-lock on a Sidecar machine's SRC page never showed): in GRID REC with a step
+    """1027e (a report on 0.4.3: a p-lock on a Sidecar machine's SRC page never showed): in GRID REC with a step
     held the view stays on and its 2As carry that step's values (its locks, else the sound's), flagged (track | 0x40:
     draw them, they are not the sound's), all 16 at the hold and each turned lock as it moves; let go, all 16 of the
     sound unflagged. Held again later, the stored lock comes back. Outside GRID REC a held trig changes nothing."""

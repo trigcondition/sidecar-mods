@@ -35,6 +35,15 @@ for f in sorted(files):
     if b"\0" in data[:8192]:                        # binary
         continue
     marked += [f"{f}:{n}" for n, line in enumerate(data.decode(errors="replace").splitlines(), 1) if MARK.search(line)]
+# a release folder's build must not be one on build.py's TEST-ONLY core (the core-ar2 port): its manifest says test_core
+import glob as _glob, json as _json
+for m in sorted(_glob.glob(os.path.join(HERE, "build", "manifest_rel*.json")) +
+                _glob.glob(os.path.join(HERE, "build", "os", "*", "build", "manifest_rel*.json"))):
+    with open(m) as fh:
+        if _json.load(fh).get("elek", {}).get("test_core"):
+            print(f"NOT RELEASING: {os.path.relpath(m, HERE)} was built on a test-only core (ELEK_CORE_ELEMOD)",
+                  file=sys.stderr)
+            sys.exit(1)
 if marked:
     print("NOT RELEASING: UNRELEASED marks left in " + ", ".join(marked), file=sys.stderr)
     sys.exit(1)

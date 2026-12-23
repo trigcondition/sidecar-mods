@@ -39,6 +39,7 @@ import bisect
 import csv
 import difflib
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -388,6 +389,10 @@ COPY = ["Makefile", "VERSION", "LICENSE", "NOTICE", "requirements.txt", "docs", 
 LINK = [".venv", "vendor"]
 
 
+def _sha(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
 def port(os_ver: str, out: Path, root=ROOT, quiet=False) -> int:
     """The tree for os_ver in out (made afresh; its build/ kept). Exit status: 1 if anything was refused."""
     if os_ver == tree_os(root):
@@ -440,6 +445,15 @@ def port(os_ver: str, out: Path, root=ROOT, quiet=False) -> int:
         n = tr.text(s, str(f.relative_to(out)), bare=f.suffix != ".sh")
         if n != s:
             f.write_text(n)
+    # what the suites check before they run (tools/emu/suites.py port_stale): each ported script's source hash and its
+    # own, so a script edited in the tree since, or a source copy put over a ported one, is refused, not run
+    files = {}
+    for f in sorted(list((out / "tools" / "emu").iterdir()) + [out / "tools" / "us_records.py"]):
+        if f.suffix in (".py", ".json", ".sh") and f.is_file():
+            rel = str(f.relative_to(out))
+            files[rel] = {"src": _sha(root / rel), "port": _sha(f)}
+    (out / "port.json").write_text(json.dumps({"os": os_ver, "source": os.path.relpath(root, out), "files": files},
+                                              indent=1) + "\n")
     rep = out / "port.log"
     with open(rep, "w") as fh:
         fh.write(f"# port {tree_os(root)} -> {os_ver}: {len(tr.log)} translations, {len(tr.refused)} refused\n")

@@ -35,12 +35,14 @@ import os
 import re
 import subprocess
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sq_emu as S     # noqa: E402  (Emu, sx, mask2e)
 import rled_emu as L   # noqa: E402  (stock base, stock_state, combo_only_parts)
 
 FAILS = []
+HARNESS = []   # the harness's own failed checks a probe dropped from its wrapper's list (drop_fails)
 STOCK = []   # declared stock-fact probes (check(stock=True)), kept out of the verdict
 REC_ROM = 0x401bf918        # the ROM parameter records (this tree's OS 1.73 value: the port moves it), stride 0x34 [code: 0x40006d34's lea]
 PAD, PAD_1C = 0x400378a6, 0x400378c2
@@ -72,11 +74,30 @@ def u(b, i=0, n=2):
     return int.from_bytes(b[i:i + n], "big")
 
 
-def run(e, name, length, events=(), extra=(), env=None):
-    """S.Emu.run with its own clean check kept out of the verdict (a --break run ends early)."""
+def harness_fails(*lists):
+    """the harness's own failed checks (linkreset.py's LIMIT gate: 'harness: ...') among the lists' entries"""
+    return [x for lst in lists for x in lst if x.startswith("harness:")]
+
+
+def drop_fails(lst, n0=0):
+    """lst[n0:] dropped (a probe's own checks are not the verdict), the harness's own failed checks kept: they go to
+    HARNESS and fail the run"""
+    HARNESS.extend(harness_fails(lst[n0:]))
+    del lst[n0:]
+
+
+def verdict():
+    """the checks that fail the run: the probes' own, and every harness check that failed in any of the emulator
+    wrappers (S's, rled's), also one a probe dropped"""
+    return FAILS + HARNESS + harness_fails(S.FAILS, L.FAILS)
+
+
+def run(e, name, length, events=(), extra=(), env=None, base=None):
+    """S.Emu.run with its own clean check kept out of the verdict (a --break run ends early); a harness check that
+    failed in it stays."""
     n0 = len(S.FAILS)
-    r = e.run(name, length, events, extra=extra, env=env)
-    del S.FAILS[n0:]
+    r = e.run(name, length, events, extra=extra, env=env, base=base)
+    drop_fails(S.FAILS, n0)
     return r
 
 
@@ -163,9 +184,24 @@ def t_mute(e):
 
 
 # ---------------------------------------------------------------- Task 2: param_apply_delta
-def pad_at(e, name, events, length, extra=()):
-    """The first call's state at +0x1c (a --break there): (id, track, delta, func, this) or None."""
-    r = run(e, name, length, events, extra=["--break", f"{PAD_1C:x}", *extra], env=dict(DTEMU_NO_JIT="1"))
+# A run with a --break goes from the base into the stock stall check's window: the first MIDI-IN transfer after the
+# restore is never primed and the port is dropped (4 drops in the first 150 M of every padword run from the base, 34 of
+# 36, the link guard's relabels used up after 4). A snapshot taken PAD_START M after the base, the link still down as
+# in the base, restores clean for every start from 1 to 40 M (a probe with this test's turn and break: 0 drops; the base
+# itself, 0 M, and 60 M: 4): padword's runs start there.
+PAD_START = 10
+
+
+def pad_start(e):
+    """the snapshot PAD_START M after the base, as a base for the runs with a --break: (snapshot, clock)"""
+    if not hasattr(e, "pad_base"):
+        e.pad_base = (run(e, "pad_start", PAD_START)["snap"], e.base[1] + PAD_START)
+    return e.pad_base
+
+
+def pad_at(e, name, events, length, extra=(), base=None):
+    """The first call's state at +0x1c (a --break there): (id, track, delta, func, this) or None. base: as e.run's."""
+    r = run(e, name, length, events, extra=["--break", f"{PAD_1C:x}", *extra], env=dict(DTEMU_NO_JIT="1"), base=base)
     st = re.search(r"^stack: ((?:[0-9a-f]{8} ?)+)", r["out"], re.M)
     d = re.search(r"^d: ((?:[0-9a-f]{8} ?)+)", r["out"], re.M)
     if f"BREAK at 0x{PAD_1C:08x}" not in r["out"] or not st or not d:
@@ -213,15 +249,15 @@ def t_padword(e):
         if want and nm not in want.split(","):
             continue
         at = max(x[0] for x in pre) + 60
-        p = pad_at(e, f"pad_{nm}", pre + [(at, "turn", f"{enc}:-8", 10, 10)], at + 400)
-        for later in (140, 240) if p is None and nm.endswith("_func") else ():
-            # With FUNC held a turn of 10 detents reaches param_apply_delta once or not at all, by when it starts
-            # against the UI tick [measured 2026-12-01, the same on 0.5.2: one call for a turn 60 or 140 ms after
-            # FUNC, none 240 ms after; on 0.5.3 none, none, one]. So the turn is tried at three times.
-            at = max(x[0] for x in pre) + later
-            p = pad_at(e, f"pad_{nm}_{later}", pre + [(at, "turn", f"{enc}:-8", 10, 10)], at + 400)
+        p = pad_at(e, f"pad_{nm}", pre + [(at, "turn", f"{enc}:-8", 10, 10)], at + 400, base=pad_start(e))
+        # FUNC held: stock reaches param_apply_delta at some phases of a 0.2 s cycle only (offset sweep 2026-12-03, on
+        # the base without the skips too: not reached at 17 of every 40 M), so the probe also tries the case a third
+        # and two thirds of that cycle later; the record it reaches is what this checks
+        for d in ((13, 27) if p is None and nm.endswith("_func") else ()):
+            p = pad_at(e, f"pad_{nm}_{d}", [(x[0] + d,) + tuple(x[1:]) for x in pre] +
+                       [(at + d, "turn", f"{enc}:-8", 10, 10)], at + d + 400, base=pad_start(e))
             if p is not None:
-                print(f"    {nm}: reached with the turn {later} ms after the last key (not at 60{', 140' if later == 240 else ''})")
+                print(f"    {nm}: reached {d} M later (FUNC's phase)")
                 break
         if p is None:
             check(f"padword {nm}: param_apply_delta reached (+0x1c)", False, "no break")
@@ -239,7 +275,7 @@ def t_padword(e):
                   (p["id"], w, lab))
     if not want or "plaits" in want:   # a Sidecar machine (PLAITS on BD, no Teensy: the choice waits) - SRC knob A
         at = 2900
-        p = pad_at(e, "pad_plaits_src_A", WALK_PLAITS + [(2760, "press", "SRC"), TURN(at, 0)], at + 150)
+        p = pad_at(e, "pad_plaits_src_A", WALK_PLAITS + [(2760, "press", "SRC"), TURN(at, 0)], at + 150, base=pad_start(e))
         if p is None:
             check("padword plaits_src_A: param_apply_delta reached on a Sidecar machine's SRC page", False, "no break")
         else:
@@ -383,7 +419,7 @@ def t_pagekeys(e):
     print("  key   " + " ".join(f"{c:8s}" for c in ctxs))
     for k in ["PAGE"] + keys:
         print(f"  {k:5s} " + " ".join(f"{table.get((c, k), '-'):8s}" for c in ctxs))
-    L.FAILS.clear()
+    drop_fails(L.FAILS)
 
 
 def t_pagelen(e):
@@ -411,7 +447,7 @@ def t_pagelen(e):
     pmv = [x for x in st["page"] if st["page"][x] != sn[x]]
     hmv = [x for x in st["pagehold"] if st["pagehold"][x] != sn[x]]
     print(f"    PAGE acts at the {'press' if hmv else 'release' if pmv else '(no change seen)'}")
-    L.FAILS.clear()
+    drop_fails(L.FAILS)
 
 
 def t_pagecatch(e):
@@ -506,7 +542,7 @@ def t_qpmute(e):
     check("qpmute: RELOAD unmutes (gate 0) and a report follows with bit 2 clear, no FUNC / knob in it",
           g == 0 and len(q) >= 2 and q[-1][2] & 4 == 0 and any(x[2] & 4 for x in q) and q[-1][2] & 1 == 0, q)
     r = run(e, "qpmute_hello", 900, [], extra=["--usb-host-gone", f"{s0 + 200}M:{s0 + 300}M"])
-    hs = [m for m in r["msgs"] if len(m) == 11 and m[4] == 0x35]
+    hs = [m for m in r["msgs"] if len(m) >= 11 and m[4] == 0x35]   # (11 bytes; 13 from the slot read's hello room)
     print(f"    hellos: {[m.hex() for m in hs]}")
     check("qpmute: the hello carries caps2 bit 1 (2) next to bit 0 (the arrows)", bool(hs) and all(m[9] & 3 == 3 for m in hs),
           [m.hex() for m in hs])
@@ -713,7 +749,7 @@ def t_edrehello(e):
     within it: stock gets the press and the release (the calls of its key handler as without the re-hello)."""
     s0 = e.base[1]
     rh = S.sx(0x3C, 1)
-    hellos = lambda r: [i for i, m in enumerate(r["msgs"]) if len(m) == 11 and m[4:5] == b"\x35"]   # noqa: E731
+    hellos = lambda r: [i for i, m in enumerate(r["msgs"]) if len(m) >= 11 and m[4:5] == b"\x35"]   # noqa: E731
     ev = [(10, "press", "FLTR"), (ARM_AT, "usb", ARM)] + gesture(at=200, turn_at=250, enc=4, hold=700)
     r = run(e, "ed_rehello_held", 600, ev + [(350, "usb", rh), TURN(450, 4)])
     f, h = msf(e, r["snap"]), hellos(r)
@@ -800,28 +836,39 @@ def t_edclr(e):
     print(f"    GRID REC under side A: the press changes {len(d)} bytes {d[:6]}; 14 {clr_msgs(a)}")
     check("edclr grid: the press under the side writes nothing (pattern, locks, kit) and is reported",
           not d and clr_msgs(a) == [(0, 0, 30)], (d[:6], clr_msgs(a)))
-    # 3. the release of an eaten press. The branches of ms_knob in the rc3 build (kc2, b3b93ce3...; the pcs follow the
+    # 3. the release of an eaten press. The branches of ms_knob in the earlier build (the pcs follow the
     # build: re-read them from the watch of ms.pushd when rui.c changes): 0x47bec12e = press eaten (pushd set),
     # 0x47bec0ea = release eaten (side held, pushd cleared), 0x47bec10a = stale drop (a down event with no side: the
     # repeats of a press the side let go of clear the bit and go to stock, and so does the release: known, benign, the
     # fix is for the next release).
-    # 0.5.2 rc4: the same branches as offsets from ms_knob (0x47bec0a8 in kc2), so they follow the build
+    # 0.5.2 rc4: the same branches as offsets from ms_knob (0x47bec0a8 in that build: +0x86, +0x42, +0x62), so they follow
+    # the build. Since the mods' C is built with GCC's late-combine pass off (2026-12-04; +0x88, +0x48, +0x64 then) the
+    # three are read from ms_knob's code: its stores to ms.pushd (`move.l %d0,<ms+272>`), the press's the one after an
+    # `or.l %d2,%d0` (the bit set), the release-eaten and the stale-drop the two after an `and.l` (the bit cleared), in
+    # that order (the up event's path comes first).
     K = e.syms["rytm-0026-remote-ui:ms_knob"]
-    P_PRESS, P_REL, P_STALE = K + 0x86, K + 0x42, K + 0x62
-    PA = "%x" % (e.syms["rytm-0026-remote-ui:ms"] + 272)
+    PUSHD = e.syms["rytm-0026-remote-ui:ms"] + 272
+    code, st = e.peek(n["snap"], K, 0x100), b"\x23\xc0" + PUSHD.to_bytes(4, "big")
+    at = [i for i in range(2, len(code) - 6, 2) if code[i:i + 6] == st]
+    sets = [K + i for i in at if code[i - 2:i] == b"\x80\x82"]
+    clears = [K + i for i in at if code[i - 2:i] == b"\xc0\x82"]
+    check("edclr: ms_knob has its three stores to ms.pushd (one after or.l: the press; two after and.l: the release "
+          "eaten, the stale drop)", len(at) == 3 and len(sets) == 1 and len(clears) == 2, [hex(K + i) for i in at])
+    P_PRESS, P_REL, P_STALE = (sets + [0])[0], (clears + [0, 0])[0], (clears + [0, 0])[1]
+    PA = "%x" % PUSHD
     pcs = lambda r: sorted({p for p, _, _ in watches(r["out"])})   # noqa: E731
     r = run(e, "ed_clr_held_rel", 700, [(10, "press", "FLTR"), (ARM_AT, "usb", ARM)] + gesture(hold=600, enc=None) +
             [(300, "press", "PUSH_E", 100)], extra=["--watch", PA])
     c, f, w = clr_msgs(r), msf(e, r["snap"]), pcs(r)
     print(f"    release with the side held: 14 {c}; pushd {f.get('pushd')}; pcs {[hex(x) for x in w]}")
-    check("edclr held release: the press reported once, its release eaten (the release-eaten branch 0x47bec0ea; pushd 0)",
+    check("edclr held release: the press reported once, its release eaten (the release-eaten branch; pushd 0)",
           c == [(0, 0, 30)] and f.get("pushd") == 0 and P_PRESS in w and P_REL in w and P_STALE not in w, (c, [hex(x) for x in w]))
     r = run(e, "ed_clr_late", 700, [(10, "press", "FLTR"), (ARM_AT, "usb", ARM)] + gesture(hold=250, enc=None) +
             [(300, "press", "PUSH_E", 300)], extra=["--watch", PA])
     c, f, w = clr_msgs(r), msf(e, r["snap"]), pcs(r)
     print(f"    release after the side let go: 14 {c}; pushd {f.get('pushd')}; pcs {[hex(x) for x in w]}")
     check("edclr late: reported once; after the side let go the repeats and the release take the stale-drop branch "
-          "0x47bec10a (go to stock, benign: memory diff 0), not the release-eaten one; pushd 0",
+          "(go to stock, benign: memory diff 0), not the release-eaten one; pushd 0",
           c == [(0, 0, 30)] and f.get("pushd") == 0 and P_PRESS in w and P_STALE in w and P_REL not in w,
           (c, [hex(x) for x in w]))
     n = run(e, "ed_clr_late_none", 700, [(10, "press", "FLTR"), (ARM_AT, "usb", ARM)] + gesture(hold=250, enc=None))
@@ -901,7 +948,7 @@ def latency(e, r, at):
 def t_pagelat(e):
     """Review M1: the time from PAGE's press to stock's key handler getting it (a --count at 0x400a02ca, sampled every
     1M = 5 ms). Unarmed: at the press. Armed tap of 20 / 100 / 250 ms: at the release (+10 ms at most). Armed held
-    400 ms: after MS_PAGE_TICKS (6 ticks: 250..350 ms), never later. The table is printed (the owner's hardware test
+    400 ms: after MS_PAGE_TICKS (6 ticks: 250..350 ms), never later. The table is printed (a hardware test
     quotes it)."""
     rows = []
     for nm, armed, hold in (("unarmed tap 20", False, 4), ("armed tap 20", True, 4), ("armed tap 100", True, 20),
@@ -1023,7 +1070,7 @@ def t_edrate(e):
     """Review M3 (redraw rate): armed, FLTR, PAGE + T15 held, FRQ turned a detent every 100 ms for 5 s, the host's
     readout (5A 01 08) new after each turn (as the host sends it): the panel frames (full redraws) against the same
     sweep unarmed. Budget: the unarmed count plus one a readout change (+2). The readout's tick asks for a redraw
-    every tick (20 Hz) while it lasts: the owner kept that (2026-11-14, M3) unless hardware shows lag."""
+    every tick (20 Hz) while it lasts: that was kept unless hardware shows lag."""
     turns = [(260 + 20 * i, "turn", "4:+8", 1, 4) for i in range(50)]
     rds = [(262 + 20 * i, "usb", S.sx(0x5A, 0x08, 8, *f"A FRQ {i:02d}".encode())) for i in range(50)]
     held = [(200, "press", "PAGE", 1100), (210, "press", "T15", 1050)]
@@ -1055,9 +1102,10 @@ def main():
     for n in names:
         print(f"== {n}", flush=True)
         TESTS[n](e)
-    print(f"\n{'ALL PASS' if not FAILS else f'{len(FAILS)} FAIL: ' + ', '.join(FAILS)}"
+    bad = verdict()
+    print(f"\n{'ALL PASS' if not bad else f'{len(bad)} FAIL: ' + ', '.join(bad)}"
           + (f" (+ {len(STOCK)} declared stock-fact probes still failing, as measured)" if STOCK else ""))
-    sys.exit(1 if FAILS else 0)
+    sys.exit(1 if bad else 0)
 
 
 if __name__ == "__main__":

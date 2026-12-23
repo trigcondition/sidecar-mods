@@ -1,0 +1,170 @@
+{
+ "elekloader_store": 1,
+ "device": "analog-rytm-mk2",
+ "id": "0x86a35861",
+ "ancestors": [
+  "0x57dfa60b",
+  "0xd105507c"
+ ],
+ "split": {
+  "track": 2,
+  "pattern": 4
+ },
+ "generation": {
+  "sound": 2,
+  "kit": 2,
+  "global": 1,
+  "track": 1,
+  "pattern": 1,
+  "project": 1
+ },
+ "next": {
+  "sound": 56,
+  "kit": 63,
+  "global": 0,
+  "track": 0,
+  "pattern": 0,
+  "project": 0
+ },
+ "fields": [
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_sfx1",
+   "scope": "sound",
+   "offset": 0,
+   "bits": 7
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_sfx2",
+   "scope": "sound",
+   "offset": 7,
+   "bits": 7
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_arp",
+   "scope": "sound",
+   "offset": 30,
+   "bits": 10
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_tag",
+   "scope": "sound",
+   "offset": 42,
+   "bits": 14
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx38h",
+   "scope": "kit",
+   "offset": 1,
+   "bits": 7
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx38l",
+   "scope": "kit",
+   "offset": 8,
+   "bits": 7
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx39h",
+   "scope": "kit",
+   "offset": 17,
+   "bits": 7
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx39l",
+   "scope": "kit",
+   "offset": 24,
+   "bits": 7
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx40h",
+   "scope": "kit",
+   "offset": 33,
+   "bits": 7
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx40l",
+   "scope": "kit",
+   "offset": 40,
+   "bits": 7
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx41h",
+   "scope": "kit",
+   "offset": 49,
+   "bits": 7
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx41l",
+   "scope": "kit",
+   "offset": 56,
+   "bits": 7
+  }
+ ],
+ "freed": [],
+ "codes": [
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx38h",
+   "code": 42
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx39h",
+   "code": 43
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx40h",
+   "code": 44
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx41h",
+   "code": 45
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx38l",
+   "code": 46
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx39l",
+   "code": 47
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx40l",
+   "code": 48
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_fx41l",
+   "code": 49
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_sfx1",
+   "code": 50
+  },
+  {
+   "mod": "rytm-sidecar",
+   "sym": "sc_sfx2",
+   "code": 51
+  }
+ ],
+ "freed_codes": [],
+ "next_code": 52
+}

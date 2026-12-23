@@ -12,15 +12,17 @@ messages go in on the USB MIDI port, the Rytm's out through DTBOOT_USB_OUT; ever
 --usb-host --usb-midi-real. Times are M instructions after the base's clock (200 M = 1 s). The first 2E goes in at
 +300 M, after the Rytm's hello (35, +0.5 s after the port came up: a hello forgets the seq tracks).
 Addresses [measured, rytm-emu]: the working pattern A01's live track t at 0x407dd8e3 + 917 t (+0x2c5 length, +0x2c7
-speed index), the PAGE LEDs 43..40 (page 1..4).
+speed index), the PAGE LEDs 64..67 (page 1..4), TRIG's 38.
 """
 import json
 import os
 import re
 import subprocess
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sidecar_host as SH   # noqa: E402  (0.5.3: the host speaks)
+import linkreset   # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EMU = os.environ.get("RYTM_EMU", os.path.join(os.path.dirname(ROOT), "rytm-emu"))
@@ -63,11 +65,13 @@ class Emu:
         self.out = os.path.join(os.environ.get("RYTM_OUT_ROOT") or os.path.join(ROOT, "build", "emu"), tag)
         os.makedirs(self.out, exist_ok=True)
         self.syms = json.load(open(os.path.join(self.out, "manifest.json")))["elek"]["symbols"]
+        self.late = {}   # a snapshot saved by a run rerun after a harness link reset: its clock is that much later (M)
 
     def run(self, name, length, events=(), extra=(), base=None, env=None, card=None):
         """events: (M, 'press', KEY[, hold M]) / (M, 'turn', 'ENC:DELTA', count, spacing M) / (M, 'usb', bytes).
         base: (snapshot, its clock in M) instead of the tag's base; (None, 0) a cold boot. card: another card image."""
         snap, start = base or self.base
+        start += self.late.get(snap, 0)
         at = lambda t: f"{start + t:g}M"   # noqa: E731
         save = os.path.join(self.out, f"sq_{name}.snap")
         cmd = [os.path.join(EMU, "target/release/dtboot"), self.fw, *(["--load", snap] if snap else []),
@@ -85,18 +89,24 @@ class Emu:
                 cmd += ["--usb-midi-file", f"{e[2]}@{at(e[0])}"]
             else:
                 cmd += ["--usb-midi", f"{e[2].hex()}@{at(e[0])}"]
-        cmd += list(extra)
+        cmd += list(extra) + linkreset.count_args()
         uo = os.path.join(self.out, f"sq_{name}.usb")
-        if os.path.exists(uo):
-            os.remove(uo)
-        r = subprocess.run(cmd, cwd=EMU, env=dict(os.environ, DTEMU_STRICT="1", DTBOOT_USB_OUT=uo,
-                                                  DTBOOT_END_PNG=os.path.join(self.out, f"sq_{name}.png"), **(env or {})),
-                           capture_output=True, text=True)
-        out = r.stdout + r.stderr
-        open(os.path.join(self.out, f"sq_{name}.dt.txt"), "w").write(" ".join(cmd) + "\n" + out)
-        bad = r.returncode != 0 or "FAULT" in out or "strict:" in out
+        rc = [0]
+
+        def go(c):
+            if os.path.exists(uo):
+                os.remove(uo)
+            r = subprocess.run(c, cwd=EMU, env=dict(os.environ, DTEMU_STRICT="1", DTBOOT_USB_OUT=uo,
+                                                    DTBOOT_END_PNG=os.path.join(self.out, f"sq_{name}.png"), **(env or {})),
+                               capture_output=True, text=True)
+            rc[0] = r.returncode
+            open(os.path.join(self.out, f"sq_{name}.dt.txt"), "w").write(" ".join(c) + "\n" + r.stdout + r.stderr)
+            return r.stdout + r.stderr, open(uo, "rb").read() if os.path.exists(uo) else b""
+        out, moved = linkreset.guard(name, cmd, go, EMU, self.syms.get("rytm-0026-remote-ui:st"), check)   # a link reset at the restore: rerun from a cut later (linkreset.py)
+        self.late[save] = self.late.get(snap, 0) + moved
+        bad = rc[0] != 0 or "FAULT" in out or "strict:" in out
         check(f"{name}: dtboot ran clean (strict, no fault)", not bad,
-              "" if not bad else str(re.findall(r".*(?:FAULT|strict:).*", out)[:3] or f"rc {r.returncode}"))
+              "" if not bad else str(re.findall(r".*(?:FAULT|strict:).*", out)[:3] or f"rc {rc[0]}"))
         msgs = []
         if os.path.exists(uo):
             d = open(uo, "rb").read()
@@ -297,6 +307,169 @@ def t_jump(e):
         check(f"jump {bk}: the 03 before that block's 2C", i3 is not None and i3 + 1 < len(p) and p[i3 + 1][4] == 0x2C and
               blk(p[i3 + 1][6:10]) == blk(p[i3][9:13]), i3)
 
+NX_ROWS, NX_SECT, NX_MODE = 0x412F3E7F, 0x412F5281, 0x413189A3   # stock's chain / song table (rui.c SQ_ROWS, SQ_SECT1 - 2, SQ_CHMODE)
+
+
+def t_nextpat(e):
+    """The next pattern (2D 02) against what stock plays (2D 03), A01..A04 of 16 steps. rel0-6-0 read row 0 of stock's
+    chain table whatever row it was on: a chain's next was wrong or missing, and back in pattern mode the old chain's first
+    pattern stayed "next" for good (the Pi then sent its track mask before every loop: the SEQ page closed, the owner's
+    unit 2026-12-22). A chain of 2 and of 3 (each switch named before it, the return too), back to pattern mode (nothing
+    named but a queue), a queue, a cancelled queue, a song's rows (a section's end is not followed: none) and over a section's end into the
+    next one, a chain made while playing."""
+    from concurrent.futures import ThreadPoolExecutor
+    len16 = {LIVE + 85760 * p + 85683: bytes([0, 16, 0, 16, 0, 0, 0]) for p in range(4)}   # 16 steps, one length for all tracks
+    row = lambda nx, sec, pat: bytes([nx >> 8 & 255, nx & 255, 0, 0, 0, sec, 0, 0]) + b"\xff" * 4 + bytes([0, 0, 0, 6, 0, 0, 0, pat])   # noqa: E731
+    b = lambda t, *ks: [(t, "press", "BANK_A", 60 + 50 * len(ks))] + [   # noqa: E731  (held; the chain's trigs overlap)
+        (t + 30 + 50 * i, "press", k, 40 + 50 * (len(ks) - 1 - i)) for i, k in enumerate(ks)]
+    m = [(300, "usb", mask2e((0,)))]
+    play, stop = lambda t: [(t, "press", "PLAY")], lambda t: [(t, "press", "STOP")]   # noqa: E731
+    # name: (events, length, the 03s, the last 02, the pokes)
+    song = {**len16, **{NX_ROWS + 20 * i: row(*r) for i, r in enumerate(((1, 0, 0), (2, 0, 1), (0xffff, 0, 2)))},
+            NX_SECT: bytes([255, 255, 0, 0, 0, 2, 0, 0]), NX_MODE: bytes([0, 0, 0, 2])}
+    sections = {**len16, **{NX_ROWS + 20 * i: row(*r) for i, r in enumerate(((1, 0, 0), (0xffff, 0, 1), (3, 1, 2), (0xffff, 1, 3)))},
+                NX_SECT: bytes([0, 1, 0, 0, 0, 1, 0, 0]), NX_SECT + 30: bytes([255, 255, 0, 2, 0, 3, 0, 0]), NX_MODE: bytes([0, 0, 0, 2])}
+    cases = dict(
+        chain2=(m + b(400, "T2", "T1") + play(700) + stop(2480), 2600, [(1, 0), (0, 1), (1, 0)], None, len16),
+        chain3=(m + b(400, "T1", "T2", "T3") + play(700) + stop(2480), 2600, [(0, 1), (1, 2), (2, 0), (0, 1)], None, len16),
+        back=(m + b(400, "T2", "T1") + play(700) + b(1350, "T1") + [(1500, "press", "CHAIN")] + b(1600, "T4") + stop(3680), 3800,
+              None, [3, 0x7F], len16),
+        queue=(m + play(400) + b(500, "T2") + stop(1380), 1500, [(0, 1)], [1, 0x7F], len16),
+        cancel=(m + play(400) + b(480, "T2") + b(600, "T1") + stop(1380), 1500, [], [0, 0x7F], len16),
+        song=(m + play(700) + stop(2480), 2600, [(0, 1), (1, 2)], [2, 0x7F], song),
+        edit=(m + play(400) + b(500, "T2", "T3") + stop(2380), 2500, [(0, 1), (1, 2), (2, 1), (1, 2)], None, len16),
+        sections=(m + play(700) + stop(2100), 2200, [(0, 1), (1, 2), (2, 3)], [3, 0x7F], sections))
+
+    def one(kv):
+        n, c = kv
+        return n, e.run(f"next_{n}", c[1], c[0], extra=e.pokes(c[4]))
+    with ThreadPoolExecutor(4) as x:
+        res = dict(x.map(one, cases.items()))
+    for n, (_ev, _len, want, last, _pk) in cases.items():
+        r = res[n]
+        seq_ = [(k, tuple(a[:2])) for k, a in reps(r) if k in (1, 2, 3)]
+        said, bad, playing, stale, sw = None, [], False, [], []   # (a switch while stopped, a pick's, is not looked at)
+        for i, (k, a) in enumerate(seq_):
+            if k == 1:
+                playing = a[0] == 1
+            elif k == 2:
+                said = a
+                if playing and a[1] != 0x7F:   # named while playing: the next 02 / 03 must be its switch, or take it back
+                    nx = next((y for y in seq_[i + 1:] if y[0] in (1, 2, 3)), (0, ()))
+                    if nx[0] == 3 and nx[1] != a:
+                        stale.append((a, nx))
+            elif playing:
+                sw.append(a)
+                if said != a:   # (over a section's end: named in the loop's last step, when stock has worked it out)
+                    bad.append((said, a))
+        print(f"  {n}: {' '.join(f'{k}:{a}' for k, a in seq_)}")
+        if want is None:   # the switches of the way back: the last one is the queue's
+            check(f"nextpat {n}: the chain played, then A04", len(sw) >= 2 and sw[-1][1] == 3, sw)
+        else:
+            check(f"nextpat {n}: the switches {want}", sw[:len(want)] == want and (len(want) > 1 or sw == want), sw)
+        check(f"nextpat {n}: each switch was the last 02's next", not bad and not stale, (bad, stale))
+        if n in ("chain2", "chain3", "song"):   # (rel0-6-0 named row 0's pattern first, the right one in the last step)
+            said2 = [a for k, a in seq_[[k for k, _ in seq_].index(1) + 1:] if k == 2 and a[1] != 0x7F]
+            check(f"nextpat {n}: one next a loop, named with the switch before it", len({a[0] for a in said2}) == len(set(said2)),
+                  said2)
+        if last:
+            check(f"nextpat {n}: at the end the 02 names {last}", [list(a) for k, a in seq_ if k == 2][-1:] == [last], seq_[-3:])
+
+
+def t_recout(e):
+    """3A 1 0 (NO on the Pi's SEQ page): the page closes and stock leaves GRID REC as RECORD does: 2D 08 0 7F, 06 0 0, the
+    grid object's flags and every LED equal the run where RECORD is pressed instead; a trig held then is let go by stock.
+    3A 0 0 (as before, and all an older Pi sends) closes the page only: GRID REC and seq mode stay. 3A 1 0 with GRID REC off
+    closes only; with the page already closed it does nothing. RECORD works as always after it."""
+    op = [(500, "usb", sx(0x3A, 0, 1)), (520, "usb", sx(0x34, 1, *[0x2F] * 16)), (520, "usb", sx(0x2F, 0x2F, 0x2B, 0x2B, 0x2B))]
+    pre = [(300, "usb", mask2e((0,))), (400, "press", "RECORD")]
+    grid = int.from_bytes(e.peek(e.base[0], 0x419F28D8, 4), "big")
+    flags = lambda r: e.peek(r["snap"], grid + 340, 32).hex()   # noqa: E731  (held trigs +344, live +361, grid +360, step +362)
+    a = e.run("recout_no", 800, pre + op + [(600, "usb", sx(0x3A, 1, 0))])
+    b = e.run("recout_rec", 800, pre + op + [(600, "usb", sx(0x3A, 0, 0)), (600, "press", "RECORD")])
+    c = e.run("recout_old", 800, pre + op + [(600, "usb", sx(0x3A, 0, 0))])
+    d = e.run("recout_off", 800, pre[:1] + op + [(600, "usb", sx(0x3A, 1, 0))])
+    f = e.run("recout_closed", 800, pre + [(600, "usb", sx(0x3A, 1, 0))])
+    g = e.run("recout_again", 900, pre + op + [(600, "usb", sx(0x3A, 1, 0)), (700, "press", "RECORD")])
+    last = lambda r, k: (reps(r, k) or [(k, None)])[-1][1]   # noqa: E731
+    print(f"  no {reps(a, 8)} {reps(a, 6)} {modes(a)} {flags(a)}\n  rec {reps(b, 8)} {flags(b)}")
+    check("recout: 3A 1 0 closes the page and ends seq mode and GRID REC", modes(a)[-1:] == [(0, 0, 1)] and
+          last(a, 8) == [0, 0x7F] and last(a, 6) == [0, 0], (modes(a), last(a, 8), last(a, 6)))
+    check("recout: the grid object as after RECORD", flags(a) == flags(b), (flags(a), flags(b)))
+    la, lb = e.leds(a["snap"]), e.leds(b["snap"])
+    check("recout: every LED as after RECORD", la == lb, [(i, la[i], lb.get(i)) for i in la if la[i] != lb.get(i)][:6])
+    check("recout: 3A 0 0 closes only: seq mode and GRID REC stay", modes(c)[-1:] == [(0, 0, 1)] and
+          last(c, 8) == [1, 0] and last(c, 6) == [0, 1], (modes(c), last(c, 8), last(c, 6)))
+    check("recout: 3A 1 0 without GRID REC closes only", modes(d)[-1:] == [(0, 0, 1)] and last(d, 6) == [0, 0], reps(d))
+    check("recout: 3A 1 0 with the page closed does nothing", last(f, 8) == [1, 0] and last(f, 6) == [0, 1], reps(f))
+    check("recout: RECORD turns GRID REC on again", last(g, 8) == [1, 0] and last(g, 6) == [0, 1], reps(g))
+
+
+def t_recouts(e):
+    """recout in the other states: 3A 1 0 against RECORD pressed at the same moment (the page closed by 3A 0 0): playing; T1
+    held (the host's trig); step record (RECORD held + STOP: its flag, and the word a pad leaves at the object's +76); live record (RECORD held + PLAY: GRID REC
+    is off, RECORD would turn it on: 3A 1 0 closes only, as 3A 0 0). 3A 1 0 then 3A 0 0 in one tick (and the other way
+    round): GRID REC left."""
+    grid = int.from_bytes(e.peek(e.base[0], 0x419F28D8, 4), "big")
+    obj = lambda r: (e.peek(r["snap"], grid + 64, 20) + e.peek(r["snap"], grid + 340, 32)).hex()   # noqa: E731
+    m, op = [(300, "usb", mask2e((0,)))], [(560, "usb", sx(0x3A, 0, 1)), (580, "usb", sx(0x34, 1, *[0x2F] * 16)),
+                                           (580, "usb", sx(0x2F, 0x2F, 0x2B, 0x2B, 0x2B))]
+    rec, no, shut = [(400, "press", "RECORD")], [(700, "usb", sx(0x3A, 1, 0))], [(700, "usb", sx(0x3A, 0, 0))]
+    key = shut + [(700, "press", "RECORD")]
+    st = [(400, "press", "RECORD", 60), (420, "press", "STOP")]
+    for nm, pre, other in (("playing", rec + [(480, "press", "PLAY")], key), ("trig held", rec + [(650, "press", "T1", 200)], key),
+                           ("step record", st, key), ("step record, pads played", st + [(480, "press", "SD", 20), (520, "press", "BD", 20)], key),
+                           ("live record", [(400, "press", "RECORD", 60), (420, "press", "PLAY")], shut)):
+        a, b = (e.run(f"recouts_{nm.replace(' ', '_').replace(',', '')}_{w}", 950, m + pre + op + x) for w, x in (("no", no), ("rec", other)))
+        g = [reps(r, 8)[-1][1] + reps(r, 6)[-1][1] for r in (a, b)]
+        print(f"  {nm}: 08 + 06 {g}, object {obj(a)} {obj(b)}")
+        check(f"recouts {nm}: seq mode, record state and the grid object as after " + ("RECORD" if other is key else "3A 0 0"),
+              g[0] == g[1] and obj(a) == obj(b) and (other is not key or g[0] == [0, 0x7F, 0, 0]), g)
+        la, lb = e.leds(a["snap"]), e.leds(b["snap"])
+        check(f"recouts {nm}: every LED too", la == lb, [(i, la[i], lb.get(i)) for i in la if la[i] != lb.get(i)][:4])
+    for nm, two in (("1 0 then 0 0", [(700, "usb", sx(0x3A, 1, 0) + sx(0x3A, 0, 0))]), ("0 0 then 1 0", [(700, "usb", sx(0x3A, 0, 0) + sx(0x3A, 1, 0))])):
+        r = e.run(f"recouts_{nm.replace(' ', '')}", 900, m + rec + op + two)
+        check(f"recouts 3A {nm} in one tick: GRID REC left", reps(r, 6)[-1][1] == [0, 0], reps(r, 6))
+
+
+def t_bankbook(e):
+    """0026's key books (stock_down) hold no BANK key after BANK_A was held with NO, YES, RECORD, PLAY, STOP, FUNC, PAGE or BANK_B:
+    pressed inside, let go after it, or down before it (a stuck one made every trig stock's in the first spk build). Seq mode."""
+    from concurrent.futures import ThreadPoolExecutor
+    c = {}
+    for k in ("NO", "YES", "RECORD", "PLAY", "STOP", "FUNC", "PAGE", "BANK_B"):
+        c[k, "inside"] = [(600, "press", "BANK_A", 150), (660, "press", k, 40)]
+        c[k, "let go after"] = [(600, "press", "BANK_A", 100), (660, "press", k, 150)]
+        c[k, "down before"] = [(600, "press", k, 200), (660, "press", "BANK_A", 60)]
+    pre = [(300, "usb", mask2e((0,))), (400, "press", "RECORD")]
+    with ThreadPoolExecutor(3) as x:
+        for (k, how), r in zip(c, x.map(lambda kv: e.run(f"bankbook_{kv[0][0]}_{kv[0][1].replace(' ', '')}", 1000, pre + kv[1]), c.items())):
+            check(f"bankbook: BANK_A with {k} {how}: no BANK key left in the books", not held_keys(e, r["snap"]), held_keys(e, r["snap"]))
+
+
+def t_ledload(e):
+    """A project loaded while the host owns the LEDs (BD a seq track, GRID REC, 34 and 2F): the load's keys work as without the host
+    (the same screen at the end), and once the host lets go (2E of no track, 34 0, 2F 7F) every LED is what the run without
+    the host shows."""
+    import pj_emu as PJ
+    args, t = PJ.presses(PJ.seq("load", 1), 700)
+    ev = []
+    for a in args[1::2]:
+        k, at = a.split("@")
+        at, _, h = at.partition(":")
+        ev.append((int(at[:-1]), "press", k, *([int(h[:-1])] if h else [])))
+    rec = [(300, "usb", mask2e(())), (400, "press", "RECORD")]
+    a = e.run("ledload_host", t + 700, rec + [(320, "usb", mask2e((0,))), (500, "usb", sx(0x34, 1, *[0x2F] * 16)),
+                                              (500, "usb", sx(0x2F, 0x2F, 0x2B, 0x2B, 0x2B))] + ev +
+              [(t + 200, "usb", mask2e(()) + sx(0x34, 0) + sx(0x2F, 127, 127, 127, 127))])
+    b = e.run("ledload_none", t + 700, rec + ev)
+    la, lb = e.leds(a["snap"]), e.leds(b["snap"])
+    act = [[x[6:9].hex() for x in r["msgs"] if x[4] == 0x4B] for r in (a, b)]
+    print(f"  project reports {act}")
+    check("ledload: the project was loaded, the same in both", act[0] == act[1] and len(act[0]) > 1, act)
+    check("ledload: the same screen", png(e, "ledload_host") == png(e, "ledload_none"))
+    check("ledload: every LED stock's after the host let go", la == lb, [(i, la[i], lb.get(i)) for i in la if la[i] != lb.get(i)][:6])
+
 
 def t_fill(e):
     """1042: FILL reaches the host (2D 0C, the host's FILL / !FILL trig conditions): held while playing -> 0C 1, its release
@@ -346,9 +519,9 @@ def t_mode(e):
     check("mode: T1..T8 red 0x0F, T9..T16 white 0x6F (the host's 34)",
           all(lv[i] == [0x0F] * 4 for i in range(8)) and all(lv[i] == [0x6F] * 4 for i in range(8, 16)),
           [lv.get(i) for i in (0, 8)])
-    check("mode: PAGE LEDs 43 42 41 = 2F 2B 2B (the host's), 40 stock's (7F)",
-          lv[43] == [0x2F] * 4 and lv[42] == [0x2B] * 4 and lv[41] == [0x2B] * 4 and lv[40] != [0x7F] * 4,
-          [lv.get(i) for i in (43, 42, 41, 40)])
+    check("mode: PAGE LEDs 64 65 66 = 0F 04 04 (the host's 2F 2B 2B as stock's reds), 67 stock's (7F), TRIG's 38 blue",
+          lv[64] == [0x0F] * 4 and lv[65] == [4] * 4 and lv[66] == [4] * 4 and lv[67] != [0x7F] * 4 and
+          lv[38] == [0x2F] * 4, [lv.get(i) for i in (64, 65, 66, 67, 38)])
     base = e.peek(e.base[0], LIVE, TRACK)
     check("mode: BD's live track unchanged (no stock trig placed)", e.peek(r["snap"], LIVE, TRACK) == base)
     ev2 = ev + [(700, "press", "RECORD"), (750, "press", "T9")]
@@ -357,7 +530,7 @@ def t_mode(e):
     check("mode: T9 then not the host's", (0x08, 1) not in keys(r2), keys(r2))
     lb, lo = e.leds(e.base[0]), e.leds(r2["snap"])
     check("mode: every trig and PAGE LED stock's again (as in the base)",
-          all(lo[i] == lb[i] for i in list(range(16)) + [40, 41, 42, 43]), [(i, lo[i], lb[i]) for i in (0, 43)])
+          all(lo[i] == lb[i] for i in list(range(16)) + [*range(38, 44)]), [(i, lo[i], lb[i]) for i in (0, 38)])
 
 
 def t_stock(e):
@@ -493,9 +666,24 @@ def struct_words(e, snap, name, names):
 # The control frame's records are read from the end snapshot. The firmware clears them between a block's sender and the
 # next block's consumers, so a snapshot that lands in that window reads zeros. Where the window falls depends on the
 # audio's phase against the clock, which a build's boot moves [measured, rui1036: 900 M lands in it, 899.9 M and 900.1 M
-# read the held records]. The pin runs end 0.1 M (5 us) off the round numbers.
+# read the held records]. The pin runs end 0.1 M (5 us) off the round numbers, and pin_run() moves a run that still
+# lands in the window: there stock has written the block's records (mode byte set, not yet sent) and the pin has not
+# yet written BD's, which reads zeros [measured, a 0031 dev build: 900.1 M in it, 900.05 M and 900.2 M out of it]. SD
+# (voice 1, never pinned, a record in the base) tells: its record whole and its mode byte 0 = no block in the making.
 PH = 0.1
 PIN_NAMES = "mask silent open closing was decay attack hold calls blocks starts closes vel_fix isr_max silents".split()
+
+
+def pin_run(e, name, length, events):
+    """e.run ending PH off `length`, moved (2 PH, PH / 2, 3 PH) while the end snapshot lands in the records' window;
+    the last try stands when none is out of it, and the checks on it then fail."""
+    for ph in (PH, 2 * PH, PH / 2, 3 * PH):
+        r = e.run(name, length + ph, events)
+        sd = frame_words(e, r["snap"], 1)[2]
+        if int(sd, 16) and sd[8:10] == "00":
+            break
+        print(f"  {name}: the snapshot at +{ph:g} M lands in the records' window (SD {sd}): moved")
+    return r
 
 
 def sine_wav(path, secs=6.0, hz=220.0, amp=0.5):
@@ -557,7 +745,7 @@ def t_pin(e):
     au = lambda n: ["--every", "50M", "--ob-in", f"{wav}:4", "--analog-wav", os.path.join(e.out, f"{n}.wav")]  # noqa: E731
     e.run("pin_stock", 600, [(100, "usb", mask2e(()))], extra=au("pin_stock"), base=fb)
     e.run("pin_fm", 600, [(100, "usb", mask2e((0,)))], extra=au("pin_fm"), base=fb)
-    r = e.run("pin_on", 900 + PH, [(300, "usb", mask2e((0,)))])
+    r = pin_run(e, "pin_on", 900, [(300, "usb", mask2e((0,)))])
     b0, b1 = frame_words(e, e.base[0], 0), frame_words(e, e.base[0], 1)
     w0, w1 = frame_words(e, r["snap"], 0), frame_words(e, r["snap"], 1)
     print(f"  base v0 {b0}, pinned v0 {w0}; v1 {b1} / {w1}")
@@ -581,19 +769,19 @@ def t_pin(e):
     check("pin: the Sidecar's audio on an empty BD track: silent in stock, heard pinned (> 30 dB more)",
           rs < 1e-4 and ro > 0.003 and ro > 30 * max(rs, 1e-6), (rs, ro))
     ev = [(300, "usb", mask2e((0,))), (400, "usb", silent46((0,)))]
-    r2 = e.run("pin_silent", 500 + PH, ev)
+    r2 = pin_run(e, "pin_silent", 500, ev)
     w = frame_words(e, r2["snap"], 0)
     d = struct_words(e, r2["snap"], "pin", PIN_NAMES)
     dec = f"{d['decay'] & 0xFFFFF:05x}"   # the firmware clears the mode byte after each send, as on stock's records
     check("pin: 46 BD silent: stock's decay record (00000080 b01..... / 001.....) on both copies",
           w[2][:8] == "00000080" and w[2][8:11] in ("b01", "001") and w[2][11:] == dec and w[3] == w[2] and
           d["closes"] == 1, (w, d["closes"]))
-    r3 = e.run("pin_reopen", 600 + PH, ev + [(500, "usb", silent46(()))])
+    r3 = pin_run(e, "pin_reopen", 600, ev + [(500, "usb", silent46(()))])
     w = frame_words(e, r3["snap"], 0)
     d = struct_words(e, r3["snap"], "pin", PIN_NAMES)
     check("pin: 46 with nothing silent: open again (held at 127, a second start)",
           held(w[2], d) and d["starts"] == 2, (w, d["starts"]))
-    r4 = e.run("pin_off", 600 + PH, [(300, "usb", mask2e((0,))), (450, "usb", mask2e(()))])
+    r4 = pin_run(e, "pin_off", 600, [(300, "usb", mask2e((0,))), (450, "usb", mask2e(()))])
     w = frame_words(e, r4["snap"], 0)
     d = struct_words(e, r4["snap"], "pin", PIN_NAMES)
     check("pin: unmarked (2E mask 0): BD closes (decay) until stock starts it", w[2][:8] == "00000080" and
@@ -681,6 +869,16 @@ def edits(r):
     return [(a[0], a[1], a[2], a[3], a[4], a[5] | a[6] << 7 | a[7] << 14) for k, a in reps(r, 0x0A) if len(a) == 8]
 
 
+def ed_drops(e, snap):
+    """0026's ed.drops: past the queue (ED_NQ x 8 bytes: ed's first field), qh and qt. The queue's length: the one whose words after it fit"""
+    a = e.syms["rytm-0026-remote-ui:ed"]
+    for n in (8, 24):
+        qh, qt, drops, sent, calls = (int.from_bytes(e.peek(snap, a + 8 * n + 4 * i, 4), "big") for i in range(5))
+        if qh == qt == sent and 0 < sent <= calls < 1000 and drops <= calls:
+            return drops
+    raise AssertionError("ed: no queue length fits")
+
+
 def t_edits(e):
     """The stock edit functions report 2D 0A (op, pattern, track, ok, src 0, arg): pattern copy / paste (+ its undo
     check) / undo / clear (FUNC + REC / STOP / PLAY outside GRID REC); in GRID REC on BD (not a seq track): track copy /
@@ -691,7 +889,7 @@ def t_edits(e):
     ed = edits(r)
     print(f"  pattern: {ed}")
     check("edits: pattern copy, paste (undo check 0 first), undo (ok 1, kind 2), clear (undo check kind 1: 0)",
-          [(x[0], x[3], x[5]) for x in ed] == [(1, 1, 0), (4, 0, 2), (2, 1, 0), (4, 1, 2), (4, 0, 1), (3, 1, 0)] and
+          [(x[0], x[3], x[5]) for x in ed] == [(1, 1, 0), (4, 0, 2), (2, 1, 0), (4, 1, 2), (4, 0, 1), (3, 1, 1)] and
           all(x[1] == 0 and x[2] == 0x7F and x[4] == 0 for x in ed), ed)
     ev = ([(300, "usb", mask2e(())), (320, "press", "RECORD")] + f(400, "RECORD") + f(450, "STOP") + f(500, "PLAY") +
           [(550, "press", "PAGE", 60)] + f(560, "RECORD") + [(630, "press", "PAGE", 60)] + f(640, "STOP") +
@@ -704,8 +902,7 @@ def t_edits(e):
           "trig copy, paste", ops == [(5, 1), (8, 0), (6, 1), (8, 0), (7, 1), (9, 1), (12, 0), (10, 1), (13, 1), (14, 1)],
           ops)
     check("edits: track 0 (BD), pattern 0, src 0", all(x[1] == 0 and x[2] == 0 and x[4] == 0 for x in ed), ed)
-    d = e.peek(r["snap"], e.syms["rytm-0026-remote-ui:ed"] + 8 * 8 + 8, 4)
-    check("edits: none dropped", int.from_bytes(d, "big") == 0, d.hex())
+    check("edits: none dropped", ed_drops(e, r["snap"]) == 0, ed_drops(e, r["snap"]))
 
 
 def t_bankcopy(e):
@@ -727,6 +924,41 @@ def t_bankcopy(e):
     check("bankcopy: BANK + T2 + STOP (held) reports a PASTE onto A02 (op 2, pattern 1, ok 1)",
           len(ps) == 1 and ps[0][1] == 1 and ps[0][3] == 1, ed)
     check("bankcopy: the working pattern stays A01", e.peek(r["snap"], 0x405c8d04, 1)[0] == 0, e.peek(r["snap"], 0x405c8d04, 1))
+
+
+def bank(t, keys, act, hold):
+    """BANK A held, the trigs `keys` held from t + 30 on and `act` (held as long: the menu asks and does it while it is down)"""
+    return ([(t, "press", "BANK_A", 120)] + [(t + 30 + 3 * i, "press", f"T{k}", hold) for i, k in enumerate(keys)] +
+            [(t + 100, "press", act, hold - 90)])
+
+
+def t_bankclear(e):
+    """BANK + trig(s) + PLAY (held) clears those patterns: each reports CLEAR PAT (op 3) with its own number and argument 1 ("the pattern
+    named is the one cleared"), with no undo check (op 4) before it; the working pattern, A01, is named only when it is cleared itself. FUNC + PLAY: op 4
+    first, then op 3 with argument 1. Before that every one named A01 with argument 0, and the Sidecar cleared A01's poly tracks."""
+    for nm, keys in (("one", [2]), ("three", [2, 5, 16]), ("own", [1])):
+        r = e.run("ed_bclr_" + nm, 1800, [(300, "usb", mask2e(()))] + bank(350, keys, "PLAY", 1300))
+        ed = edits(r)
+        print(f"  BANK + {keys} + PLAY: {ed}")
+        check(f"bankclear {nm}: a CLEAR of each pattern, argument 1, no undo check", ed == [(3, k - 1, 0x7F, 1, 0, 1) for k in keys], ed)
+        check(f"bankclear {nm}: the working pattern stays A01", e.peek(r["snap"], 0x405c8d04, 1)[0] == 0)
+    r = e.run("ed_bclr_func", 700, [(300, "usb", mask2e(())), (350, "press", "FUNC", 30), (360, "press", "PLAY"),
+                                    (450, "press", "FUNC", 30), (460, "press", "PLAY")])
+    ed = edits(r)
+    print(f"  FUNC + PLAY twice: {ed}")
+    check("bankclear: FUNC + PLAY on A01: the undo check, then CLEAR of A01 with argument 1; again: undone, no CLEAR",
+          ed == [(4, 0, 0x7F, 0, 0, 1), (3, 0, 0x7F, 1, 0, 1), (4, 0, 0x7F, 1, 0, 1)], ed)
+
+
+def t_bankmany(e):
+    """A BANK paste onto 12 and 16 patterns and a BANK clear of 16: every target reported, once, in order, none dropped (the queue of 8 lost the rest)."""
+    cp = [(350, "press", "BANK_A", 120), (380, "press", "T3", 80), (420, "press", "RECORD")]
+    for nm, n, act, op in (("paste12", 12, "STOP", 2), ("paste16", 16, "STOP", 2), ("clear16", 16, "PLAY", 3)):
+        r = e.run("ed_bm_" + nm, 2400, [(300, "usb", mask2e(()))] + (cp if op == 2 else []) + bank(600, range(1, n + 1), act, 1700))
+        ed = [x for x in edits(r) if x[0] == op]
+        print(f"  {nm}: {len(ed)} reports, dropped {ed_drops(e, r['snap'])}: {[x[1] for x in ed]}")
+        check(f"bankmany {nm}: all {n} reported once, in order", [x[1] for x in ed] == list(range(n)) and all(x[3] == 1 for x in ed), ed)
+        check(f"bankmany {nm}: none dropped", ed_drops(e, r["snap"]) == 0, ed_drops(e, r["snap"]))
 
 
 def t_savereload(e):
@@ -936,7 +1168,7 @@ def t_fillwrite(e):
 
 
 def t_fillpersist(e):
-    """fix/fill-persist (the owner, OS 1.74: a fill gone after SAVE PATTERN and a power-off): the host writes FILL's
+    """fix/fill-persist (OS 1.74: a fill gone after SAVE PATTERN and a power-off): the host writes FILL's
     pattern as a 0x54 (pattern n) to the active pattern n, not as a 0x5A (pattern X). Stock keeps two copies of a
     pattern: the live expanded one the sequencer plays (0x407dd8e3, BD's lock words at 0x407e0774) and the stored compact
     one (13101 B a pattern at 0x405c8f38 + 13101 (n + 1), its 72 lock slots at +0x2091) inside the working state the
@@ -1321,9 +1553,12 @@ def t_freezeprobe(e):
     """(2026-10-29, the freezes on rel0-3-0) 0026's freeze probe: the UI task stuck for over 2 s - looping in it (fp.test
     1) or blocked (fp.test 2: asleep in a loop in rui_tick) - is reported from the audio interrupt as 4E 01 <running>
     <stalled s> {word x 9}: running 1 for the loop; for the blocked task its resume PC and stack, a return address into
-    rui_tick among them. With nothing stuck, no 4E."""
+    rui_tick among them. With nothing stuck, no 4E. (2026-12-23) The loop is named too: the interrupted PC, in rui_tick,
+    and the return addresses above it, the stock UI loop's call of the tick among them."""
     fpa = e.syms["rytm-0026-remote-ui:fp"]
     tick = e.syms["rytm-0026-remote-ui:rui_tick"]
+    # rui_tick's end: the next 0026 symbol (gcc places the test loops after the body, which grows with the tick's work)
+    end = min((a for n, a in e.syms.items() if n.startswith("rytm-0026-remote-ui:") and a > tick), default=tick + 0x200)
 
     def probes(r):
         out = []
@@ -1333,17 +1568,65 @@ def t_freezeprobe(e):
                      for i in range(9)]
                 out.append((m[6], m[7], w))
         return out
-    r = e.run("fp_none", 1200, [(300, "usb", sx(0x3C))])
+    r = e.run("fp_none", 1200, [(300, "usb", sx(0x3C))], extra=e.pokes({fpa + 4: (5).to_bytes(4, "big")}))
     check("freezeprobe: nothing stuck: no 4E", not probes(r), probes(r))
+    check("freezeprobe: a UI tick clears the looks waited (fp.spare)", e.peek(r["snap"], fpa + 4, 4) == bytes(4))
     r = e.run("fp_loop", 1200, [(300, "usb", sx(0x3C))], extra=e.pokes({fpa + 20: (1).to_bytes(4, "big")}))
     p = probes(r)
     print(f"  loop: {[(a, b, [hex(x) for x in w[:3]]) for a, b, w in p[:2]]}")
     check("freezeprobe: a loop in the UI task: 4E running 1, stalled >= 2 s", p and p[0][0] == 1 and p[0][1] >= 2, p[:1])
+    check("freezeprobe: the loop's PC: every 4E's first word in rui_tick", p and all(tick <= w[0] < end for _, _, w in p),
+          [hex(w[0]) for _, _, w in p])
+    check("freezeprobe: the loop's callers: a return address in the stock UI task's code (0x400a2000..0x400a5000) among the 8",
+          p and all(any(0x400a2000 <= x < 0x400a5000 for x in w[1:]) for _, _, w in p), [[hex(x) for x in w[1:]] for _, _, w in p[:2]])
     r = e.run("fp_block", 1200, [(300, "usb", sx(0x3C))], extra=e.pokes({fpa + 20: (2).to_bytes(4, "big")}))
     p = probes(r)
-    print(f"  blocked: {[(a, b, [hex(x) for x in w]) for a, b, w in p[:1]]}  rui_tick {tick:#x}")
+    print(f"  blocked: {[(a, b, [hex(x) for x in w]) for a, b, w in p[:1]]}  rui_tick {tick:#x}..{end:#x}")
     check("freezeprobe: the UI task blocked: 4E running 0 with its stack, a return address into rui_tick in it",
-          p and p[0][0] == 0 and any(tick <= x < tick + 0x200 for x in p[0][2]), [(a, b, [hex(x) for x in w]) for a, b, w in p[:1]])
+          p and p[0][0] == 0 and any(tick <= x < end for x in p[0][2]), [(a, b, [hex(x) for x in w]) for a, b, w in p[:1]])
+
+
+def probes4e(r):
+    """4E: [(running, stalled s, [9 words])]"""
+    return [(m[6], m[7], [m[8 + 5 * i] << 28 | m[9 + 5 * i] << 21 | m[10 + 5 * i] << 14 | m[11 + 5 * i] << 7 | m[12 + 5 * i] for i in range(9)])
+            for m in r["msgs"] if m[4] == 0x4E and len(m) == 54]
+
+
+# A stuck UI task, put over rui_tick by the test (position independent; m68k-elf-as -mcpu=5475): +0 the address of fp.sent_look, cleared in every pass so that
+# each look reports; +4 start: bsr.l a; a: jsr (0,%a0,%d0.l) to b; b: jsr (c,%pc,%d0.l); c, for ever: 64 pairs {0x42fc2000, 0x40001234} pushed - an exception
+# frame's first long and a pc that is not here - then dropped but for 0..31 longs, so they lie dead below a stack of changing depth; 500 turns of a delay loop
+FP_STUCK = bytes.fromhex("00000000700061ff0000000660f641fa00084eb008004e754ebb08044e75267affe07e002a4f70402f3c400012342f3c42fc2000538066f0284d52877c1fcc87e58e99c62e4c4293203c000001f4538066fc2e4d60ce")
+FP_AT, FP_LOOP = 0x47bd0000, 0x24
+
+
+def t_freezeframe(e):
+    """The probe names the place of a loop however the task's stack looks: false frames of the same vector dead right below the stack, its depth changing;
+    a report at every look. Every pc in the loop, never the false one; the three callers: a bsr.l and a jsr of both indexed forms."""
+    fpa, tick = e.syms["rytm-0026-remote-ui:fp"], e.syms["rytm-0026-remote-ui:rui_tick"]
+    code = (fpa + 12).to_bytes(4, "big") + FP_STUCK[4:]
+    r = e.run("fp_frame", 3600, [(300, "usb", sx(0x3C))], extra=e.pokes({FP_AT: code, tick: b"\x4e\xf9" + (FP_AT + 4).to_bytes(4, "big")}))
+    p = probes4e(r)
+    pcs = [w[0] for _, _, w in p]
+    bad = [hex(x) for x in pcs if not FP_AT + FP_LOOP <= x < FP_AT + len(code)]
+    print(f"  {len(p)} reports, pcs {sorted({hex(x) for x in pcs})[:12]}, outside the loop {len(bad)}: {sorted(set(bad))}")
+    check("freezeframe: a report at many looks (40 or more)", len(p) >= 40, len(p))
+    check("freezeframe: every report's pc lies in the loop", p and not bad, bad[:5])
+    want = [FP_AT + 0x1c, FP_AT + 0x16, FP_AT + 0x0c]
+    check("freezeframe: its callers, nearest first: jsr (d8,pc,Xn), jsr (d8,An,Xn), bsr.l", p and all(w[1:4] == want for _, _, w in p),
+          [[hex(x) for x in w[1:5]] for _, _, w in p if w[1:4] != want][:2])
+
+
+def t_freezeport(e):
+    """The UI task stuck while the port is down: nothing is lost, the report goes when the port is back, with the loop's pc"""
+    fpa, tick = e.syms["rytm-0026-remote-ui:fp"], e.syms["rytm-0026-remote-ui:rui_tick"]
+    end = min(a for n, a in e.syms.items() if n.startswith("rytm-0026-remote-ui:") and a > tick)
+    s = e.run("fp_port0", 700, [(300, "usb", sx(0x3C))])
+    b = e.base[1] + 700
+    r = e.run("fp_port", 2600, [], base=(s["snap"], b), extra=["--usb-host-gone", f"{b + 20}M:{b + 1200}M"] + e.pokes({fpa + 20: (1).to_bytes(4, "big")}))
+    p = probes4e(r)
+    print(f"  {[(a, b, hex(w[0])) for a, b, w in p]}")
+    check("freezeport: the first report comes after the port's return (5.9 s stuck), running, its pc in rui_tick",
+          p and p[0][0] == 1 and p[0][1] >= 5 and all(tick <= w[0] < end for _, _, w in p), [(a, b, hex(w[0])) for a, b, w in p])
 
 
 def modes(r):
@@ -1609,7 +1892,7 @@ def t_recleds(e):
     a = e.run("recleds_page", 900, pre + pg + alive + off + close)
     b = e.run("recleds_stock", 900, pre + off)
     la, lb = e.leds(a["snap"]), e.leds(b["snap"])
-    diff = [(i, la.get(i), lb.get(i)) for i in list(range(16)) + [40, 41, 42, 43] if la.get(i) != lb.get(i)]
+    diff = [(i, la.get(i), lb.get(i)) for i in list(range(16)) + [*range(38, 44), *range(64, 68)] if la.get(i) != lb.get(i)]
     print(f"  modes {modes(a)}; LEDs that differ: {diff[:6]}")
     check("recleds: after RECORD off and the page gone, the trig and PAGE LEDs are stock's (as without the page)",
           not diff, diff[:6])
@@ -1911,9 +2194,9 @@ def t_otherfm(e):
     check("otherfm: the selection byte BD at every sample", lg and all(x[1] == 0 for x in lg), sorted({x[1] for x in lg}))
 
 
-TESTS = dict(pingate=t_pingate, recleds=t_recleds, savereload=t_savereload, jump=t_jump, fill=t_fill, ticks=t_ticks, switch=t_switch, pause=t_pause, mode=t_mode, stock=t_stock, rec=t_rec, state=t_state, solo=t_solo,
-             hello=t_hello, pin=t_pin, pinvel=t_pinvel, edits=t_edits, bankcopy=t_bankcopy, seqedit=t_seqedit, scale=t_scale, dirty=t_dirty,
-             fetch=t_fetch, fetchrace=t_fetchrace, freezeprobe=t_freezeprobe, noreload=t_noreload, yestime=t_yestime, trktrig=t_trktrig, trkfx=t_trkfx, trkyes=t_trkyes, playmode=t_playmode, lockkeys=t_lockkeys, yes=t_yes, disp=t_disp,
+TESTS = dict(nextpat=t_nextpat, recout=t_recout, recouts=t_recouts, bankbook=t_bankbook, ledload=t_ledload, pingate=t_pingate, recleds=t_recleds, savereload=t_savereload, jump=t_jump, fill=t_fill, ticks=t_ticks, switch=t_switch, pause=t_pause, mode=t_mode, stock=t_stock, rec=t_rec, state=t_state, solo=t_solo,
+             hello=t_hello, pin=t_pin, pinvel=t_pinvel, edits=t_edits, bankcopy=t_bankcopy, bankclear=t_bankclear, bankmany=t_bankmany, seqedit=t_seqedit, scale=t_scale, dirty=t_dirty,
+             fetch=t_fetch, fetchrace=t_fetchrace, freezeprobe=t_freezeprobe, freezeframe=t_freezeframe, freezeport=t_freezeport, noreload=t_noreload, yestime=t_yestime, trktrig=t_trktrig, trkfx=t_trkfx, trkyes=t_trkyes, playmode=t_playmode, lockkeys=t_lockkeys, yes=t_yes, disp=t_disp,
              seqpage=t_seqpage, trigkey=t_trigkey, trkpad=t_trkpad, upcombo=t_upcombo, upseq=t_upseq, fillwrite=t_fillwrite, fillpersist=t_fillpersist, fillqueue=t_fillqueue,
              otherplay=t_otherplay, otherplay_live=t_otherplay_live, otherprobe=t_otherprobe, otherfm=t_otherfm)
 

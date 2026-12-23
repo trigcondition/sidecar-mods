@@ -10,11 +10,15 @@ DTEMU_STRICT=1 with --usb-host --usb-midi-real and rytm-teensy sim/remote_ui.py 
 reports). Times are ms after the base snapshot (200 M instructions = 1 emulated second; 1 audio block = 32 frames =
 0.667 ms). The arrays (the same SRAM addresses on 1.73 and 1.74): g = 26 + 42 t + w; the target 0x8000e57c (u16), the
 smoother's state 0x8000ee84 (u32, value << 16), the effective 0x8000f774 (u16, 8.8).
-The M0 probes (not in "all"): m0a m0c m0d m0e. RYTM_EMU, RYTM_TEENSY: the checkouts (defaults beside this one).
+The M0 probes (not in "all"): m0a m0c m0d m0e. Named only too: fastphase (fastexact from three starts). RYTM_EMU,
+RYTM_TEENSY: the checkouts (defaults beside this one).
 """
+import math
 import os
 import re
+import subprocess
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rui_emu as R    # noqa: E402  (Emu, check, usb, states, the protocol module as R.P)
@@ -304,11 +308,17 @@ def t_stack(e):
     print(f"    LFO alone {[hex(x) for x in a[n0:n0 + 6]]}  + offset {[hex(x) for x in b[n0:n0 + 6]]}")
     check("stack: the LFO moves VOL", len(set(a[n0:])) > 4, len(set(a[n0:])))
     # A status line can fall inside the audio interrupt between the stock's rebuild of the effective array and S-post:
-    # that sample reads the LFO's value without the offset (difference 0). Which samples do depends on the build's
-    # timing (measured: 0 of 140 on cpl2 and 1 on cpl3 at every 0.4M; 15 and 11 of 144 at 0.39M, on both, every 13th).
-    # So: 0x0a00 everywhere, but for single samples of 0 between two of 0x0a00, at most one in eight.
+    # that sample reads the LFO's value without the offset (difference 0), or, inside the rebuild, the base itself.
+    # Which samples do depends on the build's timing (measured: 0 of 140 on cpl2 and 1 on cpl3 at every 0.4M; 15 and
+    # 11 of 144 at 0.39M, on both, every 13th), and the two runs need not be in the window at the same sample (the core-ar2 port:
+    # one run reads the base, the other the previous block's value). So: 0x0a00 everywhere, but for single samples
+    # between two of 0x0a00 that read the same in both runs or the base in either, at most one in eight.
+    # Keep 0.37M (0.38M passes too): since the core-ar2 port a 0.39M run FAILS, as there the rebuild window spans two adjacent
+    # samples (no offset, then the base in both runs), which the lone rule rejects by design.
+    base = tgt(e, s0, 0, W_VOL)
     odd = [i for i, x in enumerate(d) if x != 0xa00]
-    lone = all(d[i] == 0 and (i == 0 or d[i - 1] == 0xa00) and (i + 1 == len(d) or d[i + 1] == 0xa00) for i in odd)
+    lone = all((d[i] == 0 or base in (a[n0 + i], b[n0 + i])) and (i == 0 or d[i - 1] == 0xa00) and
+               (i + 1 == len(d) or d[i + 1] == 0xa00) for i in odd)
     check("stack: with the offset, eff = the LFO's - 0x0a00 at every sample after the message (a sample taken mid-interrupt apart)",
           d and lone and len(odd) * 8 <= len(d), (len(odd), len(d), sorted(set(d))[:6]))
     _, c = series(e, "stack-dep", T0 + 300, lfo_pokes(0x5000) + msg(off_msg(k, 0, [(0, W_DEP, 1024)])), [(0, W_VOL)],
@@ -316,8 +326,11 @@ def t_stack(e):
     _, dd = series(e, "stack-dep2", T0 + 300, lfo_pokes(0x6000), [(0, W_VOL)], every="0.37M")
     c, dd = c[(0, W_VOL)], dd[(0, W_VOL)]
     m = [i for i in range(n0, min(len(c), len(dd))) if c[i] != dd[i]]
+    # (a lone sample where either run reads the base: taken inside the rebuild window in one run only, as above)
+    mid = [i for i in m if base in (c[i], dd[i]) and i - 1 not in m and i + 1 not in m]
     check("stack: DEP +16 steps by the Sidecar = DEP poked 16 steps higher (LFO 1 reads the S-pre word)",
-          len(c) > n0 and not m, (len(m), [(hex(c[i]), hex(dd[i])) for i in m[:4]]))
+          len(c) > n0 and len(mid) == len(m) and len(m) * 8 <= len(c) - n0,
+          (len(m), [(hex(c[i]), hex(dd[i])) for i in m if i not in mid][:4]))
 
 
 def t_override(e):
@@ -346,12 +359,15 @@ def t_override(e):
     a, b = a[(0, W_VOL)], b[(0, W_VOL)]
     n0 = int(len(a) * (T0 + 20) / (T0 + 200))
     # (a sample between stage A and pm's S write reads the LFO's word alone, b == a: the sampling gap, dropped; most
-    # samples must be past it)
+    # samples must be past it. A lone sample where either run reads the base was taken inside the rebuild window in one
+    # run only (as in t_stack): dropped too, at most one in eight)
     idx = [i for i in range(n0, min(len(a), len(b))) if b[i] != a[i]]
     bad = [i for i in idx if b[i] != max(0, min(0x7fff, 0x3200 + a[i] - base))]
+    mid = [i for i in bad if base in (a[i], b[i]) and i - 1 not in bad and i + 1 not in bad]
+    bad = [i for i in bad if i not in mid]
     check("override: with LFO 1 on VOL: eff = 0x3200 + (the LFO run's eff - base), every sample", len(a) > n0 and
-          not bad and len(idx) * 3 > (len(a) - n0) * 2 and len(set(b[n0:])) > 3,
-          [(hex(a[i]), hex(b[i])) for i in bad[:4]] or (len(idx), len(a) - n0))
+          not bad and len(mid) * 8 <= len(a) - n0 and len(idx) * 3 > (len(a) - n0) * 2 and len(set(b[n0:])) > 3,
+          [(hex(a[i]), hex(b[i])) for i in bad[:4]] or (len(idx), len(mid), len(a) - n0))
 
 
 def t_override_plock(e):
@@ -602,7 +618,14 @@ def t_kit(e):
     k = kit_of(e)
     s0 = os.path.join(R.EMU, e.snap)
     base = tgt(e, s0, 0, W_RES)
-    r = e.run("kit-drop", T0 + 100, [], script=[], extra=usb(e.at(T0), off_msg((k + 1) & 127, 0, [(0, W_RES, 640)])) +
+    # (T0 + 200, not T0 + 100: 0026 answers 07 at its next UI tick, and the ticks fall 0.17 ms before each 50 ms of the
+    # base's clock (a timer's, the same in every build from a base at the same clock): the request at T0 + 50 just
+    # misses one, the answer leaves at T0 + 99.88 ms, 0.12 ms before a T0 + 100 run ends. Whether its bytes cross the
+    # USB in that last microframe (125 us) and reach the host before the run stops is a matter of microseconds of
+    # layout: measured, the earlier dev build's did, the I-cache lock build's did not, the answer sent at the same 20 us in both and the
+    # hello at the same 550 ms. 100 ms more lets every build's answer arrive; the host's own clock starts when it
+    # connects (wall clock, 6..115 ms into the run), so its times are no measure of the Rytm's)
+    r = e.run("kit-drop", T0 + 200, [], script=[], extra=usb(e.at(T0), off_msg((k + 1) & 127, 0, [(0, W_RES, 640)])) +
               usb(e.at(T0 + 50), stat_msg()))
     st = stats(r)
     check("kit: the other kit's message: nothing moves", eff(e, r["snap"], 0, W_RES) == base, hex(eff(e, r["snap"], 0, W_RES)))
@@ -771,6 +794,20 @@ def t_vm(e):
     c, rc = hit("vm-none", 0x0000, off_msg(k, 0, [(0, 48, 4096)]), w=0)
     check("vm: a route at 'none' (word 0) with an offset: RES and word 0 as without",
           (eff(e, rc["snap"], 0, W_RES), c) == (eff(e, rz["snap"], 0, W_RES), z), (hex(c), hex(z)))
+    # the parameter gates (core's param.s, R at the route function's entry): S calls the route function itself for
+    # these offsets, so the gate applies there too: the same words with the gates poked off. vm-src0: track
+    # 1's offset with only BD hit (SD never trigged: its source 0, the gate's skip side)
+    want = e.syms.get("core:core_param_skip_want")
+    if want:
+        word = bytearray(e.peek(e.snap, want & ~3, 4))
+        word[want & 3] = 0
+        off = ["--poke", f"{want & ~3:x}={bytes(word).hex()}"]
+        for nm, msg, kw in (("vm-pm", off_msg(k, 0, [(0, 48, 4096)]), {}),
+                            ("at-pm", off_msg(k, 0, [(0, 52, 4096)]), dict(at=True, pk=atp)),
+                            ("vm-src0", off_msg(k, 0, [(1, 48, 4096)]), dict(t=1))):
+            g_on, _ = hit(nm + "-gates", 0x0000, msg, **kw)
+            g_off, _ = hit(nm + "-nogates", 0x0000, msg, **dict(kw, pk=list(kw.get("pk", ())) + off))
+            check(f"vm: {nm}: the gates on and poked off, the same word", g_on == g_off, (hex(g_on), hex(g_off)))
 
 
 def t_refuse(e):
@@ -824,8 +861,9 @@ def t_status(e):
     r = e.run("status", T0 + 100, [], script=[], extra=usb(e.at(T0), off_msg(k, 0, [(0, W_RES, 64), (1, W_RES, 64)])) +
               usb(e.at(T0 + 30), stat_msg()))
     st = stats(r)
-    check("status: one answer, 8 bytes: slots 2, drops 0, kit drops 0, timeouts 0, flags bit 1 (ran), morph parts 0 (P3)",
-          len(st) == 1 and len(st[0]) == 8 and st[0][:6] == [2, 0, 0, 0, 0, 0] and st[0][6] & 2 and st[0][7] == 0, st)
+    check("status: one answer, 8 bytes (12 with LFO 2's after them: lfo2_emu status): slots 2, drops 0, kit drops 0, "
+          "timeouts 0, flags bit 1 (ran), morph parts 0 (P3)",
+          len(st) == 1 and len(st[0]) in (8, 12) and st[0][:6] == [2, 0, 0, 0, 0, 0] and st[0][6] & 2 and st[0][7] == 0, st)
 
 
 def t_caps(e):
@@ -940,7 +978,7 @@ def t_cost(e):
           res[128][0] == 128 and res[128][1] < 40 and res[128][2] < 100, res[128])
 
 
-# ---- P3 (morph v2 Task 11): 09 MORPH-SET / 0A FADER, the Rytm interpolates (design.md "pm morph")
+# ---- P3 (scene morph): 09 MORPH-SET / 0A FADER, the Rytm interpolates (design.md "pm morph")
 OP_MSET, OP_FAD = 0x09, 0x0A
 PMO_MORPH = 10080              # pmo's morph fields (rui.c, after rany): fad, fad_st, fad_tg, fad_n, mused, then mph[128]
 
@@ -1055,7 +1093,7 @@ def t_morph(e):
           all(tgt(e, sn, t, w) == tgt(e, s0, t, w) for t, w, *_ in MW))
     st, d = stats(r), pmo(e, sn)
     check("morph: 4 entries, 4 morph parts (the books; 07's answer: slots 4, its 8th byte 4)",
-          d and d["used"] == 4 and mused(e, sn) == 4 and st and len(st[-1]) == 8 and st[-1][0] == 4 and st[-1][7] == 4,
+          d and d["used"] == 4 and mused(e, sn) == 4 and st and len(st[-1]) in (8, 12) and st[-1][0] == 4 and st[-1][7] == 4,
           (d and d["used"], mused(e, sn), st))
     h = R.evs(r, "hello")
     check("morph: the hello's caps2 has bit 3 (8: ops 09 / 0A)", bool(h) and all(x.get("caps2", 0) & 8 for x in h),
@@ -1128,7 +1166,7 @@ def t_morph_start(e):
 
 
 def t_morph_rehello(e):
-    """(next build: morph v2 on the re-hello tip) A re-hello (3C 01 01) while a morph part plays: the hello comes (a
+    """(next build: scene morph on the re-hello tip) A re-hello (3C 01 01) while a morph part plays: the hello comes (a
     second one) and the part stays: FRQ holds the model's value at the fader's 0.5 at every sample after it first gets
     there, no fade dip, one morph part and one entry at the end (a re-hello must not step pmo.hello_n, as for 04 / 05:
     rehello_nofade). The fader is re-sent every 150 ms (before the 250 ms timeout)."""
@@ -1280,7 +1318,7 @@ BLK_COUNT = 0x419ca2ac          # the OS's audio block counter (1500 a second; r
 
 
 def gate_byte(e, snap, i):
-    """byte i of the per-block hooks' gate line (0021's hook_gate: 0 ext_smute, 1 PMO, 2 RIN, 3 PIN), None on a build
+    """byte i of the per-block hooks' gate line (0021's hook_gate: 0 free, 1 PMO, 2 RIN, 3 PIN), None on a build
     without it"""
     a = e.syms.get("rytm-sidecar:hook_gate")
     return None if a is None else e.peek(snap, a + i, 1)[0]
@@ -1291,9 +1329,11 @@ def t_gate(e):
     port drop / kit reload to take) the stub runs the stock LFO call alone: pmo_pre and pmo_post are not entered.
     A host connected and silent for 4 s: a handful of runs (the hello's), not 6000. One OFFSET: applied by the next
     audio block as before the gate (the record's push and the effective word's change at most a block apart), the hook
-    then runs every block until the 250 ms timeout's fade has freed the entry, and stops again. 07 STATUS with nothing
+    then runs every block (pmo_pre / pmo_post, or the fast path while only plain offsets on words 9..41 live) until the
+    250 ms timeout's fade has freed the entry, and stops again. 07 STATUS with nothing
     modulated: answered with flags bit 1 (the hook ran for the request)."""
     pre, post = e.sym("pmo_pre"), e.sym("pmo_post")
+    fast = e.syms.get("rytm-0026-remote-ui:pmf_run")   # the fast path's blocks (plain offsets: no pmo_pre / pmo_post)
     cnt = lambda r, a: r["status"][-1][2].get(a, -1) if r["status"] else -1   # noqa: E731
     k = kit_of(e)
     r = e.run("gate-idle", 4000, [], script=[], counts=(pre, post))
@@ -1306,7 +1346,7 @@ def t_gate(e):
     a_rh, a_eff = e.sym("pmo") + PMO_RH, (EFF + 2 * g) & ~3
     sh = 16 if g % 2 == 0 else 0
     base = eff(e, os.path.join(R.EMU, e.snap), 0, W_RES)
-    r = e.run("gate-one", T0 + 1000, [], script=[], counts=(pre, post),
+    r = e.run("gate-one", T0 + 1000, [], script=[], counts=(pre, post) + ((fast,) if fast else ()),
               extra=usb(e.at(T0), off_msg(k, 0, [(0, W_RES, 64)])) + usb(e.at(T0 + 700), stat_msg()) + ["--every", "0.05M"],
               env=dict(DTBOOT_PEEK=f"{a_rh:x},{a_eff:x},{BLK_COUNT:x}"))
     rh, ef, bl = (peek_series(r, a) for a in (a_rh, a_eff, BLK_COUNT))
@@ -1314,13 +1354,15 @@ def t_gate(e):
     i2 = next((i for i, (c, v) in enumerate(ef) if (v >> sh & 0xffff) != base), None)
     lat = None if i1 is None or i2 is None or len(bl) <= max(i1, i2) else bl[i2][1] - bl[i1][1]
     n, m = cnt(r, pre), cnt(r, post)
+    f = max(0, cnt(r, fast)) if fast else 0
     d = pmo(e, r["snap"])
-    print(f"    one OFFSET: record at line {i1}, eff changed at line {i2}: {lat} blocks apart; pmo_pre {n} in all; "
-          f"used {d and d['used']}, timeouts {d and d['timeouts']}, eff {eff(e, r['snap'], 0, W_RES):#x} (base {base:#x})")
+    print(f"    one OFFSET: record at line {i1}, eff changed at line {i2}: {lat} blocks apart; pmo_pre {n}, the fast path "
+          f"{f} in all; used {d and d['used']}, timeouts {d and d['timeouts']}, eff {eff(e, r['snap'], 0, W_RES):#x} "
+          f"(base {base:#x})")
     check("gate: an OFFSET wakes the hook: the effective word changes within a block of the record's push",
           lat is not None and 0 <= lat <= 1, (i1, i2, lat))
-    check("gate: the hook ran while the entry lived (250 ms + the 32-block fade: about 410 blocks), then stopped",
-          300 <= n <= 600 and m == n, (n, m))
+    check("gate: the hook ran while the entry lived (250 ms + the 32-block fade: about 410 blocks, the full path's "
+          "blocks and the fast path's together), then stopped", 300 <= n + f <= 600 and m == n, (n, f, m))
     check("gate: the timeout's fade freed the entry, the word is the base again, the gate byte is 0",
           d and d["used"] == 0 and d["timeouts"] == 1 and eff(e, r["snap"], 0, W_RES) == base and
           gate_byte(e, r["snap"], 1) == 0, (d and (d["used"], d["timeouts"]), gate_byte(e, r["snap"], 1)))
@@ -1329,14 +1371,541 @@ def t_gate(e):
           len(st) == 1 and st[0][0] == 0 and st[0][6] & 2, st)
 
 
+# ---- the fast path (design.md "pm fast path"): while only plain offsets on words 9..41 live, S skips pmo_pre / pmo_post
+# for one short loop after the stock LFO call. pmf (rui.c): n (the packed entries; 0: the fast path off), kit, busy (+2:
+# from the decision to the loop's end), k; sum; wr (+8: rh's mirror, pmo_cmd's + 1 before each record); dl (the 250 ms
+# timeout's deadline in OS blocks); the entries; force (+288: 1 never armed, every block takes the full path)
+PMF_BUSY, PMF_WR, PMF_FORCE = 2, 8, 288
+# pmo past its counters (rui.c's _Static_assert): to_last, top; nfree with fstk[128] after it, link_drop (fastexact's
+# end-of-segment state)
+PMO_TO_LAST, PMO_TOP, PMO_NFREE = 84, 104, 9096
+PMO_VELW = 144                  # pmo.velw[13] (u32: trig_fire's VEL word per track)
+W_TUN, W_DEC, W_PAN = 10, 11, 38
+LFO_BLOCK = 0x4009e790          # the stock LFO pass, the S site's call (pmo_lfo_det calls it)
+BLK_INSTR = 200e6 / 1500        # instructions an audio block
+
+
+def lfo_recs(words, t_ms, amp=24):
+    """the Pi's sender's 04 records at t_ms: a 20 Hz sine of amp steps on each word, 0.7 rad apart (1/64 step)"""
+    return [(t, w, int(round(amp * 64 * math.sin(2 * math.pi * 20 * t_ms / 1000 + 0.7 * i)))) for i, (t, w) in
+            enumerate(words)]
+
+
+def t_fastcost(e):
+    """The fast path's cost on the timing emulator (skips_emu.py's harness: the function probe, 1 s windows, playing BD
+    on steps 1 5 9 13, the Sidecar host sim on the link): 2 offsets (BD TUN, PAN) as the Pi's LFO sender sends them (a
+    04 every 5 ms with ramp 8, a 20 Hz sine of 24 steps). The S stage (the stub to the stock LFO call, with what it
+    calls: pmo_pre or the fast path's checks; the fast loop pmf_run; pmo_post) at most 4 us a block (16.1 before the
+    fast path); the audio interrupt (the 1.74 vector's entry to its rte) at most 15 us a block over no messages (25.9
+    before). 4 offsets (+ BD DEC, SD FRQ): printed."""
+    import us_emu as U         # (the timing harness: here only, the other tests run on rui_emu's Emu)
+    import skips_emu as S
+    n_fail = len(U.fails)
+    u = U.Emu(e.tag)
+    try:
+        shim = S.cost_shim(u)
+    except S.NoTiming as ex:
+        check("fastcost: the timing emulator (RYTM_EMU_TIMING) with the function probe", False, str(ex))
+        return
+    ev = [(10, "press", "RECORD"), (40, "press", "BD")]
+    t = 70
+    for s in (1, 5, 9, 13):
+        ev.append((t, "press", f"T{s}"))
+        t += 30
+    ev += [(t, "press", "RECORD"), (t + 40, "press", "PLAY")]
+    snap = u.run("pmfc-play", t + 240, ev, save=True)
+    clock = u.clock + t + 240
+    k = int.from_bytes(u.peek(snap, ACTIVE_KIT, 4), "big") & 127
+    win = 200                    # M instructions-equivalent: 1 s, 1500 blocks
+
+    def lfo(words):
+        return [(j / 5.0, "usb", off_msg(k, 8, lfo_recs(words, j))) for j in range(0, win * 5, 5)]
+
+    def blk(name, events, fn, end=None):
+        return S.trun(u, shim, f"pmfc-{name}", win, events, fn=fn, end=end, snap=snap, start=clock).get("blk")
+    two, four = [(0, W_TUN), (0, W_PAN)], [(0, W_TUN), (0, W_PAN), (0, W_DEC), (1, W_FRQ)]
+    none = blk("none", [], S.ISR, S.ISR_END)
+    isr2 = blk("isr2", lfo(two), S.ISR, S.ISR_END)
+    isr4 = blk("isr4", lfo(four), S.ISR, S.ISR_END)
+    parts = {}
+    for n, end in (("pmo_lfo_det", LFO_BLOCK), ("pmf_run", None), ("pmo_post", None)):
+        a = U.elek_sym(u, "rytm-0026-remote-ui:" + n)
+        parts[n] = None if a is None else blk(n, lfo(two), a, end)
+    print(f"    the S stage a block, 2 offsets: " + ", ".join(f"{n} {v if v is None else round(v, 2)}" for n, v in
+                                                            parts.items()))
+    stage = None if parts["pmo_lfo_det"] is None or parts["pmo_post"] is None else sum(v or 0 for v in parts.values())
+    over = lambda x: None if x is None or none is None else x - none   # noqa: E731
+    print(f"    the interrupt a block: none {none}, 2 offsets {isr2} (+{over(isr2)}), 4 offsets {isr4} (+{over(isr4)}); "
+          f"the S stage {stage}")
+    check("fastcost: the timing runs ran clean and measured (no harness failure)", len(U.fails) == n_fail,
+          U.fails[n_fail:])
+    check("fastcost: the fast path is built (pmf_run, the fast loop)", parts["pmf_run"] is not None, parts)
+    check("fastcost: 2 offsets on the 5 ms grid with ramps: the S stage at most 4 us a block (16.1 before)",
+          stage is not None and stage <= 4.0, stage)
+    check("fastcost: 2 offsets on the 5 ms grid with ramps: the interrupt at most 15 us a block over no messages "
+          "(25.9 before)", over(isr2) is not None and over(isr2) <= 15.0, (none, isr2, over(isr2)))
+
+
+def dt_seg(e, snap, out, blocks, pokes=(), peeks=(), counts=()):
+    """A bare dtboot run (no USB host: no link to drop, no hello) of `blocks` audio blocks from snap, sampled once a
+    block (the snapshot's phase: from fe_start's, FE_AFTER after an interrupt's return; every segment a whole number
+    of blocks long): (clean, [(SQ_BLK, {addr: u32})], {count addr: visits}, the output)"""
+    dt = os.path.abspath(R.DTBOOT)
+    cmd = [dt, e.fw, "--load", snap, "--card", e.card, "--instr", str(round(blocks * BLK_INSTR)),
+           "--every", str(int(BLK_INSTR)), "--save", out, *pokes]
+    for c in counts:
+        cmd += ["--count", f"{c:x}"]
+    env = dict(os.environ, DTEMU_STRICT="1", DTBOOT_PEEK=",".join(f"{a:x}" for a in [BLK_COUNT, *peeks]))
+    r = subprocess.run(cmd, cwd=R.EMU, env=env, capture_output=True, text=True, timeout=R.run_limit(blocks * 2 / 3))
+    txt = r.stdout + r.stderr
+    rows = []
+    for line in txt.splitlines():
+        if line.lstrip().startswith("peek"):
+            v = {int(a, 16): int(x, 16) for a, x in re.findall(r"\[([0-9a-f]+)\]=([0-9a-f]{8})", line)}
+            b = v.pop(BLK_COUNT)
+            if not rows or rows[-1][0] != b:   # (the run's end line: the last block's sample again)
+                rows.append((b, v))
+    st = R.status(txt)
+    clean = r.returncode == 0 and "FAULT" not in txt and "strict:" not in txt
+    return clean, rows, st[-1][2] if st else {}, txt
+
+
+# A run's start: this long after an audio interrupt's return. The interrupt is about a third of a block and its length
+# moves from block to block (pm's full path, LFO 2, the FX), so the sample sits a quarter block past the rte: past the
+# longest interrupt the scripts make, and well before the next one starts.
+FE_AFTER = BLK_INSTR / 4
+FE_PHASES = (0.0, 1 / 3, 2 / 3)  # fastphase: the start, in blocks after the base, before fe_start's rte
+
+
+def dt_break(e, snap, out, pc, blocks=2):
+    """A bare dtboot run from snap to the first visit of pc (within `blocks` audio blocks), saved there: clean"""
+    cmd = [os.path.abspath(R.DTBOOT), e.fw, "--load", snap, "--card", e.card, "--instr", str(round(blocks * BLK_INSTR)),
+           "--every", str(int(BLK_INSTR) * 10), "--break", f"{pc:x}", "--save", out]
+    r = subprocess.run(cmd, cwd=R.EMU, env=dict(os.environ, DTEMU_STRICT="1"), capture_output=True, text=True,
+                       timeout=R.run_limit(blocks * 2 / 3))
+    txt = r.stdout + r.stderr
+    return r.returncode == 0 and f"BREAK at {pc:#x}" in txt and "FAULT" not in txt and "strict:" not in txt and \
+        os.path.exists(out)
+
+
+def fe_start(e, snap, name, shift=0.0):
+    """A run's start that does not depend on the snapshot's phase: `shift` blocks on from snap, then to the audio
+    interrupt's rte (skips_emu's ISR_END) and FE_AFTER on. dt_seg samples once a block from there, so every sample
+    falls FE_AFTER after an interrupt's return. (From the base itself a sample can land inside the interrupt, after the
+    OS's copy of a word and before pm's add: it reads the base, and the base's phase moves with every build.) -> the
+    start snapshot, or None"""
+    import skips_emu as S
+    tmp = []
+    if shift:
+        tmp.append(os.path.join(e.out, f"{name}-shift.snap"))
+        ok, *_ = dt_seg(e, snap, tmp[-1], shift)
+        if not ok:
+            return None
+        snap = tmp[-1]
+    tmp.append(os.path.join(e.out, f"{name}-rte.snap"))
+    ok = dt_break(e, snap, tmp[-1], S.ISR_END)
+    out = os.path.join(e.out, f"{name}.snap")
+    if ok:
+        ok, *_ = dt_seg(e, tmp[-1], out, FE_AFTER / BLK_INSTR)
+    for f in tmp:
+        if os.path.exists(f):
+            os.remove(f)
+    return out if ok else None
+
+
+def fe_steps(k):
+    """fastexact's script: [(name, blocks, actions, the fast path's blocks expected: "fast" all but 2 at most, "full"
+    none, "mixed" some, None no check)]. Actions, applied at the segment's start: ("off", ramp, [(t, w, v)][, kit]),
+    ("ovr", ramp, [(t, w, v, mix, jump)]), ("clr", ramp, mask): records pushed as the MIDI task pushes them;
+    ("inc", pmo offset): a counter + 1 (stat_req 64, hello_n 68, lost_n 72, reload_n 76) and the gate byte;
+    ("poke", addr, u32); ("kit", k): the active kit; ("wr", d): pmf's mirror of the ring head d ahead of rh (a push under
+    way: pmo_cmd's + 1 done, its record not yet published); ("blk", d): the OS block counter d blocks on (blocks in which
+    the S site did not run)."""
+    bd = [(0, W_TUN), (0, W_PAN)]
+    four = bd + [(0, W_DEC), (1, W_FRQ)]
+    t = [0.0]
+
+    def refresh(words, ramp=8, kit=None, n=None):
+        t[0] += 5.0
+        a = ("off", ramp, lfo_recs(words, t[0])) + ((kit,) if kit is not None else ())
+        return (f"refresh{int(t[0])}", n or (7 if int(t[0] / 5) % 2 else 8), [a], "fast")
+
+    s = [("settle", 20, [], None), ("add", 8, [("off", 8, lfo_recs(bd, 0))], "fast")]
+    s += [refresh(bd) for _ in range(10)]
+    s += [("clamp", 8, [("off", 8, [(0, W_TUN, 8191), (0, W_PAN, -8192)])], "fast"),
+          ("clamp-jump", 8, [("off", 0, [(0, W_TUN, -8192), (0, W_PAN, 8191)])], "fast")]
+    s += [refresh(bd, ramp=0) for _ in range(3)]
+    s += [("four", 8, [("off", 8, lfo_recs(four, t[0]))], "fast")] + [refresh(four) for _ in range(4)]
+    s += [("dec-zero", 16, [("off", 8, [(0, W_DEC, 0)])], "fast")]    # ramps to 0, freed by the fast path's check
+    s += [("clear-bd", 20, [("clr", 8, 1)], "mixed")]                 # BD's fade; SD FRQ stays
+    s += [("readd", 8, [("off", 8, lfo_recs(bd, t[0]))], "fast")] + [refresh(bd + [(1, W_FRQ)]) for _ in range(3)]
+    s += [("ovr", 20, [("ovr", 8, [(0, W_TUN, 0x2000, 127, 0)])], "full"),
+          ("ovr-hold", 8, [("off", 8, lfo_recs(bd, t[0] + 3))], "full"),
+          ("ovr-release", 20, [("ovr", 8, [(0, W_TUN, 0x2000, 0, 0)])], "mixed")] + [refresh(bd) for _ in range(2)]
+    s += [("vm", 15, [("poke", VM_ROUTES, g_of(0, W_RES)), ("off", 0, [(0, 48, 640)])], "full"),
+          ("vm-release", 15, [("off", 0, [(0, 48, 0)])], "mixed")] + [refresh(bd) for _ in range(2)]
+    s += [("vel", 15, [("off", 0, [(0, 56, 640)])], "full"),
+          ("vel-release", 15, [("off", 0, [(0, 56, 0)])], "mixed")] + [refresh(bd) for _ in range(2)]
+    s += [("w1to8", 15, [("off", 8, [(0, W_DEP, 640)])], "full"),
+          ("w1to8-release", 20, [("off", 0, [(0, W_DEP, 0)])], "mixed")] + [refresh(bd) for _ in range(2)]
+    scn = [("poke", SCN_GATE, 1), ("poke", SCN_G, g_of(0, W_TUN) << 16 | 0x19), ("poke", SCN_V, 0x2000 << 16)] + \
+          [("poke", SCN_G + 4 * i, 0x00190019) for i in range(1, 24)]
+    s += [("scene", 20, scn + [("ovr", 0, [(0, W_TUN, 0x7000, 127, 1)])], "full"),
+          ("scene-release", 20, [("ovr", 0, [(0, W_TUN, 0x7000, 0, 1)])], "mixed"),
+          ("scene-plain", 8, [("off", 8, lfo_recs(bd, t[0] + 2))], "fast"), ("scene-off", 8, [("poke", SCN_GATE, 0)], "fast")]
+    s += [("push", 5, [("wr", 1)], "fast"),                       # a push under way: the check fails, pmf_chk finds
+          ("push-done", 8, [("off", 8, lfo_recs(bd, t[0] + 1))], "fast")]   # nothing yet; then its records
+    t[0] += 5.0
+    burst = [r for j in range(42) for r in lfo_recs(bd, t[0] + j / 10)]
+    s += [("drain", 12, [("off", 8, burst)], "mixed")] + [refresh(bd) for _ in range(2)]   # 84 pending: more than one
+    fx = [(12, w) for w in range(9, 22)]                                 # block drains (64), the full path's first
+    s += [("fx12", 8, [("off", 8, [(t_, w, 640 + 64 * i) for i, (t_, w) in enumerate(fx)])], "fast")]   # 13 FX words
+    s += [refresh(bd + fx) for _ in range(2)]                   # beside BD's 2 and SD FRQ (from "four"): 16, all packed
+    s += [("fx12-zero", 12, [("off", 8, [(t_, w, 0) for t_, w in fx])], "fast")]   # all 13 end in one block, 3 live on
+    s += [refresh(bd) for _ in range(2)] + [("stat", 10, [("inc", 64)], "mixed")]
+    s += [("hello", 40, [("inc", 68)], "full"), ("readd-h", 8, [("off", 8, lfo_recs(bd, t[0]))], "fast")]
+    s += [refresh(bd) for _ in range(2)] + [("portdrop", 40, [("inc", 72)], "full")]
+    s += [("readd-p", 8, [("off", 8, lfo_recs(bd, t[0]))], "fast")] + [refresh(bd) for _ in range(2)]
+    s += [("reload", 10, [("inc", 76)], "full"), ("readd-r", 8, [("off", 8, lfo_recs(bd, t[0]))], "fast")]
+    k1 = (k + 1) % 128
+    s += [refresh(bd) for _ in range(2)] + [("kit-other", 10, [("kit", k1)], "full")]
+    s += [("readd-k1", 8, [("off", 8, lfo_recs(bd, t[0]), k1)], "fast")] + [refresh(bd, kit=k1) for _ in range(2)]
+    s += [("kit-back", 10, [("kit", k)], "full"), ("readd-k", 8, [("off", 8, lfo_recs(bd, t[0]))], "fast")]
+    s += [refresh(bd) for _ in range(2)]
+    s += [("all-zero", 12, [("off", 8, [(t, w, 0) for t, w in bd])], "mixed")]   # all end in one block: the full path's,
+    many = [(2, w) for w in range(9, 26)]                                         # the gate closes
+    s += [("many", 10, [("off", 8, [(t, w, 640) for t, w in many])], "full"),     # 17 entries: more than the fast path packs
+          ("many-less", 10, [("off", 0, [(2, 9, 0)])], "mixed"),                  # 16: packed from the next block on
+          ("many-new", 10, [("off", 8, [(2, 9, 320)])], "full"),                  # a 17th again: the full path's
+          ("many-zero", 12, [("off", 0, [(t, w, 0) for t, w in many])], "full")]  # all freed at once
+    s += [("readd-z", 8, [("off", 8, lfo_recs(bd, t[0]))], "fast")] + [refresh(bd) for _ in range(2)]
+    s += [("blkjump", 60, [("blk", 360)], "mixed")]   # 360 blocks the site missed: the timeout falls about 8 blocks in, by
+    #                                                   the OS block counter (pmo_pre's compare), not 360 blocks later
+    s += [("readd-j", 8, [("off", 8, lfo_recs(bd, t[0]))], "fast")] + [refresh(bd) for _ in range(2)]
+    s += [("silent", 440, [], "mixed")]   # the 250 ms timeout's fade, then nothing
+    return s
+
+
+def fe_pokes(e, snap, acts, k):
+    """--poke pairs for a segment's actions, as the tasks write: records, then the ring's head (and the fast path's
+    mirror of it), last_blk (any 04 / 05 / 06), the counters, then the gate byte"""
+    a = e.sym("pmo")
+    hdr = e.peek(snap, a, 100)
+    u = lambda o: int.from_bytes(hdr[o:o + 4], "big")   # noqa: E731
+    rh, blk = u(PMO_RH), int.from_bytes(e.peek(snap, BLK_COUNT, 4), "big")
+    fa = e.syms.get("rytm-0026-remote-ui:pmf")
+    recs, pk, gate = [], [], False
+    for x in acts:
+        if x[0] == "off":
+            kit = x[3] if len(x) > 3 else k
+            recs += [(t, w, OP_OFF, x[1], s14(v), 0, kit) for t, w, v in x[2]]
+        elif x[0] == "ovr":
+            recs += [(t, w | (0x40 if j else 0), OP_OVR, x[1], v, mix, k) for t, w, v, mix, j in x[2]]
+        elif x[0] == "clr":
+            recs.append((0, 0, OP_CLR, x[1], x[2], 0, k))
+        elif x[0] == "inc":
+            pk += ["--poke", f"{a + x[1]:x}={u(x[1]) + 1:08x}"]
+            gate = True
+        elif x[0] == "poke":
+            pk += ["--poke", f"{x[1]:x}={x[2]:08x}"]
+        elif x[0] == "kit":
+            cur = int.from_bytes(e.peek(snap, ACTIVE_KIT, 4), "big")
+            pk += ["--poke", f"{ACTIVE_KIT:x}={(cur & ~127) | x[1]:08x}"]
+        elif x[0] == "wr" and fa:
+            pk += ["--poke", f"{fa + PMF_WR:x}={(rh + x[1]) & 0xffffffff:08x}"]
+        elif x[0] == "blk":
+            pk += ["--poke", f"{BLK_COUNT:x}={(blk + x[1]) & 0xffffffff:08x}"]
+    if recs:
+        pk += ring_pokes(a, rh, recs) + ["--poke", f"{a + PMO_RH:x}={rh + len(recs):08x}",
+                                         "--poke", f"{a + PMO_RH + 4:x}={blk:08x}"]
+        if fa:                     # (the fast path's mirror of rh: pmo_cmd keeps it equal to rh once a push is done)
+            pk += ["--poke", f"{fa + PMF_WR:x}={(rh + len(recs)) & 0xffffffff:08x}"]
+        gate = True
+    if gate:
+        hg = e.syms["rytm-sidecar:hook_gate"]
+        g = bytearray(e.peek(snap, hg, 4))
+        g[1] = 1
+        pk += ["--poke", f"{hg:x}={bytes(g).hex()}"]
+    return pk
+
+
+def fe_state(e, snap):
+    """pm's own state the effective words do not show at once (fastexact): rt, to_last, top, nfree with fstk[0..nfree),
+    link_drop, the idx table ([(t, w, slot + 1)], the entries only). The fast path keeps them as pmo_pre does (pmf_chk's rt, pmf_new's
+    pmo_get, pmf_free's slot order and top)"""
+    a = e.sym("pmo")
+    b = e.peek(snap, a + PMO_RT, PMO_LINK_DROP + 4 - PMO_RT)
+    u = lambda o: int.from_bytes(b[o - PMO_RT:o - PMO_RT + 4], "big")   # noqa: E731
+    nf = u(PMO_NFREE)
+    f = b[PMO_NFREE + 4 - PMO_RT:PMO_NFREE + 4 - PMO_RT + min(nf, 128)]
+    return dict(rt=u(PMO_RT), to_last=u(PMO_TO_LAST), top=u(PMO_TOP), nfree=nf, fstk=f.hex(),
+                link_drop=u(PMO_LINK_DROP), idx=[(i // 64, i % 64, x) for i, x in
+                                                 enumerate(b[PMO_IDX - PMO_RT:PMO_IDX - PMO_RT + 13 * 64]) if x])
+
+
+def t_fastexact(e):
+    """The fast path against the full path, block by block: one script of segments (each from the last one's end
+    snapshot, its actions poked at its start, as the MIDI / UI tasks write them; the emulator bare, no host) run twice
+    from one start (fe_start: the base, then FE_AFTER past an audio interrupt's return): once as built, once with pmf's
+    force word set (every block the full path, as before the fast path).
+    Sampled once a block between interrupts: the effective words of BD DEP, TUN, DEC, RES, PAN, SD FRQ, track 3's 9 and
+    25, the FX track's 9 and 21, pmo.used, track 0's VEL word, the gate line. Through ramps, refreshes (ramp 8 and
+    jumps), clamps at both ends, 4 entries, an entry ramping to 0, a CLEAR, an override (on, held, released), a VM
+    amount, a VEL word, a word in 1..8, a scene lock on TUN with an override on it, a push under way (wr ahead of rh),
+    84 records pending at once (more than a block drains), 13 FX track words beside 3 others (16 entries) ending in one
+    block, 07, a hello, a port drop, a kit reload, a kit change and back, blocks the S site missed (the OS block counter
+    on by 360: the timeout by OS blocks), the 250 ms timeout's fade. Equal in every block; pm's own state (rt, to_last,
+    top, nfree / fstk, link_drop, idx) equal at every segment's end; the counters equal at the end; the fast path taken
+    where only plain offsets on 9..41 live and never while anything else lives."""
+    fe_check(e, "fastexact", "fx")
+
+
+def t_fastphase(e):
+    """fastexact from three starts (FE_PHASES: the base, a third and two thirds of a block after it, each then to an
+    interrupt's return and FE_AFTER on): every check passes at each, so its samples do not depend on the base's phase"""
+    for i, sh in enumerate(FE_PHASES):
+        fe_check(e, f"fastphase +{sh:.2f}", f"fxp{i}", sh)
+
+
+def fe_check(e, what, pre, shift=0.0):
+    """fastexact's script and checks from fe_start(shift); the checks named `what`, the snapshots `pre`-*"""
+    k = kit_of(e)
+    a = e.sym("pmo")
+    fa = e.syms.get("rytm-0026-remote-ui:pmf")
+    frun = e.syms.get("rytm-0026-remote-ui:pmf_run")
+    hg = e.syms["rytm-sidecar:hook_gate"]
+    words = [(0, W_DEP), (0, W_TUN), (0, W_DEC), (0, W_RES), (0, W_PAN), (1, W_FRQ), (2, 9), (2, 25), (12, 9), (12, 21)]
+    peeks = sorted({(EFF + 2 * g_of(t, w)) & ~3 for t, w in words}) + [a, a + PMO_VELW, hg]
+    steps = fe_steps(k)
+    start = fe_start(e, os.path.abspath(os.path.join(R.EMU, e.snap)), f"{pre}-start", shift)
+    check(f"{what}: the start (an interrupt's return, {FE_AFTER:.0f} instructions on) reached", start is not None)
+    if start is None:
+        return
+    res = {}
+    for run in ("fast", "full"):
+        snap = start
+        per = []
+        for i, (name, n, acts, want) in enumerate(steps):
+            pk = fe_pokes(e, snap, acts, k)
+            if i == 0 and run == "full" and fa:
+                pk += ["--poke", f"{fa + PMF_FORCE:x}=00000001"]
+            out = os.path.join(e.out, f"{pre}-{run}-{i}.snap")
+            clean, rows, cnt, txt = dt_seg(e, snap, out, n, pk, peeks, (frun,) if frun else ())
+            if not clean:
+                open(os.path.join(e.out, f"{pre}-{run}-{i}.dt.txt"), "w").write(txt)
+                check(f"{what}: the {run} run's segment {i} ({name}) ran clean (strict, no fault)", False,
+                      (re.findall(r".*(?:FAULT|strict:).*", txt)[:3]))
+                return
+            per.append((name, n, cnt.get(frun, 0) if frun else 0, want, rows, fe_state(e, out)))
+            if snap != start:
+                os.remove(snap)        # (each segment's end is the next one's start: only the run's last is kept)
+            snap = out
+        res[run] = (per, pmo(e, snap), snap)
+    os.remove(start)
+    fast, full = res["fast"][0], res["full"][0]
+    diff, gaps = None, []
+    sdiff = [(name, {x: (sa[x], sb[x]) for x in sa if sa[x] != sb[x]}) for (name, *_, sa), (*_, sb) in zip(fast, full)
+             if sa != sb]
+    fast = [x[:5] for x in fast]
+    full = [x[:5] for x in full]
+    for (name, n, _, _, ra), (_, _, _, _, rb) in zip(fast, full):
+        for rows in (ra, rb):
+            blks = [b for b, v in rows]
+            if len(blks) != n or any(y != x + 1 for x, y in zip(blks, blks[1:])):
+                gaps.append((name, len(blks), n))
+        for (ba, va), (bb, vb) in zip(ra, rb):
+            if diff is None and (ba != bb or va != vb):
+                d = {f"{x:x}": (va.get(x), vb.get(x)) for x in set(va) | set(vb) if va.get(x) != vb.get(x)}
+                diff = (name, ba, bb, {x: (f"{p:08x}", f"{q:08x}") for x, (p, q) in d.items() if None not in (p, q)})
+    nb = sum(n for _, n, _, _, _ in fast)
+    print(f"    {len(fast)} segments, {nb} blocks a run; the fast path's blocks: as built "
+          f"{sum(c for _, _, c, _, _ in fast)}, forced full {sum(c for _, _, c, _, _ in full)}")
+    for name, n, c, want, _ in fast:
+        if want:
+            print(f"      {name:14s} {n:3d} blocks: fast {c:3d}  ({want})")
+    tun = (EFF + 2 * g_of(0, W_TUN)) & ~3
+    moved = len({v[tun] for _, _, _, _, rows in fast for _, v in rows})
+    used = max((v[a] for _, _, _, _, rows in fast for _, v in rows), default=0)
+    print(f"    BD TUN's word: {moved} values; pmo.used up to {used}")
+    check(f"{what}: the script moves the words (BD TUN's long more than 100 values, 4 entries at once)",
+          moved > 100 and used >= 4, (moved, used))
+    check(f"{what}: one sample a block, in step (every segment's SQ_BLK run whole)", not gaps, gaps[:3])
+    check(f"{what}: the effective words, used, the VEL word and the gate line equal in every block, as built and "
+          "forced full", diff is None and not gaps, diff)
+    keep = ("used", "ring_drop", "kit_drop", "timeouts", "full", "refused", "recs", "clears", "vel_n", "scn_skips")
+    pa, pb = res["fast"][1], res["full"][1]
+    check(f"{what}: pm's counters equal at the end (the full path's own runs and times aside)",
+          pa and pb and all(pa[x] == pb[x] for x in keep), {x: (pa[x], pb[x]) for x in keep if pa and pb and pa[x] != pb[x]})
+    check(f"{what}: pm's state equal at every segment's end (rt, to_last, top, nfree and fstk[0..nfree), link_drop, "
+          "the idx table)", not sdiff, sdiff[:2])
+    check(f"{what}: the gate byte is 0 at the end of both (the timeout's fade freed everything)",
+          gate_byte(e, res["fast"][2], 1) == 0 and gate_byte(e, res["full"][2], 1) == 0)
+    check(f"{what}: forced full: the fast path never taken", sum(c for _, _, c, _, _ in full) == 0)
+    bad = [(name, n, c, want) for name, n, c, want, _ in fast if
+           (want == "fast" and c < n - 2) or (want == "full" and c) or (want == "mixed" and not 0 < c < n)]
+    check(f"{what}: as built, the fast path taken in every block where only plain offsets on 9..41 live (all but "
+          "2 of a segment), never while anything else lives, some of the blocks where that changes", bool(frun) and not bad,
+          bad[:6] if frun else "no fast path in this build (no pmf_run)")
+
+
+LF2_TRACKS = (0, 1, 2, 3)        # fastlf2: LFO 2 on these (lfo2_emu's set A), pm on words of tracks 5 and 6
+FL_WORDS = [(5, W_TUN), (6, W_PAN)]
+PMO_LOST_N = 72
+
+
+def fl_steps():
+    """fastlf2's script, as fe_steps': the gate closing with LFO 2 live, pm's fast path (refreshes), the full path (an
+    override on, released), the fast path again"""
+    t = [0.0]
+
+    def refresh():
+        t[0] += 5.0
+        return (f"refresh{int(t[0])}", 7 if int(t[0] / 5) % 2 else 8, [("off", 8, lfo_recs(FL_WORDS, t[0]))], "fast")
+    s = [("settle", 30, [], None), ("add", 8, [("off", 8, lfo_recs(FL_WORDS, 0))], "fast")]
+    s += [refresh() for _ in range(6)]
+    s += [("ovr", 20, [("ovr", 8, [(5, W_TUN, 0x2000, 127, 0)])], "full"),
+          ("ovr-release", 20, [("ovr", 8, [(5, W_TUN, 0x2000, 0, 0)])], "mixed")]
+    s += [refresh() for _ in range(4)]
+    return s
+
+
+def fl_pokes(e, snap, k, cmp):
+    """--poke args that set LFO 2 live on LF2_TRACKS from snap, as the MIDI task and the UI task would (lfo2_emu's cache
+    test does the same): a table for kit k (set A) under a new even gen, on, the test bits (mirror, compare on `cmp`,
+    no RND), the link counters as seen, FX OFFLOAD's mode 1 and the gate's want (it closes in the next block). G_LF2:
+    the caller's (one poke of hook_gate's word)"""
+    import lfo2_emu as L
+    a = e.sym("lf2")
+    rows = L.mset("A")
+    p = e.sym("pmo")
+    u = lambda x: int.from_bytes(e.peek(snap, x, 4), "big")   # noqa: E731
+    w = bytearray(e.peek(snap, a, 4))
+    w[2], w[3] = 1, L.T_MIR | L.T_CMP | L.T_NORND
+    pk = ["--poke", f"{a:x}={bytes(w).hex()}", "--poke", f"{a + L.LF2['gen']:x}={(u(a + L.LF2['gen']) | 1) + 1:08x}",
+          "--poke", f"{a + L.LF2['t_cmp']:x}={cmp:08x}", "--poke", f"{a + L.LF2['hello_s']:x}={u(p + PMO_HELLO_N):08x}",
+          "--poke", f"{a + L.LF2['lost_s']:x}={u(p + PMO_LOST_N):08x}"]
+    m = a + L.LF2["mask"] + 2 * k
+    mw = bytearray(e.peek(snap, m & ~3, 4))
+    mw[m & 3:(m & 3) + 2] = sum(1 << t for t in LF2_TRACKS).to_bytes(2, "big")
+    pk += ["--poke", f"{m & ~3:x}={bytes(mw).hex()}"]
+    tab = a + L.LF2["tab"] + 2 * 8 * 13 * k          # (4-aligned: 208 bytes a kit)
+    ws = [x for t in range(13) for x in (rows[t] if t in LF2_TRACKS else [0] * 8)]
+    pk += [x for i in range(0, 104, 2) for x in ("--poke", f"{tab + 2 * i:x}={ws[i]:04x}{ws[i + 1]:04x}")]
+    fxo, fxg = e.sym("fxo"), e.sym("fxg")
+    gw = bytearray(e.peek(snap, fxg, 4))
+    gw[L.G.FXG["want"]] = 1
+    return pk + ["--poke", f"{fxo + L.F.FXO['mode']:x}=00000001", "--poke", f"{fxg:x}={bytes(gw).hex()}"]
+
+
+def t_fastlf2(e):
+    """pm's fast path and full path with LFO 2 live (the LFO call 1:, LFO 2 then LFO 1, from .Lpmf_lf2 and from the
+    full path's bsr.w): fastexact's harness (bare, from fe_start, sampled once a block), LFO 2 on tracks 0..3 in the
+    test's mirror and compare (lfo2_emu.py exact's), pm's offsets on tracks 5 and 6, run as built and with pm's force
+    word (every block the full path). In every segment after the first: LFO 2 and LFO 1 entered once a block
+    (lf2_isr's and LFO 1's visits = the blocks), lf2.runs and t_n one more a block, t_mis and t_misr 0; pm's words,
+    LFO 2's words and the counters equal block by block in both runs; as built the fast path taken (with G_LF2:
+    .Lpmf_lf2), forced never."""
+    import lfo2_emu as L
+    if e.syms.get("rytm-0026-remote-ui:lf2") is None:
+        print("    no LFO 2 in this build (no lf2): not run")
+        return
+    k = kit_of(e)
+    a, la = e.sym("pmo"), e.sym("lf2")
+    fa = e.syms.get("rytm-0026-remote-ui:pmf")
+    frun = e.syms.get("rytm-0026-remote-ui:pmf_run")
+    isr = e.sym("lf2_isr")
+    hg = e.syms["rytm-sidecar:hook_gate"]
+    rows = L.mset("A")
+    pw = sorted({(EFF + 2 * g_of(t, w)) & ~3 for t, w in FL_WORDS})
+    lfw = sorted({(EFF + 2 * g_of(t, rows[t][3] >> 8)) & ~3 for t in LF2_TRACKS})   # each LFO 2 track's DST
+    stat = [la + L.LF2[f] for f in ("runs", "t_n", "t_mis", "t_misr")]
+    cnts = [x for x in (frun, isr, LFO_BLOCK) if x]
+    start = fe_start(e, os.path.abspath(os.path.join(R.EMU, e.snap)), "fl-start")
+    check("fastlf2: the start (an interrupt's return, then FE_AFTER) reached", start is not None)
+    if start is None:
+        return
+    res = {}
+    for run in ("fast", "full"):
+        snap, per = start, []
+        for i, (name, n, acts, want) in enumerate(fl_steps()):
+            pk = fe_pokes(e, snap, acts, k)
+            if i == 0:
+                g = bytearray(e.peek(snap, hg, 4))
+                g[0] = 1
+                pk += fl_pokes(e, snap, k, sum(1 << t for t in LF2_TRACKS)) + ["--poke", f"{hg:x}={bytes(g).hex()}"]
+                if run == "full" and fa:
+                    pk += ["--poke", f"{fa + PMF_FORCE:x}=00000001"]
+            out = os.path.join(e.out, f"fl-{run}-{i}.snap")
+            clean, rws, cnt, txt = dt_seg(e, snap, out, n, pk, pw + lfw + stat + [a], cnts)
+            if not clean:
+                open(os.path.join(e.out, f"fl-{run}-{i}.dt.txt"), "w").write(txt)
+                check(f"fastlf2: the {run} run's segment {i} ({name}) ran clean (strict, no fault)", False,
+                      re.findall(r".*(?:FAULT|strict:).*", txt)[:3])
+                return
+            per.append((name, n, want, rws, {x: cnt.get(x, 0) for x in cnts}))
+            if snap != start:
+                os.remove(snap)
+            snap = out
+        res[run] = per
+        os.remove(snap)
+    os.remove(start)
+    for run, per in res.items():
+        once = [(name, n, c.get(isr), c.get(LFO_BLOCK)) for name, n, _, _, c in per[1:]
+                if c.get(isr) != n or c.get(LFO_BLOCK) != n]
+        step, cmp, prev = [], [], None
+        for i, (name, n, want, rws, c) in enumerate(per):
+            for b, v in rws:
+                d = prev and (v[stat[0]] - prev[stat[0]], v[stat[1]] - prev[stat[1]])
+                if i and d != (1, 1):
+                    step.append((name, b, d))
+                if v[stat[2]] or v[stat[3]]:
+                    cmp.append((name, b, v[stat[2]], v[stat[3]]))
+                prev = v
+        last = per[-1][3][-1][1] if per[-1][3] else {}
+        print(f"    {run}: lf2_isr / LFO 1 visits / blocks a segment: " +
+              " ".join(f"{name} {c.get(isr)}/{c.get(LFO_BLOCK)}/{n}" for name, n, _, _, c in per) +
+              f"; the fast path {sum(c.get(frun, 0) for *_, c in per)} blocks; runs {last.get(stat[0])}, "
+              f"t_n {last.get(stat[1])}")
+        check(f"fastlf2 {run}: LFO 2 (lf2_isr) and LFO 1 entered once a block in every segment after the first",
+              not once, once[:4])
+        check(f"fastlf2 {run}: lf2.runs and t_n one more every block after the first segment (LFO 2 ran, then LFO 1 and "
+              f"the compare)", not step and (last.get(stat[0]) or 0) > 0, step[:4])
+        check(f"fastlf2 {run}: t_mis 0 and t_misr 0 in every block (LFO 2's state and random words LFO 1's)", not cmp,
+              cmp[:4])
+    diff, gaps = None, []
+    for (name, n, _, ra, _), (_, _, _, rb, _) in zip(res["fast"], res["full"]):
+        for rws in (ra, rb):
+            blks = [b for b, v in rws]
+            if len(blks) != n or any(y != x + 1 for x, y in zip(blks, blks[1:])):
+                gaps.append((name, len(blks), n))
+        for (ba, va), (bb, vb) in zip(ra, rb):
+            if diff is None and (ba != bb or va != vb):
+                diff = (name, ba, bb, {f"{x:x}": (f"{va[x]:08x}", f"{vb.get(x, 0):08x}") for x in va if va[x] != vb.get(x)})
+    vals = lambda ws: min(len({v[x] for *_, rws, _ in res["fast"] for _, v in rws}) for x in ws)   # noqa: E731
+    print(f"    values a long (the fewest): pm's {vals(pw)}, LFO 2's {vals(lfw)}; used up to "
+          f"{max(v[a] for *_, rws, _ in res['fast'] for _, v in rws)}")
+    check("fastlf2: one sample a block, in step", not gaps, gaps[:3])
+    check("fastlf2: pm's words and LFO 2's move (more than 20 values each)", vals(pw) > 20 and vals(lfw) > 20,
+          (vals(pw), vals(lfw)))
+    check("fastlf2: pm's words, LFO 2's words, used, runs, t_n, t_mis, t_misr equal in every block, as built and "
+          "forced full", diff is None and not gaps, diff)
+    bad = [(name, n, want, c.get(frun, 0)) for name, n, want, _, c in res["fast"] if
+           (want == "fast" and c.get(frun, 0) < n - 2) or (want == "full" and c.get(frun, 0)) or
+           (want == "mixed" and not 0 < c.get(frun, 0) < n)]
+    check("fastlf2: as built the fast path taken with LFO 2 live where only plain offsets live (all but 2 of a "
+          "segment), never under the override; forced full never", bool(frun) and not bad and
+          sum(c.get(frun, 0) for *_, c in res["full"]) == 0, bad[:4])
+
+
 TESTS = dict(gate=t_gate, caps=t_caps, offset=t_offset, ramp=t_ramp, stack=t_stack, override=t_override,
              override_plock=t_override_plock, scene=t_scene, scene_first=t_scene_first, ovr_ramp=t_ovr_ramp,
              hello_fade=t_hello_fade, rehello_nofade=t_rehello_nofade, portup_fade=t_portup_fade, clear_then=t_clear_then, slots=t_slots, ring_drop=t_ring_drop, lifetime=t_lifetime, kit=t_kit, kitload=t_kitload,
              never_kit=t_never_kit, velocity=t_velocity, vm=t_vm, refuse=t_refuse, full=t_full, status=t_status,
              clear=t_clear, fx=t_fx, cost=t_cost, pmoop=t_pmoop, morph=t_morph, morph_onesided=t_morph_onesided,
              morph_ramp=t_morph_ramp, morph_start=t_morph_start, morph_rehello=t_morph_rehello, morph_timeout=t_morph_timeout, morph_kit=t_morph_kit, morph_slots=t_morph_slots,
-             morph_mix_05=t_morph_mix_05, morph_remove=t_morph_remove, morph_refuse=t_morph_refuse, morph_cost=t_morph_cost)
-EXTRA = dict(m0a=m0a, m0c=m0c, m0d=m0d)
+             morph_mix_05=t_morph_mix_05, morph_remove=t_morph_remove, morph_refuse=t_morph_refuse, morph_cost=t_morph_cost,
+             fastexact=t_fastexact, fastcost=t_fastcost, fastlf2=t_fastlf2)
+EXTRA = dict(m0a=m0a, m0c=m0c, m0d=m0d, fastphase=t_fastphase)
 
 
 def mid_isr(e, snap):
@@ -1349,7 +1918,9 @@ def mid_isr(e, snap):
     except KeyError:
         return False
     hdr = e.peek(snap, pa, 48)
-    return int.from_bytes(hdr[24:28], "big") != int.from_bytes(hdr[44:48], "big")
+    fa = e.syms.get("rytm-0026-remote-ui:pmf")   # the fast path: its busy byte from its decision to its loop's end
+    return int.from_bytes(hdr[24:28], "big") != int.from_bytes(hdr[44:48], "big") or \
+        bool(fa and e.peek(snap, fa + PMF_BUSY, 1)[0])
 
 
 FROM_SNAP_BASES = {"ring-pre", "hello-on", "cost-fill", "morph-kit-on",

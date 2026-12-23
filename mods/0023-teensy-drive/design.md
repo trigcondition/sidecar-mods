@@ -117,7 +117,7 @@ only when its node has +12 bit 0 set (else a bar) and +1 bit 1 (size at +8).
 - The wait: the firmware has no task delay, but a microsecond sleep that blocks
   only its caller, `sleep_us(n)` at `0x40098c18` (DMA timer 1, ~1 us a count,
   a binary semaphore; used by the OS itself for 1 ms SD polls up to 3 s)
-  [measured in rytm-emu by a subagent: other tasks ran during a 50 ms sleep].
+  [measured in the emulator: other tasks ran during a 50 ms sleep].
   The first readdir of a Teensy folder sends `0D <folder>` and sleeps in 10 ms
   steps, ~400 ms at most, until the listing is complete.
 - `0E` (6 entries a message: kind, id, size in 4 x 7 bits, name up to 23)
@@ -332,3 +332,72 @@ now `SIDECAR` (the Sidecar may be a Pi or a Teensy). One byte longer; it still f
 96 KB spare in rui1021). Nothing on the host side names the folder (the Sidecar answers by folder number), so no
 host change. A real root folder named TEENSY on a card is now an ordinary folder; one named SIDECAR is refused as
 TEENSY was. `td_emu.py` sfx1021 passes [measured, rytm-emu].
+
+## On core's mod folders (core-ar2 0.15+, 2026-11-28)
+
+The folder is core-ar2's now (`analog-rytm-mk2/drive.h`): mod.toml contributes `td_folder` to `core_drive_folders`
+and core owns every +Drive site this mod used to wrap (readdir, the node calls, the guards: no path, a reference's
+check, the load, a root entry's name, mkdir, CREATE DIR, LOAD TO PROJ's reference). 0023 lives in elekloader's area;
+the mailbox 0022's router calls stays at its fixed address as registry patches (magic, td_hook, and with slots=1
+td_pool_tab for 0021's pool knobs). Those three words (0x401b9a74..0x401b9a7f, cave23) are no longer a `[[cave]]`
+claim of this mod: layout.py refuses a later mod's patch inside another mod's `[[cave]]` claim, so a mod that put bytes
+there by a patch of its own would not be caught; keep them in mind when cave23's tail is handed out. What 0023 keeps:
+
+- **list(f)**: the cached count when the cache holds f's complete listing (a part: what came so far). Else 0D goes out
+  (a folder not cached is asked for at once, then at most once a second) and -1: the folder shows empty. Core calls
+  list(0) when it lists the +Drive root, which is the old prefetch (the ask overlaps the user's YES).
+- **No wait at all.** td_ensure's sleep (up to 400 ms per folder, the browse-lag fix's 60 s give-up) is gone: when a
+  listing is complete, td_sysex (MIDI task) calls `core_drive_refill(&td_folder, f)` and core reads the open folder
+  again at the browser's next UI tick. [measured, td_emu.py late: a subfolder answered after the YES: sleep_us
+  0 (5 before), core_drive_refill once and both rows read again after the 0E (none on a build without the refill).]
+- **entry(f, i, e)**: row i of the cached listing (name, size, subfolder number or -1). **parent(f)**: the cached
+  listing's parent, -1 the +Drive's root.
+- **load(f, i)** (LOAD TO PROJ): 10 <project>, then 0F <folder> <file id> with the file's id in the Sidecar's listing
+  (not its row); refused when the host is not reading or the row is not a cached file. Core's reference then counts
+  as loaded. [measured, td_emu.py loadproj: 0F 00 00 00 05 for Kick, row 1 / id 5; "1 SAMPLE LOADED".]
+- **The slot list's pool** (the six jsr patches above) is unchanged, except two things that used 0023's own ids: the
+  row mark (td_mark) and the pick (td_assign) read core's ids, and the pick is taken at the slot browser's call of
+  the load (0x400e3ab4, `td_pick_entry`), since the load's entry is core's site. [measured, td_emu.py pick: 12 01 00
+  00 00 05, no Rytm load, Kick marked >1; td_emu.py stockpick: a +Drive file on a stock track loads, a SIDECAR
+  file on a stock track and a +Drive file on a pool slot are refused.]
+
+Changes a user can see: entering a SIDECAR folder never waits (empty, then the listing as it comes); the USB transfer
+no longer lists SIDECAR (core adds mod folders to the browser's own listing only, so Transfer's mkdir /SIDECAR/x
+cannot happen) [doc: drive.c, not measured here]; a folder number above 1022 or a row past 1022 is not shown (core's limits; the Sidecar's index numbers
+breadth first and 0023 caches 512 rows).
+
+### core's ids (a dependency on core's internals)
+
+The row mark and the pick get a browser id, not core's (folder, row): core numbers a mod folder's entries
+`0x7E000000 | slot << 21 | 1 << 20 (a file) | folder << 10 | index`, slot being the folder's place among the
+`core_drive_folders` entries core shows (a valid name, list and entry given, the first of a name, at most 8). Neither
+is in drive.h; they are drive.c's (0.15..0.22). `td_file_of` decodes the id and `td_slot` repeats core's choice once.
+Re-read drive.c at every core change; an SDK call that maps an id to (folder, row) would remove this.
+
+### Known gaps in the never-wait path
+
+- **The cache's reset order.** td_sysex (MIDI task) may run inside td_start. td_start sets the folder to none
+  (0xffff) first and to the new folder last, so neither the old folder's 0E nor an early part of the new one lands
+  in a half-reset cache. Such a part is dropped and lost: nothing asks for it again unless the folder is read
+  (next items), so the folder stays empty until the user leaves and re-enters.
+- **td_start inside td_sysex.** If the UI task runs td_start while td_sysex is writing an 0E's rows (only when the
+  UI task can preempt the MIDI task), td_sysex sees the folder changed after its rows, puts back td_start's reset
+  (received 0, total unknown) and neither sets valid nor refills: the old folder's rows never count for the new one.
+  Not forced in a test (it needs a task switch inside td_sysex). A window of a few instructions stays open, under the
+  same condition: a td_start between that re-check and `valid = 1` (or the refill call) leaves valid 1 with received 0
+  (the new folder shows empty until it is read and asked for again) or refills the old folder's number (core reads a
+  folder that is no longer open: nothing shows). The restore writes the values td_start writes, so a second td_start
+  is not corrupted. Not closed: closing it needs the two tasks serialised (td_start and td_sysex's tail under one
+  lock, or a generation count td_start bumps and td_sysex compares at valid = 1).
+- **A lost middle part.** `received` is the highest index + 1, not a count, and td_start does not clear the rows:
+  if a middle 0E part is lost (0..9 of 20 come, then 15..19), the listing counts as complete, core is refilled and
+  rows 10..14 show the previous folder's names; a pick there sends a wrong id. The old wait counted the same way.
+  Test that would catch it (td_emu.py, not written yet): two parts, 0..9 then 15..19 of total 20; expect no
+  core_drive_refill and list() = 10 until 10..14 come. Fix: a per-row seen flag cleared in td_start, complete when
+  the count of seen rows reaches the total.
+- **No re-ask while an empty folder stays open.** list() runs only when core reads the folder (a refill, a fill,
+  the rows' size calls). An open folder with no rows whose 0D was dropped (USB_FREE false) or whose answer was lost
+  is not read again, so not asked again, until the user leaves and re-enters; until its 0E, `..` of a subfolder goes
+  to the +Drive root (td_parent -1). Test that would catch it (td_emu.py, not written yet): a silent host, SIDECAR
+  entered, the 0E sent 1.5 s later with no key press, expect the rows shown. Fix options: re-ask from a periodic
+  hook (ev_tick) while the cache's folder is open and incomplete; remember the folder a subfolder was entered from.

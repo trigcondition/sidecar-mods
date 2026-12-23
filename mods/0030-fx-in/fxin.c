@@ -108,7 +108,38 @@ static struct {
   uint8_t quiet;    /* ticks since the last 50 */
   uint8_t mix[10];  /* the last 50's bytes */
   uint32_t ticks, tx_t0, tx_on, tx_over;   /* fxin_tick's count; try_send's SysEx wait (fix round 1) */
+  uint16_t gain_seen;                      /* 0.6.0: the last gain_req answered (5C) */
+  uint8_t gain_init, pad;
 } st __attribute__((section(".bss")));
+
+/* 0.6.0, F3b: the USB return gain (design.md "The USB return gain"). Both stock return mixers multiply the host's USB
+ * channels (PRE: 2/3, POST: 0/1) by the immediate 0xeb2a7c30 (-0.163 in Q31; msac, so +0.163). Their two
+ * `move.l #imm,Dn` (1.73 0x4010eb6a PRE d5, 0x4010ed42 POST d6; 1.74 +0x6c) are patched to `move.l (fxin_gain).l,Dn`,
+ * the same 6 bytes, so the audio interrupt reads this word once a block. It holds the stock value from load, so off
+ * the mixers compute what stock does. The host's F0 7D 52 54 5B <v> F7 (USB only, the port up): v 1 four times
+ * (0xaca9f0c0, -0.651), 0 stock, 7F (or anything else) asks; each is answered 5C <on> by fxin_tick. Back to stock
+ * whenever the USB port is down, as the FX IN switch: a DAW's Overbridge or a Sidecar that never asks gets stock's. */
+#define GAIN_STOCK 0xeb2a7c30u
+#define GAIN_4X    0xaca9f0c0u
+volatile uint32_t fxin_gain __attribute__((aligned(4))) = GAIN_STOCK;   /* from load (the image); aligned: one bus write, never torn for the interrupt */
+static volatile uint16_t gain_req __attribute__((section(".bss")));   /* the MIDI task's 5B count */
+
+/* ev_sysex_in (core-ar2, the MIDI task, before 0022's router: order 5): takes 5B only, from USB (iface 2 or 4; DIN 8 /
+ * 0x10 is not a host link) */
+int32_t fxin_sysex(const uint8_t *d, int32_t len, int32_t iface) {
+  if (len < 7 || d[0] != 0xf0 || d[1] != 0x7d || d[2] != 0x52 || d[3] != 0x54) return 0;
+  if (d[4] == 0x3c) {   /* a host's ask for the hello again (3C 01 <flags>, bit 0: 0026's
+                           re-hello, the one hello on a link that stays up, as after an engine restart or rollback) puts
+                           the gain back to stock: 4x again only when the host asks after its hello. Passed on (0026's). */
+    if (len >= 8 && d[5] == 1 && (d[6] & 1) && (iface == 2 || iface == 4)) fxin_gain = GAIN_STOCK;
+    return 0;
+  }
+  if (d[4] != 0x5b) return 0;
+  if (iface != 2 && iface != 4) return 1;
+  if (PORT_STATE == 1 && (d[5] == 0 || d[5] == 1)) fxin_gain = d[5] ? GAIN_4X : GAIN_STOCK;
+  gain_req++;
+  return 1;
+}
 /* The SysEx wait's bound, as 0026's txsx_wait (1052d rounds 5 / 6): the flag seen set at every look for TXSX_TICKS
  * (a dump cut by a port reset could leave it set) and the report goes anyway (tx_over counts those). fxin_ob, in the
  * audio interrupt (1500 a second), notes any moment the flag is clear (fxin_txsx_gap), which restarts the count: a
@@ -190,6 +221,19 @@ void fxin_tick(void *ctrl) {
     st.init = 1;
   }
   if (st.was_up && !up && FXIN_WORD == FXIN_ON) FXIN_WORD = FXIN_OFF;
+  if (!up && fxin_gain != GAIN_STOCK) fxin_gain = GAIN_STOCK;   /* the return gain: stock's while no host link */
+  if (!up) st.gain_seen = gain_req;   /* an answer still owed is the old host's: dropped */
+  if (!st.gain_init) {
+    st.gain_seen = gain_req;
+    st.gain_init = 1;
+  }
+  if (gain_req != st.gain_seen) {   /* 5C <on>: the answer to each 5B (an ask too); never unasked (an older Sidecar
+                                       would take an unknown message for a voice report) */
+    uint16_t g = gain_req;
+    uint8_t m[7] = {0xf0, 0x7d, 0x52, 0x54, 0x5c, 0, 0xf7};
+    m[5] = fxin_gain == GAIN_4X;
+    if (try_send(m, 7)) st.gain_seen = g;
+  }
   if (!st.was_up && up) st.tell = 1;
   st.was_up = (uint8_t)up;
   if (r != st.seen || st.tell) {

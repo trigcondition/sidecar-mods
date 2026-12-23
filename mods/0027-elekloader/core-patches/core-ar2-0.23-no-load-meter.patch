@@ -1,0 +1,56 @@
+Sidecar patch on elekloader's core-ar2 0.23 (a3b106f), the core trim: the audio load meter is not kept. Drop this file
+(and its entry in re/os/1.74.toml core_patches) to put it back.
+
+load.s's two render-bus entries, core_load_in (ev_render_in, order 0) and core_load_out (ev_render_out, order 100),
+read DMA timer 0 at both ends of the mods' render work every block for core_audio_load, the last block's load in
+256ths, which a mod with optional work may read to skip it. No Sidecar mod reads it (0026 keeps its own meter). The
+patch leaves core_load_out unsubscribed and core_load_in only counting the blocks: core_block (0.9) is read by
+smooth.c's smoothers and idle.c's turn, so it stays, from 1 at the first block as before. core_audio_load stays 0,
+which its readers take as "not busy" (README: `if (core_audio_load > CORE_AUDIO_BUSY) return;`), as before the first
+two blocks. Nothing else in the core reads load_t0, load_period or the timer for the meter (grep). Measured
+(tools/emu/skips_emu.py costmeter, timing emulator, idle base): core_load_in + core_load_out 1.25 / 1.30 us a block
+stopped / playing -> 0.20 / 0.23 (core_render_out 1.82 -> 0.94).
+
+diff --git a/mods/core-ar2/load.s b/mods/core-ar2/load.s
+--- a/mods/core-ar2/load.s
++++ b/mods/core-ar2/load.s
+@@ -1,6 +1,7 @@
+ | SPDX-License-Identifier: GPL-2.0-or-later
+ | Copyright (C) 2026 irpina, Iced-Cream and the elekloader contributors.
+ | Part of elekloader, https://github.com/elekloader/elekloader (see NOTICE).
++| modified by trigcondition, 2026-12-04: the load meter is not kept
+ | core-ar2: the audio interrupt's load, for mods with work they can skip.
+ |
+ | Core subscribes to its own ev_render_in first (order 0) and ev_render_out
+@@ -21,16 +22,11 @@
+ 
+         .section .run, "ax"
+         .globl  core_load_in, core_load_out
++| (Sidecar's core trim: only the block count. core_load_out is not
++| subscribed, so core_audio_load stays 0, which a mod reads as "not busy".)
+ core_load_in:
+         addq.l  #1, core_block
+-        move.l  DTCN0, %d0
+-        move.l  load_t0, %d1
+-        move.l  %d0, load_t0
+-        tst.l   %d1
+-        beq.s   1f                      | the first block: no period yet
+-        sub.l   %d1, %d0
+-        move.l  %d0, load_period
+-1:      rts
++        rts
+ 
+ core_load_out:
+         move.l  load_period, %d1
+diff --git a/mods/core-ar2/mod.json b/mods/core-ar2/mod.json
+index abf8b7e..28edd0e 100644
+--- a/mods/core-ar2/mod.json
++++ b/mods/core-ar2/mod.json
+@@ -7,7 +7,6 @@
+  "sources": ["../core/core.s", "../core/settings.s", "../core/render.s", "store.c", "store.s", "route.s", "pages.s", "load.s", "machines.c", "lock.c", "lock.s", "rows.c", "rows.s", "scenes.c", "scenes.s", "midi.c", "midi.s", "smooth.c", "routes.c", "routes.s", "finish.s", "restart.s", "steps.c", "steps.s", "moments.c", "moments.s", "seq.c", "seq.s", "payload.c", "scale.c", "screen.c", "looks.c", "looks.s", "drive.c", "drive.s", "sound.c", "sound.s", "pads.c", "voiceio.c", "view.c", "usbin.s", "idle.c", "idle.s", "sample.s", "cast.s", "fx.c", "fx.s", "submenu.s", "std.c", "stdui.s", "ui.c", "ui.s", "stdmidi.c", "stdmidi.s", "stdvoice.c", "stdvoice.s", "flags.c", "flags.s", "usbring.c", "usbring.s", "intake.c", "intake.s"],
+  "subscribe": [
+   {"event": "ev_render_in", "fn": "core_load_in", "order": 0},
+-  {"event": "ev_render_out", "fn": "core_load_out", "order": 100},
+   {"event": "ev_tick", "fn": "core_edit_tick", "order": 0},
+   {"event": "ev_tick", "fn": "core_steps_tick", "order": 1},
+   {"event": "ev_tick", "fn": "core_moments_tick", "order": 2},

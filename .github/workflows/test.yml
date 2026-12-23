@@ -66,7 +66,21 @@ jobs:
           python tools/test_ostarget.py
           python tools/test_combine_release.py
           python tools/test_elek_region.py
+          python tools/test_elek_offset.py
+          python tools/test_makefile_os.py
+          python tools/test_overlaps.py
+          python tools/test_store_offsets.py
+          python tools/test_lockfile.py
           python tools/test_buffer_ties.py
+          python tools/test_oldfmt.py
+          python tools/test_core_env.py
+          python tools/test_core_trim_guard.py
+          python tools/test_core_cflags.py
+          python tools/test_verify_block.py
+          python tools/test_release_check.py
+          python tools/test_rkeys_client.py
+          python tools/test_rk_buffers.py
+          python tools/test_din_tx.py
       - name: Calibration self-tests (mod 0006)
         run: |
           python tools/comp/calib_tables.py --check

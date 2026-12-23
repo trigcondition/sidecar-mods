@@ -23,6 +23,9 @@ import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cacr_sites
+import icl_table
+import lf2_clone
 import layout
 import ostarget
 import symbols as symmod
@@ -256,18 +259,22 @@ def check_linked_params(mods, enabled):
 # elekloader (mods/0027-elekloader/design.md). vendor/elekloader is GPL-2.0-or-later
 # and is only executed here, like elektron-firmware-tool: nothing of it is copied into
 # this repository. The pinned commit is the Makefile's ELEK_REV; build.py refuses another.
-# The core is built from its source as it was at ELEK_CORE_REV (the same repository): core-ar2
-# 0.1, the last core for OS 1.73 without mod storage, which the Rytm runs since rui1051; for OS 1.74
-# the same core's port (upstream's 13fa795, re/os/1.74.toml core_rev).
-# Upstream's main has moved core-ar2 to 0.6, OS 1.74 only; 0.2 (storage) collides with our
-# sound and kit bytes (mods/0027-elekloader/design.md section 8). The current builder makes
-# from that source the same core-0.1.elemod 8972d70 made (sha256 33de51c0..., measured).
+# The core is built from its source as it was at ELEK_CORE_REV (the same repository, re/os/<os>.toml core_rev):
+# core-ar2 0.23 at the pinned commit, which is also the builder's, with our own patches on it (core_patches, below).
+# Its bytes depend on the compiler too, so the build
+# compares the core it made with core_sha256 and refuses another (check_core_sha;
+# mods/0027-elekloader/design.md "The core is built here from the pinned source").
 # ELEK_DIR in the environment: a checkout of ELEK_REV elsewhere, for a worktree whose shared vendor/elekloader is
 # at another commit (never check a shared one out: other worktrees are pinned to its HEAD)
 ELEK_DIR = Path(os.environ.get("ELEK_DIR") or ROOT / "vendor" / "elekloader").resolve()
-ELEK_REV = "2bcafa17c5ebd9a00f33b0e74d6993f37ab18266"
+ELEK_REV = "a3b106ff71632d03489a42c839b0e8076c93c663"
 ELEK_CORE_REV = OS["core_rev"]
 ELEK_CORE_VERSION = OS["core_version"]
+# Our patches on the core's source (re/os/<os>.toml core_patches: files in this repository, applied in order to the
+# source at ELEK_CORE_REV before it is built; each one a fix we also report upstream, dropped when upstream has it).
+# core_sha256 is the sha of the PATCHED core. The release's core source archive is the patched tree (with the patch
+# files in it), so it rebuilds the published core (mods/0027-elekloader/design.md "Our patches on the core").
+ELEK_CORE_PATCHES = [ROOT / q for q in OS.get("core_patches", [])]
 ELEK_MOD = "0027-elekloader"
 ELEK_CROSS = "m68k-elf-"
 ELEK_ID = "rytm-"          # elemod id = this + the mod's id, e.g. rytm-0021-ext
@@ -280,21 +287,301 @@ BUNDLE_META = {
     "category": "Sidecar", "author": "trigcondition", "license": "GPL-2.0-or-later",
 }
 HOMEPAGE = "https://github.com/trigcondition/sidecar-mods"
+# A bundle with a dev-only mod in it must never look like or pass as the release: its version and so its
+# file name end in -rkdev, its title and description say DEV BUILD (tools/release_check.py and combine_release.py
+# refuse the marker, the mod's source and its name).
+DEV_ONLY_MODS = ("0031-remote-keys",)
+DEV_MARK = "rkdev"
 
-# core-ar2 0.2 and newer keep mod storage in the sound's and the kit's spare bytes, the bytes
-# 0013 / 0021 (sound) and 0025 (kit FX words 38..41) already use (design.md section 8). The
-# format cannot say "core 0.1 only" (requires names an id, resources.core is a minimum), so a
-# mod with that data claims, with a site that leaves the stock bytes as they are, the first
-# word of each storage hook core 0.2 adds on 1.73 (92a99c9 mods/core-ar2/mod.json, the same
-# sites every later 1.73 core keeps): elekloader then refuses the mod with any such core
-# ("... overlap"), and links it with 0.1 as before. Nothing in the image changes. 1.73's addresses, as
-# everything here; on another OS, translated by its map (on 1.74 the same: core 0.3 .. 0.6 hook the same sites).
-CORE_STORE_GUARD = {
-    "sound": [(ostarget.addr(0x4000843a), "st_sound_save"), (ostarget.addr(0x400081f6), "st_sound_load")],
-    "kit": [(ostarget.addr(0x400088d6), "st_kit_save"), (ostarget.addr(0x4000863e), "st_kit_load")],
+
+def bundle_identity(members, version):
+    """-> (version, title, description prefix) of the --elek-bundle for these members."""
+    if not any(m in DEV_ONLY_MODS for m in members):
+        return version, BUNDLE_META["title"], ""
+    return (f"{version}-{DEV_MARK}", "DEV BUILD, NOT A RELEASE: " + BUNDLE_META["title"],
+            f"DEV BUILD, NOT A RELEASE ({', '.join(m for m in members if m in DEV_ONLY_MODS)}: a test feature that opens "
+            f"the Rytm's memory and keys to USB). ")
+
+
+
+# the core-ar2 port: the Sidecar's own sound and kit bytes are core-ar2 storage fields (0021's sc_arp / sc_tag, 0029's
+# sc_fx38..41: their mod.toml [elek] storage, pinned with "offset" to the bits 0.5.x used), adopted from a 0.5.x project
+# by their ev_store_adopt handlers. ev_store_adopt is core-ar2 0.20's, so a build with storage asks for that core at least;
+# the elekloader linker refuses the fields with an older core. The lockfile that keeps their layout (the layout ID 0.5.x
+# projects do not carry) is committed here; a build reads a work copy and says when its layout moved.
+STORE_CORE = "0.23"
+LOCKFILE = ROOT / "registry" / "analog-rytm-mk2.lock.json"
+
+
+def lock_moved(lock):
+    """The storage lockfile a link wrote (a dict, or None: no storage) against the committed LOCKFILE: None when they
+    are the same (or neither exists), else what differs. A moved layout (another ID, a field elsewhere) loads the
+    projects of the build before it with an ID it cannot read: their arp codes, tags and FX words 38..41 read 0."""
+    committed = json.loads(LOCKFILE.read_text()) if LOCKFILE.exists() else None
+    if lock == committed:
+        return None
+    if committed is None:
+        return f"{LOCKFILE.name} is not committed (the link made layout {lock.get('id')})"
+    if lock is None:
+        return f"the link has no storage lockfile, {LOCKFILE.name} has layout {committed.get('id')}"
+    return (f"the link's layout {lock.get('id')} (generation {lock.get('generation')}) is not the committed "
+            f"{committed.get('id')} (generation {committed.get('generation')})")
+
+
+def lock_marks(lock):
+    """Why the layout `lock` (a lockfile's dict) cannot be built, or None: no kit field may cover bit 15 or bit 0 of an FX
+    word 38..41 (the kit scope's bits 0..63, MSB first). 0029 uses those two bits of the FX track's trig array, which
+    stock fills from the kit's words, as the marks of a base edit: a 1 stored there would read as a mark and hide that
+    half's lock. The next free kit bit after sc_fx41l is bit 63, such a bit: a new kit field must be placed past it."""
+    for f in (lock or {}).get("fields", []):
+        if f.get("scope") != "kit":
+            continue
+        bad = [b for b in range(f["offset"], f["offset"] + f["bits"]) if b < 64 and b % 16 in (0, 15)]
+        if bad:
+            return (f"kit field {f.get('sym')} (offset {f['offset']}, {f['bits']} bits) covers bit {bad[0]}, a mark bit "
+                    f"of FX word {38 + bad[0] // 16} (0029's base-edit marks): give it an offset past 63")
+    return None
+
+
+def check_lockfile(tag, path):
+    """After the link: a kit field on a mark bit of FX words 38..41 refuses any tag; a moved storage layout refuses a
+    release tag (rel*), else warns."""
+    lock = json.loads(Path(path).read_text()) if Path(path).exists() else None
+    why = lock_marks(lock)
+    if why:
+        raise SystemExit(f"REFUSED: {tag}: {why}")
+    why = lock_moved(lock)
+    if why is None:
+        return
+    if tag.lower().startswith("rel"):
+        raise SystemExit(f"REFUSED: {tag}: {why}: a release keeps the committed layout ({LOCKFILE.relative_to(ROOT)})")
+    print(f"WARNING: {why}: if this set is the release's, commit {path} as {LOCKFILE.relative_to(ROOT)}")
+
+
+def check_elek_area(mods, enabled):
+    """A mod's [elek] entries (core's events, tables, storage) exist only in the area: outside it they would be dropped
+    silently, and since the core-ar2 port the mod has no site of its own for them (0022's host SysEx is core's ev_sysex_in)."""
+    for mid in sorted(enabled):
+        el = mods[mid].get("_elek", {})
+        has = [k for k in ("subscribe", "contribute", "storage") if el.get(k)]
+        if has and mods[mid].get("area") != "elek":
+            raise SystemExit(f"{mid} has [elek] {', '.join(has)}, which only the area links: add --area-elek {mid} "
+                             f"(and 0027-elekloader)")
+
+
+def test_core(tag=None):
+    """(path, version) of the TEST-ONLY core named by ELEK_CORE_ELEMOD, or None (the pinned core, built from source).
+    the test-only core, option A (mods/0027-elekloader/design.md section 12): until the bundle's sites are ported onto core-ar2's
+    routes it links only against a core made elsewhere from upstream's source without the sites the bundle overlaps
+    (the store kept). Such a build is for the emulator only: the release targets and release_check.py refuse it."""
+    name = os.environ.get("ELEK_CORE_ELEMOD", "").strip()
+    if not name:
+        return None
+    if tag is not None and tag.lower().startswith("rel"):
+        raise SystemExit(f"ELEK_CORE_ELEMOD: {tag} is a release tag (its files are the release's); "
+                         f"a test-only core build takes another tag")
+    p = Path(name).resolve()
+    if not p.is_file():
+        raise SystemExit(f"ELEK_CORE_ELEMOD: {p} is no file")
+    doc = json.loads(p.read_text())
+    if doc.get("id") != "core" or not doc.get("version"):
+        raise SystemExit(f"ELEK_CORE_ELEMOD: {p} is {doc.get('id')} {doc.get('version')}, not a core")
+    return p, doc["version"]
+
+
+def core_toolchain():
+    """The compiler that builds the core's C (elekloader's sdk/build.py calls it; the core's sha depends on it)."""
+    try:
+        return run([ELEK_CROSS + "gcc", "--version"]).splitlines()[0]
+    except (OSError, subprocess.CalledProcessError):
+        return "no " + ELEK_CROSS + "gcc"
+
+
+def core_newer(cver, than):
+    """Is core version `cver` (e.g. "0.23") at least `than` (a tuple)? 0.2 and newer patch the OS at sites of their
+    own; 0.21 and newer link into the large area that also holds the bundle's reserved DDR region."""
+    nums = tuple(int(m.group()) for m in (re.match(r"\d+", x) for x in str(cver).split(".")) if m)
+    return nums >= than
+
+
+def apply_core_patches(src):
+    """Apply ELEK_CORE_PATCHES (unified diffs, -p1 from the elekloader root) to the core source in src, in order.
+    Exact or refused: no fuzz, no offset tolerance beyond patch's own, no reversed hunks, and a patch that is already
+    in the source (upstream took it: drop it from core_patches) is refused too."""
+    for q in ELEK_CORE_PATCHES:
+        if not q.is_file():
+            raise SystemExit(f"core patch {q} (re/os/{OS['os']}.toml core_patches) is missing")
+        # -N: never reverse; -F0: no fuzz; -r -: no .rej files; --dry-run first, so a refused patch changes nothing
+        for dry in (["--dry-run"], []):
+            proc = subprocess.run(["patch", "-p1", "-N", "-F0", "-s", "-r", "-", *dry, "-d", str(src), "-i", str(q)],
+                                  capture_output=True, text=True)
+            if proc.returncode != 0:
+                raise SystemExit(f"core patch {q.name} does not apply to {ELEK_CORE_REV[:7]} exactly "
+                                 f"(already upstream? then drop it from core_patches):\n{proc.stdout}{proc.stderr}")
+        pd = src / "SIDECAR-PATCHES"
+        pd.mkdir(exist_ok=True)
+        shutil.copy(q, pd / q.name)
+        print(f"  core patch {q.name} applied ({sha256(q.read_bytes())[:16]}...)")
+
+
+# Flags the core's C gets on top of the pinned builder's own, each only when the compiler takes it (asked as the
+# builder's sdk/build.py asks for its -fno-fold-mem-offsets): GCC 15 added the late-combine pass, on at -O2; on m68k it
+# can fold an address into a post-increment move (GCC PR 123853; elekloader turned it off in 0.12.1, after our pin).
+# The flags go into the "cflags" of the core's mod.json in the scratch source the core is built from, so the core
+# source archive carries them and rebuilds the same core with the unchanged pinned builder (release_check).
+CORE_PROBED_CFLAGS = ("-fno-late-combine-instructions",)
+
+
+def probed_core_cflags(gcc=None):
+    """The CORE_PROBED_CFLAGS the compiler accepts (a compiler without the pass rejects the option)."""
+    gcc = gcc or ELEK_CROSS + "gcc"
+    took = []
+    for f in CORE_PROBED_CFLAGS:
+        try:
+            r = subprocess.run([gcc, f, "-Werror", "-S", "-x", "c", "-o", os.devnull, "-"], input="int x;\n",
+                               capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            continue                        # no compiler: the core's build reports it
+        if r.returncode == 0:
+            took.append(f)
+    return took
+
+
+def add_core_cflags(mod_json, flags):
+    """Write `flags` as the "cflags" of the core's mod.json (a text edit: the file keeps its layout). The core names no
+    cflags of its own; if upstream gives it some, this refuses rather than replace them."""
+    if not flags:
+        return
+    text = mod_json.read_text()
+    if "cflags" in json.loads(text):
+        raise SystemExit(f"{mod_json} has cflags of its own now: merge CORE_PROBED_CFLAGS with them (tools/build.py)")
+    key = '\n "license":'
+    if text.count(key) != 1:
+        raise SystemExit(f"{mod_json}: no single top-level \"license\" line to put \"cflags\" before")
+    mod_json.write_text(text.replace(key, '\n "cflags": ' + json.dumps(list(flags)) + "," + key))
+    if json.loads(mod_json.read_text()).get("cflags") != list(flags):
+        raise SystemExit(f"{mod_json}: the cflags did not go in")
+    print(f"  core cflags (the compiler takes them): {' '.join(flags)}")
+
+
+def note_core_cflags(src, core, flags):
+    """Say in the core's source (SIDECAR-PATCHES/CFLAGS.txt, beside the patch files, so in the source archive) that the
+    cflags in the core's mod.json are this build's and no patch file's: upstream's source with the patches alone
+    builds another core, and a compiler without the option stops on it."""
+    if not flags:
+        return
+    pd = src / "SIDECAR-PATCHES"
+    pd.mkdir(exist_ok=True)
+    (pd / "CFLAGS.txt").write_text(
+        f"mods/{core}/mod.json: \"cflags\": {json.dumps(list(flags))} was added by the Sidecar build (tools/build.py "
+        f"add_core_cflags), after the patch files in this folder and by none of them. The build adds each flag only "
+        f"when its compiler takes it (-fno-late-combine-instructions: GCC 15 or newer); the core was built with them, "
+        f"and upstream's source with the patches but without them gives another core.\n")
+
+
+# What each core-trim patch takes out of core-ar2, and so what a mod of
+# the build must not rely on while that patch is in core_patches: the build refuses it (check_core_trim) instead of
+# linking a mod whose feature would silently do nothing. Drop the patch to lift its guard.
+CORE_TRIM_GUARDS = {
+    # core_lfo_apply's site is not installed and lock.c marks no code an LFO destination: an "lfo" field would never move
+    "core-ar2-0.23-no-lfo-apply.patch": dict(lfo=True, syms=()),
+    # the silent-voice site is not installed: core_voice_skip_want has no effect, core_voice_skips stays 0
+    "core-ar2-0.23-no-voice-site.patch": dict(lfo=False, syms=("core_voice_skip_want", "core_voice_skips")),
+    # the load meter is off the render bus: core_audio_load stays 0 ("not busy"), so a mod reading it never sheds work
+    "core-ar2-0.23-no-load-meter.patch": dict(lfo=False, syms=("core_audio_load",)),
+    # (three files since the split of no-idle-sites.patch, one per owner of what comes back) the reverb's site
+    # is not installed (stock's call: core_reverb_clear_want has no effect), nor the delay's (stock's call, no delay
+    # skip: core_delay_clear_want has no effect, core_fx_skips stays 0)
+    "core-ar2-0.23-no-fx-sites.patch": dict(lfo=False, syms=("core_reverb_clear_want", "core_delay_clear_want",
+                                                             "core_fx_skips")),
+    # nor the sample intake's (ev_sample_intake's handlers are never called)
+    "core-ar2-0.23-no-intake-site.patch": dict(lfo=False, syms=(), events=("ev_sample_intake",)),
+    # nor the render's exit site (ev_render_out's neither)
+    "core-ar2-0.23-no-render-out.patch": dict(lfo=False, syms=(), events=("ev_render_out",)),
 }
-CORE_STORE_SCOPES = {"0013-voice-dac": ["sound"], "0021-ext": ["sound"],
-                     "0025-sendfx-report": ["kit"]}
+
+
+def core_trim_refusals(patches, storage_of, undefined_of, subscribe_of=None):
+    """Why the build cannot link these mods with the core-trim patches in `patches` (file names), or []: an `"lfo": true`
+    storage field while no-lfo-apply is in; a reference to a symbol a trim patch empties (an undefined symbol of the
+    mod's object: a write to core_voice_skip_want or core_voice_skips, a read of core_audio_load) while that patch is
+    in; a subscriber to an event whose site a trim patch leaves out (its handler would never run). storage_of: {mod:
+    its [elek] storage list}; undefined_of: {mod: the undefined symbols of its object}; subscribe_of: {mod: its [elek]
+    subscribe list}."""
+    out = []
+    subscribe_of = subscribe_of or {}
+    for name in patches:
+        g = CORE_TRIM_GUARDS.get(name)
+        if not g:
+            continue
+        for mid in sorted(set(storage_of) | set(undefined_of) | set(subscribe_of)):
+            for x in subscribe_of.get(mid, []):
+                if isinstance(x, dict) and x.get("event") in g.get("events", ()):
+                    out.append(f"{mid} subscribes {x.get('fn')} to {x.get('event')}, whose site {name} leaves out (the "
+                               f"handler would never run): drop the patch from core_patches first")
+            if g["lfo"]:
+                for f in storage_of.get(mid, []):
+                    if isinstance(f, dict) and f.get("lfo") is True:
+                        out.append(f"{mid}'s storage field {f.get('sym')} is an LFO destination (\"lfo\": true), "
+                                   f"which {name} takes out of the core: drop the patch from core_patches first")
+            for sym in g["syms"]:
+                if sym in undefined_of.get(mid, ()):
+                    out.append(f"{mid} uses {sym}, which {name} leaves without effect: drop the patch from "
+                               f"core_patches first")
+    return out
+
+
+def undefined_symbols(mid):
+    """The symbols an area mod's assembly (build/obj/<id>.elf, elek_source) uses and does not define."""
+    out = run(["m68k-elf-nm", "-u", BUILD / "obj" / f"{mid}.elf"])
+    return {l.split()[-1] for l in out.splitlines() if l.split()}
+
+
+def check_core_trim(mods, elek_mods):
+    """Refuse the build (SystemExit) when a mod relies on what a core-trim patch in core_patches takes out."""
+    why = core_trim_refusals([q.name for q in ELEK_CORE_PATCHES],
+                             {m: mods[m].get("_elek", {}).get("storage", []) for m in elek_mods},
+                             {m: undefined_symbols(m) for m in elek_mods},
+                             {m: mods[m].get("_elek", {}).get("subscribe", []) for m in elek_mods})
+    if why:
+        raise SystemExit("REFUSED (core trim): " + "; ".join(why))
+
+
+def core_source_archive(src, out):
+    """The core's corresponding source as built (ELEK_CORE_REV plus our patches, the patch files in SIDECAR-PATCHES/),
+    as a reproducible tar.gz: sorted names, fixed times and owners. The release publishes it beside the core."""
+    import gzip
+    import io
+    import tarfile
+    prefix = out.name[:-len("-src.tar.gz")]
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for f in sorted(p for p in src.rglob("*")):
+            rel = f.relative_to(src).as_posix()
+            ti = tarfile.TarInfo(f"{prefix}/{rel}" + ("/" if f.is_dir() else ""))
+            ti.mtime, ti.uid, ti.gid, ti.uname, ti.gname = 0, 0, 0, "", ""
+            if f.is_dir():
+                ti.type, ti.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(ti)
+            else:
+                data = f.read_bytes()
+                ti.size, ti.mode = len(data), 0o644
+                tar.addfile(ti, io.BytesIO(data))
+    with open(out, "wb") as fo, gzip.GzipFile(filename="", mode="wb", fileobj=fo, mtime=0) as gz:
+        gz.write(buf.getvalue())
+
+
+def check_core_sha(core, cver, got, want=None):
+    """The pinned core is one file: the same source, builder and toolchain give the same bytes (re/os/<os>.toml
+    core_sha256). Another sha is another compiler or assembler: refuse it, never link it silently."""
+    want = OS.get("core_sha256") if want is None else want
+    if not want:
+        raise SystemExit(f"re/os/{OS['os']}.toml names no core_sha256: a core built from source is checked against it, "
+                         f"never linked unchecked (this build made {got})")
+    if got != want:
+        raise SystemExit(f"{core} {cver} built from {ELEK_CORE_REV[:7]} is {got}, not the pinned {want} "
+                         f"(re/os/{OS['os']}.toml core_sha256): the toolchain differs from the pinned one "
+                         f"(here: {core_toolchain()}); see mods/0027-elekloader/design.md")
 
 
 def elek_pinning(meta):
@@ -305,6 +592,11 @@ def elek_pinning(meta):
     rev = run(["git", "-C", ELEK_DIR, "rev-parse", "HEAD"]).strip()
     if rev != ELEK_REV:
         raise SystemExit(f"{ELEK_DIR} is at {rev}, build.py is pinned to {ELEK_REV}")
+    # the builder runs from the working tree (the core's source comes by git archive): a changed file is another builder
+    dirty = run(["git", "-C", ELEK_DIR, "status", "--porcelain", "--untracked-files=no"]).strip()
+    if dirty:
+        raise SystemExit(f"{ELEK_DIR} has uncommitted changes ({dirty.splitlines()[0].strip()} ...): "
+                         f"the pinned builder is the commit's, unchanged")
     sys.path.insert(0, str(ELEK_DIR))
     try:
         from elekloader.devices import analog_rytm_mk2 as prof
@@ -404,7 +696,8 @@ def buffer_symbols(reg, mods, enabled, bundle):
 # A literal address in one mod that points into another mod's registry buffer: (reader mod, its source, the #define's
 # name, buffer owner, buffer, offset in it). The offset is also a _Static_assert in the owner's C (0029's sfu.c): the
 # three agree or the build fails (F1, review of the send FX pages).
-BUFFER_TIES = [("0026-remote-ui", "rui.c", "SFU_OVL", "0029-sendfx-ui", "sfu_p", 4704)]
+# (None now: 0026 reaches 0029's sfu_p by its symbol since the buffers are plain .bss.)
+BUFFER_TIES = []
 
 
 def check_buffer_ties(reg, enabled, ties=BUFFER_TIES, root=None):
@@ -460,6 +753,29 @@ def area_code(mid):
     return [bytes(x.data) for x in e.sections if x.flags & 2 and x.data]
 
 
+def check_bundle_names(elek_mods, mods, elek_detours, elek_patches, labels):
+    """One link unit: a jmp / ptr / subscriber / contribute's sym: reloc is found by name, so each must be defined by
+    one member only. labels: {mid: the labels its object defines} (defined_labels)."""
+    for mid in elek_mods:
+        names = [d["entry"] for d in elek_detours if d["owner"] == mid] + \
+            [q["from_symbol"] for q in elek_patches if q["owner"] == mid] + \
+            [x["fn"] for x in mods[mid].get("_elek", {}).get("subscribe", [])] + \
+            [r[2][4:] for c in mods[mid].get("_elek", {}).get("contribute", []) for r in c.get("relocs", [])
+             if r[2].startswith("sym:")]
+        for n in names:
+            dup = [o for o in elek_mods if o != mid and n in labels[o]]
+            if dup:
+                raise SystemExit(f"--elek-bundle: {mid}'s {n} is also defined by {dup}")
+    # 0021's core_params entry (ext_pvt_param) sits at order 0 so it runs before any other
+    # entry and its value-text tick cannot be skipped by one that answers the id first; a second entry at order <= 0
+    # would tie or go first, so the bundle allows only one.
+    first = [f"{mid}'s {c.get('relocs', [[0, 0, '?']])[0][2]}" for mid in elek_mods
+             for c in mods[mid].get("_elek", {}).get("contribute", [])
+             if c.get("to") == "core_params" and int(c.get("order", 50)) <= 0]
+    if len(first) > 1:
+        raise SystemExit(f"--elek-bundle: only one core_params entry may have order <= 0 (first in line): {first}")
+
+
 def defined_labels(mid):
     """Labels an area mod's assembly defines in its own sections (not absolute equates)."""
     out = run(["m68k-elf-nm", BUILD / "obj" / f"{mid}.elf"])
@@ -469,6 +785,28 @@ def defined_labels(mid):
 BUFFER_POOL = "sidecar_buffers"      # registry pool (kind = "ddr"); re/os/<os>.toml [pool.sidecar_buffers]
 BUFFER_REGION = "sidecar buffers"    # the name the bundle declares it by
 BUFFER_FLOOR = 0x47C00000            # the block starts at elekloader's area's end or above, never below (bundle_regions)
+
+
+# With core-ar2 0.21 and newer the linker's area holds the bundle's region too, and elekloader compares regions only
+# with regions: what a +Drive loader lays out and stages after the linked RAM (to the area's end) would run through
+# the region. Until the buffers are plain .bss the bundle refuses to be combined with the loader.
+DRIVE_LOADERS = ("drive-loader",)
+
+
+def region_conflicts(cver):
+    """The mod ids a bundle with a reserved region conflicts with, for core `cver`."""
+    return list(DRIVE_LOADERS) if core_newer(cver, (0, 21)) else []
+
+
+def region_clear(regions, lay):
+    """Why a declared region [{name, lo, hi}] (ints) touches what elekloader linked (.run to the end of .bss, the
+    layout `lay`), or None. With core 0.21 and newer the area holds the region, so this is the bound that counts."""
+    lo0, hi0 = lay["ddr"][0], lay["bss"][1]
+    for g in regions:
+        if g["lo"] < hi0 and lo0 < g["hi"]:
+            return (f"the region {g['name']} 0x{g['lo']:08x}-0x{g['hi']:08x} overlaps the linked RAM "
+                    f"0x{lo0:08x}-0x{hi0:08x} (.run to the end of .bss)")
+    return None
 
 
 def bundle_regions(reg, os_doc, os_ver, dev):
@@ -516,7 +854,10 @@ def elek_build(img, stock_img, mods, enabled, elek_detours, tag, meta, syx_out, 
     (the depacked MAIN OS)."""
     rev, ddr, dev = elek_pinning(meta)
     # a bundle reserves the Sidecar's DDR block (the build refuses an OS that has no evidence for it)
-    regions = bundle_regions(reg, ostarget.load(OS["os"]), OS["os"], dev) if bundle else []
+    # (only while a mod of the build claims a [[buffer]] in it: since the buffers are plain .bss, none does)
+    claims = [c for c in (reg or {}).get("buffer", []) if c["owner"] in enabled
+              and not layout.gated_out(c.get("gate"), mods[c["owner"]]["_params"], c["owner"])]
+    regions = bundle_regions(reg, ostarget.load(OS["os"]), OS["os"], dev) if bundle and claims else []
     base = meta["base"]
     core = mods[ELEK_MOD].get("_elek", {}).get("core", "core-ar2")
     work = BUILD / "elek" / tag
@@ -528,18 +869,34 @@ def elek_build(img, stock_img, mods, enabled, elek_detours, tag, meta, syx_out, 
     def elek(*args):
         return run([py, "-m", *args], cwd=ELEK_DIR, env=env)
 
-    # the core's source at ELEK_CORE_REV: its mod.json names ../core/*.s, so both folders
-    src = work / "core-src"
-    src.mkdir()
-    arc = subprocess.run(["git", "-C", ELEK_DIR, "archive", ELEK_CORE_REV, "mods/core",
-                          f"mods/{core}"], check=True, capture_output=True).stdout
-    subprocess.run(["tar", "-x", "-C", src], input=arc, check=True)
-    cver = json.loads((src / "mods" / core / "mod.json").read_text())["version"]
-    if cver != ELEK_CORE_VERSION:
-        raise SystemExit(f"{core} at {ELEK_CORE_REV[:7]} is {cver}, not {ELEK_CORE_VERSION}")
-    elek("elekloader.sdk.build", src / "mods" / core, "--stock", STOCK_SYX,
-         "--out", work / "core")
-    core_mod = next((work / "core").glob("*.elemod"))
+    tcore = test_core(tag)
+    if tcore:
+        # TEST ONLY: the core elemod ELEK_CORE_ELEMOD names, as it is
+        (work / "core").mkdir()
+        core_mod = work / "core" / tcore[0].name
+        shutil.copy(tcore[0], core_mod)
+        cver = tcore[1]
+        print(f"  TEST-ONLY core {cver} from ELEK_CORE_ELEMOD ({sha256(core_mod.read_bytes())[:16]}...): never release this")
+    else:
+        # the core's source at ELEK_CORE_REV: its mod.json names ../core/*.s, so both folders
+        src = work / "core-src"
+        src.mkdir()
+        arc = subprocess.run(["git", "-C", ELEK_DIR, "archive", ELEK_CORE_REV, "mods/core",
+                              f"mods/{core}", "LICENSE", "NOTICE"], check=True, capture_output=True).stdout
+        subprocess.run(["tar", "-x", "-C", src], input=arc, check=True)
+        apply_core_patches(src)
+        core_flags = probed_core_cflags()
+        add_core_cflags(src / "mods" / core / "mod.json", core_flags)
+        note_core_cflags(src, core, core_flags)
+        cver = json.loads((src / "mods" / core / "mod.json").read_text())["version"]
+        if cver != ELEK_CORE_VERSION:
+            raise SystemExit(f"{core} at {ELEK_CORE_REV[:7]} is {cver}, not {ELEK_CORE_VERSION}")
+        core_source_archive(src, work / f"elekloader-{ELEK_CORE_REV[:7]}-core-ar2-src.tar.gz")
+        elek("elekloader.sdk.build", src / "mods" / core, "--stock", STOCK_SYX,
+             "--out", work / "core")
+        core_mod = next((work / "core").glob("*.elemod"))
+        check_core_sha(core, cver, sha256(core_mod.read_bytes()))
+    ddr = dev.ddr_for(cver)    # the linker's area with this core (0.1: 0x47BE0000-0x47C00000; 0.21+: 0x47B48000-)
 
     # the sites of each rytm-mods mod are the bytes its registry claims changed (each pinned
     # again by elekloader through the stock bytes' sha256); an area = "elek" mod adds its
@@ -550,6 +907,8 @@ def elek_build(img, stock_img, mods, enabled, elek_detours, tag, meta, syx_out, 
     members = sorted(set(owner_of.values()) | set(elek_mods))
     for mid in elek_mods:
         elek_source(mods[mid], work / f"{mid}.s")
+    if not tcore:   # a TEST-ONLY core is built elsewhere, without our patches
+        check_core_trim(mods, elek_mods)
 
     def sites_of(mid):
         sites = [{"addr": f"0x{a:08x}", "stock": st.hex(), "op": "bytes", "new": nw.hex()}
@@ -568,14 +927,6 @@ def elek_build(img, stock_img, mods, enabled, elek_detours, tag, meta, syx_out, 
                 if q["owner"] == mid:
                     sites.append({"addr": f"0x{q['addr']:08x}", "stock": q["expect"],
                                   "op": "ptr", "target": q["from_symbol"]})
-        for scope in CORE_STORE_SCOPES.get(mid, []):
-            for addr, what in CORE_STORE_GUARD[scope]:
-                o = addr - base
-                # the word still stock: claim it. Changed: some mod's real site there guards it
-                # already (in per-mod mode possibly another mod's file)
-                if img[o:o + 2] == stock_img[o:o + 2]:
-                    sites.append({"addr": f"0x{addr:08x}", "stock": stock_img[o:o + 2].hex(),
-                                  "op": "bytes", "new": stock_img[o:o + 2].hex()})
         return sites
 
     # what each mod needs of the others: the addresses its bytes point to (cross_refs) and
@@ -602,30 +953,26 @@ def elek_build(img, stock_img, mods, enabled, elek_detours, tag, meta, syx_out, 
             raise SystemExit(f"--elek-bundle: the bundle lacks what its mods need: {missing}")
         # one link unit: a jmp / ptr / subscriber is found by name, so each must be
         # defined by one member only
-        labels = {mid: defined_labels(mid) for mid in elek_mods}
-        for mid in elek_mods:
-            names = [d["entry"] for d in elek_detours if d["owner"] == mid] + \
-                [q["from_symbol"] for q in elek_patches if q["owner"] == mid] + \
-                [x["fn"] for x in mods[mid].get("_elek", {}).get("subscribe", [])]
-            for n in names:
-                dup = [o for o in elek_mods if o != mid and n in labels[o]]
-                if dup:
-                    raise SystemExit(f"--elek-bundle: {mid}'s {n} is also defined by {dup}")
-        units = [(BUNDLE_ID, version, members)]
+        check_bundle_names(elek_mods, mods, elek_detours, elek_patches,
+                           {mid: defined_labels(mid) for mid in elek_mods})
+        units = [(BUNDLE_ID, bundle_identity(members, version)[0], members)]
     else:
-        units = [(ELEK_ID + mid, tag, [mid]) for mid in members]
+        # a dev-only mod as its own elemod says DEV as the bundle does: version -rkdev, DEV BUILD title
+        units = [(ELEK_ID + mid, bundle_identity([mid], tag)[0], [mid]) for mid in members]
     unit_of = {mid: eid for eid, _v, ms in units for mid in ms}
 
     built, nsites, sources_of = [], 0, {}
     for eid, version, ms in units:
         mdir = work / "mods" / eid
         mdir.mkdir(parents=True)
-        sites, sources, subscribe, defsym = [], [], [], {}
+        sites, sources, subscribe, storage, contribute, defsym = [], [], [], [], [], {}
         for mid in ms:
             sites += sites_of(mid)
             if mid not in elek_mods:
                 continue
             subscribe += mods[mid].get("_elek", {}).get("subscribe", [])
+            storage += mods[mid].get("_elek", {}).get("storage", [])
+            contribute += mods[mid].get("_elek", {}).get("contribute", [])
             prm = {f"P_{k.upper()}": int(v) for k, v in mods[mid]["_params"].items()}
             prm.update(mods[mid].get("_ram", {}))   # its buffer claims' symbols (buffer_symbols)
             if bundle:
@@ -646,32 +993,42 @@ def elek_build(img, stock_img, mods, enabled, elek_detours, tag, meta, syx_out, 
             shutil.copy(work / "symbols.inc", mdir / "symbols.inc")
             if (BUILD / "shared.inc").exists():
                 shutil.copy(BUILD / "shared.inc", mdir / "shared.inc")
+            for inc in ("os_minor.inc", "icl_table.inc", "icl_table1.inc", "lf2_clone.inc"):   # only for a mod that asks (0031; 0026)
+                if any(inc in (mdir / x).read_text() for x in sources):
+                    shutil.copy(BUILD / inc, mdir / inc)
         requires = (["core"] if sources else []) + \
             sorted({unit_of[o] for mid in ms for o in needs[mid] if o in unit_of} - {eid})
         conflicts = sorted({ELEK_ID + x for mid in ms for x in mods[mid].get("excludes", [])
                             if x not in ms})
         if bundle:
-            modjson = {"id": eid, "version": version, **BUNDLE_META,
-                       "description": (
+            _v, title, dev = bundle_identity(ms, version)
+            modjson = {"id": eid, "version": version, **BUNDLE_META, "title": title,
+                       "description": (dev +
                            f"The Sidecar's mods for the Analog Rytm MKII on OS {OS['os']}: "
                            + ", ".join(ms) + f". Use it with core-ar2 {ELEK_CORE_VERSION} "
                            f"(core-{ELEK_CORE_VERSION}{OS['core_suffix']}.elemod, "
-                           f"published beside it) only: core 0.2 and newer keep their mod storage "
-                           f"in bytes these mods already use, and are refused. Source, licence "
-                           f"(GPL-2.0-or-later) and the install guide: {HOMEPAGE} "
+                           + (f"published beside it) or newer: the Sidecar's sound and kit data are its "
+                              f"storage fields. Source, licence " if storage else
+                              f"published beside it) only: core 0.2 and newer keep their mod storage "
+                              f"in bytes these mods already use, and are refused. Source, licence ")
+                           + f"(GPL-2.0-or-later) and the install guide: {HOMEPAGE} "
                            f"(tag v{version}, docs/ELEKLOADER.md).")}
         else:
             mid = ms[0]
-            modjson = {"id": eid, "version": version, "title": mods[mid]["title"],
+            dev = bundle_identity(ms, version)[2]
+            modjson = {"id": eid, "version": version,
+                       "title": ("DEV BUILD, NOT A RELEASE: " if dev else "") + mods[mid]["title"],
                        "category": "rytm-mods", "author": BUNDLE_META["author"],
                        "license": BUNDLE_META["license"],
-                       "description": ((mods[mid].get("summary") or "").strip()[:900] +
+                       "description": (dev + (mods[mid].get("summary") or "").strip()[:900] +
                                        f" Built for this set only (tag {tag}). {HOMEPAGE}")}
         modjson.update({"device": "analog-rytm-mk2", "os": OS["os"], "requires": requires,
-                        "conflicts": conflicts,
-                        "resources": {**({"core": ELEK_CORE_VERSION} if sources else {}),
+                        "conflicts": sorted(set(conflicts) | set(region_conflicts(cver) if bundle and regions else [])),
+                        "resources": {**({"core": STORE_CORE if storage else ELEK_CORE_VERSION} if sources else {}),
                                       **({"regions": list(regions)} if bundle and regions else {})},
-                        "sources": sources, "subscribe": subscribe, "sites": sites,
+                        "sources": sources, "subscribe": subscribe, **({"storage": storage} if storage else {}),
+                        **({"contribute": contribute} if contribute else {}),
+                        "sites": sites,
                         "defsym": defsym})
         (mdir / "mod.json").write_text(json.dumps(modjson, indent=1) + "\n")
         elek("elekloader.sdk.build", mdir, "--stock", STOCK_SYX, "--out", mdir / "out")
@@ -681,8 +1038,14 @@ def elek_build(img, stock_img, mods, enabled, elek_detours, tag, meta, syx_out, 
     version = STOCK_SYX.read_bytes()[0x3b:0x3f].decode()   # the stock container's "1.73" / "1.74"
     if version != OS["os"]:
         raise SystemExit(f"{STOCK_SYX.name} says version {version!r}, not {OS['os']}")
+    # the mod-storage lockfile: a work copy of the committed one (none yet: the link makes the first)
+    lock = work / LOCKFILE.name
+    if LOCKFILE.exists():
+        shutil.copy(LOCKFILE, lock)
     log = elek("elekloader.patch", "--stock", STOCK_SYX, "--mod", core_mod,
-               *[x for b in built for x in ("--mod", b)], "--out", syx_out, "--version", version)
+               *[x for b in built for x in ("--mod", b)], "--out", syx_out, "--version", version,
+               "--lockfile", lock)
+    check_lockfile(tag, lock)
     man = json.loads(Path(str(syx_out) + ".json").read_text())
     smap = {k: int(v, 16) for k, v in
             json.loads(Path(str(syx_out) + ".map.json").read_text()).items()}
@@ -708,6 +1071,8 @@ def elek_build(img, stock_img, mods, enabled, elek_detours, tag, meta, syx_out, 
         target = smap.get(f"{unit_of[q['owner']]}:{q['from_symbol']}")
         if target is None or not (ddr[0] <= target < ddr[1]):
             raise SystemExit(f"{q['owner']}: {q['from_symbol']} not placed in the area ({target})")
+        if target % q.get("align", 1):   # a data operand read as one bus access (0030's fxin_gain)
+            raise SystemExit(f"{q['owner']}: {q['from_symbol']} at 0x{target:08x} is not {q['align']}-aligned")
         patches.append({"mod": q["owner"], "addr": q["addr"], "symbol": q["from_symbol"],
                         "expect": q["expect"], "target": target})
     run_base = {}
@@ -761,11 +1126,19 @@ def elek_build(img, stock_img, mods, enabled, elek_detours, tag, meta, syx_out, 
                  "-e", "0", "-o", BUILD / "obj" / f"{mid}.area.elf", obj])
     print("  elekloader:", " | ".join(l.strip() for l in log.splitlines()
                                       if l.startswith(("linked", "verified", "WROTE"))))
+    # a reserved region must stay clear of what was linked (with core 0.21+ the area holds both)
+    why = region_clear([{"name": g["name"], "lo": int(g["lo"], 16), "hi": int(g["hi"], 16)}
+                        for m in man["mods"] for g in m["regions"]], lay)
+    if why:
+        raise SystemExit(f"{tag}: {why}")
     # what made the bytes: elekloader's builder assembles with the local binutils
     asv = run(["m68k-elf-as", "--version"]).splitlines()[0]
     return {"rev": rev, "core": core, "core_rev": ELEK_CORE_REV,
-            "toolchain": {"as": asv, "python": sys.version.split()[0]},
+            "toolchain": {"as": asv, "gcc": core_toolchain(), "python": sys.version.split()[0]},
             "core_elemod": core_mod.name, "core_elemod_sha256": sha256(core_mod.read_bytes()),
+            "core_version": cver, **({"test_core": True} if tcore else {}),
+            "core_sites": core_newer(cver, (0, 2)), "core_region": core_newer(cver, (0, 21)),
+            **({"store": man["store"]} if man.get("store") else {}),   # the mod-storage lockfile the link used
             "bundle": bool(bundle), "units": sources_of,
             "elemods": {b.name: sha256(b.read_bytes()) for b in built}, "sites": nsites,
             "requires": {mid: sorted(needs[mid]) for mid in members},
@@ -868,6 +1241,10 @@ def main():
     # own (registry patches) and is only linked in the area (mods/0021-ext/design.md, "0021 in the area")
     if "0021-ext" in enabled and mods["0021-ext"]["_params"].get("slots") and mods["0021-ext"].get("area") != "elek":
         raise SystemExit("0021-ext with slots=1 lives in elekloader's area: add --area-elek 0021-ext (and 0027-elekloader)")
+    # this also refuses 0021 with slots=0 outside the area, on purpose: its [elek] entries are
+    # unconditional, and since the core-ar2 port its UI tick (ext_ui_tick) comes only from core's value text (a
+    # core_params text entry), so no 0021 image works without the area any more
+    check_elek_area(mods, enabled)
     # 0021's us_live runs from 0029's ev_tick: without it no MD set-up and no MD page
     if "0021-ext" in enabled and mods["0021-ext"]["_params"].get("slots") and "0029-sendfx-ui" not in enabled:
         raise SystemExit("0021-ext with slots=1 needs 0029-sendfx-ui: its ev_tick runs us_live (machine 42's set-ups and page)")
@@ -894,6 +1271,9 @@ def main():
         raise SystemExit(1)
 
     symmod.emit_inc(syms, BUILD / "symbols.inc")
+    symmod.emit_os_minor(syms, BUILD / "os_minor.inc")
+    icl_table.emit(OS["os"], BUILD / "icl_table.inc")   # 0026's I-cache half-lock tables, 0 and 1 (refuses a bad one)
+    lf2_clone.emit(OS["os"], extract_sections(meta), BUILD / "lf2_clone.inc")   # 0026's LFO 2 clone (refuses a bad entry)
 
     caves = {}
     for c in reg.get("cave", []):
@@ -1124,6 +1504,15 @@ def main():
         mainos_out.write_bytes(img)
         run([EFT, "-i", STOCK_SYX, "-c", str(MAINOS_SECTION), mainos_out, "-o", syx_out])
     mainos_out.write_bytes(img)
+
+    # the cache control in the image against its allow-lists (0026's I-cache half lock: no CACR write, instruction-
+    # cache push or INTOUCH but the ones listed); a word not listed fails the build
+    elfs, stubs = cacr_sites.build_elfs(BUILD, tag, {"mods": applied, "elek": elek})
+    bad, _notes = cacr_sites.check(bytes(img), stock_img, OS["os"], elfs, stubs)
+    if bad:
+        syx_out.unlink(missing_ok=True)
+        raise SystemExit("cache control not listed (tools/cacr_sites.py):\n  " + "\n  ".join(bad) + "\n" +
+                         cacr_sites.UPDATE)
 
     manifest = {
         "target": meta["target"],

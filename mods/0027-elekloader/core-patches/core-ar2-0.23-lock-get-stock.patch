@@ -1,0 +1,83 @@
+Sidecar patch on elekloader's core-ar2 0.23 (a3b106f), on top of core-ar2-0.23-lock-id-bits.patch: the sound set's
+lock-get answers a stock id no parameter has with stock's call at once, from a short entry, before the C path. Drop
+this file (and its entry in re/os/1.74.toml core_patches) to go back to the C path alone.
+
+lock.c / rows.c: with a trig held, stock calls the sound set's vtable +60 (core_lock_get_vt, mod.json's pointer at
+0x401dce60) for every knob it draws, nearly always for a stock id, and rows.c's lock_get then went through ours() ->
+core_lock_set_param -> core_lock_by_id_in and entry_of before it called stock's 0x400a98b4 with the same arguments.
+core_lock_get_vt is now a few instructions in lock.c: once the parameter tables are made, an id below 555 whose
+id_bits bit is clear jumps to 0x400a98b4 with the caller's frame; any other id goes to rows.c's lock_get, renamed
+core_lock_get_full, as before. Exact: for such an id core_lock_by_id_in answers 0 (so ours() does) and entry_of
+answers 0 (no core_param_locks entry is below 555), so lock_get's answer is stock's call; before the tables are made,
+for an id from 555, a negative id (unsigned compare) or a set bit, the C path runs unchanged. Measured in the timing emulator (tools/emu/skips_emu.py
+heldtrig's scenario, 4 held trigs, stopped): their extra cycles 32.7 -> 29.3 M, the idle UI unchanged (464.7 M).
+
+diff --git a/mods/core-ar2/lock.c b/mods/core-ar2/lock.c
+--- a/mods/core-ar2/lock.c
++++ b/mods/core-ar2/lock.c
+@@ -2,6 +2,7 @@
+ /* Copyright (C) 2026 irpina, Iced-Cream and the elekloader contributors. */
+ /* Part of elekloader, https://github.com/elekloader/elekloader (see NOTICE). */
+ /* modified by trigcondition, 2026-12-03: an early out per id in core_lock_by_id_in */
++/* modified by trigcondition, 2026-12-03: the sound set's lock-get hands a stock id to stock at once */
+ /* core-ar2 0.8: lockable mod parameters, the first part of the lock service
+  * (README, "Lockable parameters"). Every address is OS 1.74's.
+  *
+@@ -389,6 +390,35 @@
+     return 0;
+ }
+ 
++/* the sound set's vtable +60 (mod.json's pointer at 0x401dce60): (set, id,
++ * step). Stock calls it for every knob it draws with a trig held, nearly
++ * always for a stock id. For an id below CORE_PARAM_LOCK_FIRST (555) whose
++ * bit is clear, once the bits are made, rows.c's lock_get would end in
++ * stock's call with the same arguments (core_lock_set_param answers 0 here,
++ * and no core_param_locks entry is below 555), so this jumps to stock's
++ * 0x400a98b4 at once, with the caller's frame, and spares the C path; any
++ * other id goes to rows.c's core_lock_get_full as before. A negative id
++ * compares as unsigned, so it goes there too. */
++__asm__(
++    "\t.text\n"
++    "\t.globl\tcore_lock_get_vt\n"
++    "\t.align\t2\n"
++    "core_lock_get_vt:\n"              /* 4(%sp) set, 8 id, 12 step */
++    "\ttst.l\tmade\n"
++    "\tbeq.s\t1f\n"
++    "\tmove.l\t8(%sp),%d0\n"
++    "\tcmpi.l\t#555,%d0\n"
++    "\tbcc.s\t1f\n"
++    "\tmove.l\t%d0,%d1\n"
++    "\tlsr.l\t#3,%d1\n"
++    "\tlea\tid_bits,%a0\n"
++    "\tmove.b\t(%a0,%d1.l),%d1\n"
++    "\tandi.l\t#7,%d0\n"
++    "\tbtst\t%d0,%d1\n"
++    "\tbne.s\t1f\n"
++    "\tjmp\t0x400a98b4\n"            /* rows.c STOCK_LOCK_GET */
++    "1:\tjmp\tcore_lock_get_full\n");
++
+ /* for midi.c: a code's parameter, or 0 */
+ const struct core_lock_param *core_lock_by_code(unsigned code)
+ {
+diff --git a/mods/core-ar2/rows.c b/mods/core-ar2/rows.c
+--- a/mods/core-ar2/rows.c
++++ b/mods/core-ar2/rows.c
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: GPL-2.0-or-later */
+ /* Copyright (C) 2026 irpina, Iced-Cream and the elekloader contributors. */
+ /* Part of elekloader, https://github.com/elekloader/elekloader (see NOTICE). */
++/* modified by trigcondition, 2026-12-03: lock_get renamed core_lock_get_full, behind a short entry */
+ /* core-ar2 0.8: mod p-locks as lock rows (README, "Mod p-locks"), the second
+  * part of the lock service. Every address is OS 1.74's.
+  *
+@@ -1162,7 +1163,9 @@
+     return step < 0 ? -1 : core_scale_show(p, step);   /* (0.11) on the dial's scale */
+ }
+ 
+-int core_lock_get_vt(void *set, int id, int step) { return lock_get(set, id, step, STOCK_LOCK_GET); }
++/* the sound set's +60 is core_lock_get_vt (lock.c), which answers a stock id
++ * no parameter has with stock's call itself and sends the rest here */
++int core_lock_get_full(void *set, int id, int step) { return lock_get(set, id, step, STOCK_LOCK_GET); }
+ int core_fx_lock_get_vt(void *set, int id, int step) { return lock_get(set, id, step, FX_LOCK_GET); }
+ 
+ /* +64: (set, id, value 8.8, step) */

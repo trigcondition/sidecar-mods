@@ -253,11 +253,19 @@ class CheckBuffers(unittest.TestCase):
     """verify.check_buffers on the manifest of a bundle with the registry's claims: clean, and the six refusals"""
 
     def setUp(self):
-        reg = layout.load(ROOT / "registry" / "allocations.toml")
+        # the ten claims the registry held until the buffers became plain .bss (core-ar2 0.23): the check itself stays
+        sizes = [("0026-remote-ui", "rui_shadow", 0x400), ("0026-remote-ui", "rui_staging", 0x400),
+                 ("0026-remote-ui", "rui_comp", 0x400), ("0026-remote-ui", "rui_comp_in", 0x400),
+                 ("0026-remote-ui", "rui_txt_st", 0xb00), ("0026-remote-ui", "rui_txt_sh", 0xb00),
+                 ("0026-remote-ui", "rui_txt_tl", 0xb00), ("0026-remote-ui", "rui_ux", 0xf80),
+                 ("0029-sendfx-ui", "sfu_x", 0x1f10), ("0029-sendfx-ui", "sfu_p", 0x1280)]
+        claims, at = [], BUF_LO
+        for owner, name, size in sizes:
+            claims.append({"owner": owner, "name": name, "addr": at, "size": size})
+            at += size
+        self.reg = {"buffer": claims}
         enabled = ["0026-remote-ui", "0029-sendfx-ui"]
         self.manifest = {"enabled": enabled, "params": {}}
-        claims = [c for c in reg["buffer"] if c["owner"] in enabled and not c.get("gate")]
-        self.assertGreaterEqual(len(claims), 10)
         self.elek = {"area": [0x47BE0000, 0x47C00000], "regions": [{"name": "sidecar buffers", "lo": BUF_LO, "hi": BUF_HI}],
                      "buffers": [{"owner": c["owner"], "name": c["name"], "lo": c["addr"], "hi": c["addr"] + c["size"]}
                                  for c in claims]}
@@ -265,7 +273,7 @@ class CheckBuffers(unittest.TestCase):
     def run_check(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            ok = verify.check_buffers(self.manifest, self.elek)
+            ok = verify.check_buffers(self.manifest, self.elek, self.reg)
         return ok, out.getvalue()
 
     def refused(self, text):
@@ -306,10 +314,10 @@ class CheckBuffers(unittest.TestCase):
 
 
 class BuiltBundle(unittest.TestCase):
-    """A bundle that was built (build/release/*/rytm-sidecar-*.elemod, here or in the port) declares its OS's region.
-    Skipped where nothing was built."""
+    """A bundle that was built (build/release/*/rytm-sidecar-*.elemod, here or in the port) declares no region and no
+    conflict with a drive loader: the buffers are plain .bss. Skipped where nothing was built."""
 
-    def test_the_built_bundles_declare_the_region(self):
+    def test_the_built_bundles_declare_no_region(self):
         files = sorted(ROOT.glob("build/release/*/rytm-sidecar-*.elemod")) + \
             sorted(ROOT.glob("build/os/*/build/release/*/rytm-sidecar-*.elemod"))
         docs = [(f, json.loads(f.read_text())) for f in files]
@@ -317,9 +325,32 @@ class BuiltBundle(unittest.TestCase):
         if not docs:
             self.skipTest("no built bundle for OS 1.74")
         for f, doc in docs:
-            p = ostarget.load(OSV)["pool"]["sidecar_buffers"]
-            want = [{"name": "sidecar buffers", "lo": f"0x{p['start']:08x}", "hi": f"0x{p['end']:08x}"}]
-            self.assertEqual(doc.get("resources", {}).get("regions"), want, f.name)
+            self.assertFalse(doc.get("resources", {}).get("regions"), f.name)
+            self.assertNotIn("drive-loader", doc.get("conflicts", []), f.name)
+
+
+class NoClaims(unittest.TestCase):
+    """Since core-ar2 0.23 the buffers are plain .bss: the registry holds no [[buffer]], and nothing of ours may be left
+    in the old reserved block."""
+
+    def test_the_registry_has_no_buffer_claim(self):
+        self.assertEqual(layout.load(ROOT / "registry" / "allocations.toml").get("buffer", []), [])
+
+    def test_a_symbol_left_in_the_block_is_found(self):
+        elek = {"symbols": {"rytm-0026-remote-ui:shadow": BUF_LO, "rytm-0026-remote-ui:st": 0x47B80000,
+                            "core:core_x": BUF_LO + 8}}
+        self.assertEqual(verify.region_symbols(elek, BUF_LO, BUF_HI), ["rytm-0026-remote-ui:shadow"])
+
+    def test_bss_symbols_pass(self):
+        elek = {"symbols": {"rytm-0026-remote-ui:shadow": 0x47B8CC08, "rytm-0029-sendfx-ui:sfu_p": 0x47B8D9BC}}
+        self.assertEqual(verify.region_symbols(elek, BUF_LO, BUF_HI), [])
+
+    def test_the_mods_name_no_address_in_the_block(self):
+        for mod, src in (("0026-remote-ui", "rui.c"), ("0029-sendfx-ui", "sfu.c")):
+            import re as _re
+            code = _re.sub(r"/\*.*?\*/", "", (ROOT / "mods" / mod / src).read_text(), flags=_re.S)
+            hits = [h for h in _re.findall(r"0x47[c-eC-E][0-9a-fA-F]{5}", code)]
+            self.assertEqual(hits, [], f"{mod}/{src}")
 
 
 if __name__ == "__main__":

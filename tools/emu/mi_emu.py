@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Emulator tests of the MIDI machine (backlog 7o; rytm-teensy core/midim/midim.h): machine 50 (0021 ext_render, 0026's labels), its reports 44 / 43,
+"""Emulator tests of the MIDI machine (the Sidecar firmware's core/midim/midim.h): machine 50 (0021 ext_render, 0026's labels), its reports 44 / 43,
 0026's 4F to the DIN port, in rytm-emu, no Sidecar.
 
     RYTM_EMU=... RYTM_TEENSY=... .venv/bin/python tools/emu/mi_emu.py TAG TEST [TEST ...]|all
@@ -8,6 +8,7 @@ TAG: a rui build with its base from tools/emu/us_base.sh TAG. Every run under DT
 """
 import os
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

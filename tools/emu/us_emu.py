@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -28,6 +29,7 @@ sys.path.insert(0, os.path.join(TEENSY, "sim"))
 import protocol as P   # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sidecar_host as SH   # noqa: E402
+import linkreset   # noqa: E402
 
 UI = json.load(open(os.path.join(ROOT, "tools", "emu", "us_ui.json")))
 fails = []
@@ -104,6 +106,17 @@ class Emu:
         self.tmp = tempfile.mkdtemp()
         atexit.register(shutil.rmtree, self.tmp, True)
         self.log, self.sent, self.counts = "", [], {}
+        self.moved, self.loaded = 0, None
+        self.cut, self.gone, self.align_gone = 0, 0, False   # the link guard's two moves of the last run (linkreset.LAST); aligned() sets align_gone
+        # A run started from a saved snapshot begins with the emulator's USB host enumerating again; a UI tick that lands
+        # in the moment the port reads "not configured" is a port drop to the mod (a hello 0.5 s later, and its repeats):
+        # sv_emu.py "the runs". restart_wait (M, 0: off; a suite sets it) makes such a run wait that long first: a
+        # keepalive stops the hello's repeats, an unknown host command (5A 7F, answered 2D 10 7F 1) marks the end of the
+        # wait in the Rytm's messages; self.sent is what came after it, self.restart what came before. The events and
+        # `start` count from the end of the wait; lead(snap) is what an absolute clock given in `extra` must add.
+        # The wait may hold that one hello: a second one fails the run, and restart_check (a suite's, given the run's
+        # name and self.restart) fails it for what else must not be in there.
+        self.restart_wait, self.restart, self.late, self.restart_check = 0, [], {}, None
         self.strict = False   # t_strict: every run under DTEMU_STRICT=1, each checked for strict accesses
         # the build's params and objects as us_base.sh copied them with the base (sym() reads them)
         global OBJ
@@ -114,12 +127,20 @@ class Emu:
         self.params = json.load(open(man))["params"]
 
     def run(self, name, length, events=(), count=(), save=False, snap=None, start=None, extra=(), env=None, card=None, fw=None,
-            cold=False, host=True):
+            cold=False, host=True, at_cut=False):
         """length M instructions from the base (or from snap, whose clock is start); returns the saved
         snapshot (save) else None. After it: self.sent the Rytm's USB MIDI messages, self.counts the
-        visits of each `count` address, build/emu/<tag>/<name>.png the screen. host: the host is a Sidecar that
-        speaks (sidecar_host.py); False: a host that never speaks unless the events say so."""
+        visits of each `count` address, build/emu/<tag>/<name>.png the screen, self.moved the M the link guard moved
+        the run by (linkreset.py: CUT_M after a rerun from the cut, else 0) and self.loaded the snapshot it went from. host: the host is a Sidecar that
+        speaks (sidecar_host.py); False: a host that never speaks unless the events say so. at_cut: run from the
+        link guard's cut (CUT_M M later, every event with it) whether or not this run resets the link (aligned())."""
         start = (0 if cold else self.clock) if start is None else start
+        wait = self.restart_wait if snap and not cold else 0
+        start += self.late.get(snap, 0) + wait
+        if wait:
+            mark = bytes.fromhex("f07d52545a017ff7")
+            events = [(140 - wait, "usb", bytes.fromhex("f07d52543c01f7")), (-10, "usb", mark)] + list(events)
+            length += wait
         cmd = [os.path.join(EMU, "target", "release", "dtboot"), fw or self.fw] + ([] if cold else ["--load", snap or self.snap]) + \
               ["--card", card or self.card, "--instr", f"{length}M", "--every", f"{length}M", "--usb-host", "--usb-midi-real"]
         for i, (at, kind, val) in enumerate(events):
@@ -137,25 +158,56 @@ class Emu:
                 cmd += ["--usb-midi-file", f"{f}@{t}M"]
         if host:
             cmd += SH.args(start, length, self.clock)
-        for a in count:
+        probe = [int(a, 16) for a in os.environ.get("US_EMU_COUNT", "").split(",") if a]   # test-only hit-count probe
+        for a in list(count) + probe:
             cmd += ["--count", f"{a:x}"]
         out_snap = os.path.join(self.tmp, f"{name}.snap") if save else None
         if save:
             cmd += ["--save", out_snap]
-        cmd += list(extra)
+        cmd += list(extra) + linkreset.count_args()
         usb = os.path.join(self.tmp, f"{name}.usb")
         e = dict(os.environ, DTBOOT_USB_OUT=usb, DTBOOT_END_PNG=os.path.join(self.out, f"{name}.png"), **(env or {}))
         if self.strict:
             e["DTEMU_STRICT"] = "1"
-        r = subprocess.run(cmd, cwd=EMU, env=e, capture_output=True, text=True)
-        self.log = r.stdout + r.stderr
-        check(f"{name}: runs without a fault", "FAULT" not in self.log and r.returncode == 0,
-              "" if r.returncode == 0 and "FAULT" not in self.log else self.log[-400:])
+        rc = [0]
+
+        def go(c):
+            if os.path.exists(usb):
+                os.remove(usb)
+            r = subprocess.run(c, cwd=EMU, env=linkreset.run_env(c, e, out_snap), capture_output=True, text=True)
+            rc[0] = r.returncode
+            return r.stdout + r.stderr, open(usb, "rb").read() if os.path.exists(usb) else b""
+        # a link reset at the restore: rerun from a cut later (linkreset.py); not for a run on another firmware, nor
+        # with the restart wait (it waits such a hello out itself)
+        st = json.load(open(os.path.join(OBJ, "manifest.json"))).get("elek", {}).get("symbols", {}).get("rytm-0026-remote-ui:st")
+        self.log, moved = linkreset.guard(name, cmd, go, EMU, st, check, at_cut, start, self.align_gone) \
+            if fw in (None, self.fw) and not wait else (go(cmd)[0], 0)
+        self.moved = moved
+        self.cut, self.gone = (linkreset.LAST["cut"], linkreset.LAST["gone"]) if fw in (None, self.fw) and not wait else (0, 0)
+        self.loaded = linkreset.LOADED[0] if fw in (None, self.fw) and not wait else snap
+        check(f"{name}: runs without a fault", "FAULT" not in self.log and rc[0] == 0,
+              "" if rc[0] == 0 and "FAULT" not in self.log else self.log[-400:])
         if self.strict:
             bad = [line for line in self.log.splitlines() if line.startswith("strict:")]
             check(f"{name}: no strict access (DTEMU_STRICT=1)", not bad, "; ".join(bad[:3]))
         self.sent = sysex(open(usb, "rb").read()) if os.path.exists(usb) else []
+        self.restart = []
+        if wait:
+            k = [i for i, m in enumerate(self.sent) if m[4] == 0x2D and m[6:9] == bytes([0x10, 0x7F, 1])]
+            check(f"{name}: the restart wait's mark answered", bool(k), str(len(self.sent)))
+            if k:
+                self.restart, self.sent = self.sent[:k[0]], self.sent[k[0] + 1:]
+            nh = sum(m[4] == 0x35 for m in self.restart)
+            if nh:
+                print(f"  {name}: port drop at restart (a hello in the wait, waited out)")
+                check(f"{name}: the restart wait holds one hello at most", nh == 1, str(nh))
+            if self.restart_check:
+                self.restart_check(name, self.restart)
+        if out_snap:
+            self.late[out_snap] = (self.late.get(snap, 0) + wait if snap and not cold else 0) + moved
         self.counts = {int(a, 16): int(n) for a, n in re.findall(r"\b([0-9a-f]{8}):(\d+)\b", self.log)}
+        for a in probe:
+            print(f"probe-count {name} {a:08x} {self.counts.get(a, 0)}")
         if out_snap and fw is None and os.path.exists(out_snap):   # 0025's sfx_missed at the end of every saved run
             if self.sfx_st is None:
                 self.sfx_st = elek_sym(self, "rytm-sidecar:sfx_st") or 0
@@ -167,6 +219,10 @@ class Emu:
             check(f"{name}: a Sidecar host throughout (0026 quiet never began: rui_qn 0, 0)", q == 0 and w == 0,
                   f"quiets {q}, wakes {w}")
         return out_snap
+
+    def lead(self, snap):
+        """what a run from this snapshot adds to `start` (the waits of the runs before it and its own)"""
+        return self.late.get(snap, 0) + (self.restart_wait if snap else 0)
 
     def peek(self, snap, addr, n, fw=None):
         r = subprocess.run([os.path.join(EMU, "target", "release", "dtpeek"), snap, "mem", f"{addr:x}", str(n)], cwd=EMU,
@@ -182,6 +238,62 @@ class Emu:
     def asks(self):
         """The Rytm's 19 messages (decoded) in the last run."""
         return [P.decode_ask(m[5:-1]) for m in self.sent if len(m) > 5 and m[4] == P.ASK]
+
+
+def aligned(e, keys, go):
+    """{key: go(key, at_cut)} for runs that a test compares with each other (a null test's on / off / control, each one
+    run from the same snapshot with the same events), all from one point. The link guard (linkreset.py) reruns a run
+    whose restore resets the link from its cut, CUT_M M later with every event, and whether a restore resets the link
+    depends on the run's own first M: a host message early in the window (an ON, a lease) primes the transfer that
+    otherwise stalls, so the reference run may move to the cut and the run it is compared with not. Two outputs then
+    lie CUT_M M apart: a reverb tail decays differently by a few LSB on every frame of the FX returns, though the code
+    under test changed nothing (seen on x36b in lm, icl and skips null, on x36d in fxg null; the build's layout decides
+    which snapshot points reset). So when the runs moved differently, those that did not move run again from the cut
+    (at_cut) and the comparison is between runs from one point, with the same events at the same offsets: what it
+    compares, and how exactly, is unchanged. A run that cannot be aligned fails the check."""
+    res, mv = {}, {}
+    for k in keys:
+        res[k] = go(k, False)
+        mv[k] = (e.cut, e.gone)
+    if len(set(mv.values())) > 1:
+        cut, gone = max(c for c, _ in mv.values()), max(g for _, g in mv.values())
+        moved = [k for k in keys if mv[k] != (cut, gone)]
+        print(f"    aligned: {', '.join(str(k) for k in keys if mv[k] == (cut, gone))} moved to the link guard's cut ({cut} M) / "
+              f"window ends ({gone} M); {', '.join(str(k) for k in moved)} run again from there")
+        for k in moved:
+            e.align_gone = mv[k][1] < gone   # (a window end only moved by a run that reset at it: the others go the same)
+            try:
+                res[k] = go(k, cut > 0)
+            finally:
+                e.align_gone = False
+            mv[k] = (e.cut, e.gone)
+        check("the runs compared start from one point (the link guard's cut and window ends for all, or for none)",
+              len(set(mv.values())) == 1, str(mv))
+    return res
+
+
+SSI_END = re.compile(r"^ssi: frames=(\d+) .*tx_pending=(\d+)", re.M)
+
+
+def cut_frame(log):
+    """the codec stream's frame at a run's end, from dtboot's end line `ssi: frames=F ... tx_pending=P`: the frame clock's
+    ticks less the ones the DMA has not moved into the capture yet (two requests a frame); the capture's last frame is
+    the one before it. None without the line."""
+    m = SSI_END.findall(log)
+    return int(m[-1][0]) - (int(m[-1][1]) + 1) // 2 if m else None
+
+
+def cut_drops(name, cuts):
+    """runs of one length from one snapshot whose captures are compared from their ends: the frames each drops from its end
+    so that all end at the same codec frame. A run's length in M is a whole number of frames, so its end falls on a frame
+    tick, and dtboot serves a due tick only between its predecoded blocks: whether the tick at the end was served before
+    the cut follows where the code's last block ends, so one stream can end one frame apart (seen in fxg retpass's gate
+    closed against open and in skips delaytail's timing control: the whole capture one frame later, every frame the
+    same). Exact: the emulator's own frame count, no search for a shift. The check fails unless every cut is known and they lie at most one
+    frame apart (the one tick at the cut)."""
+    ok = None not in cuts and max(cuts) - min(cuts) <= 1
+    ck(f"{name}: the runs end at the same codec frame but for the one tick at the cut (dtboot's ssi frames)", ok, cuts)
+    return [c - min(cuts) if ok else 0 for c in cuts]
 
 
 SFX_MISS = []   # (run, 0025's sfx_missed at its end) of every saved run on a build with the dirty gate
@@ -601,6 +713,24 @@ def t_texts(e):
           "(enum: 1..2; dial: 1)", bool(tab) and e.cstr(s, tab + 18 + 4, 14) == "KICK01" and
           ((kw[0] == 2 and kw[8] in (1, 2)) if enum else (kw[0], kw[8]) == (65, 1)), f"{tab:#x} {kw.hex()}")
     print(f"  look at {turn_dir}/: knob A reads Wide while it turns, knob E --- then KICK01 (texts.png)")
+
+
+def t_pvtcore(e):
+    """(the core-ar2 port) 0021's UI tick comes from core's value text: param_value_text's entry (0x400a85e0) is core's
+    jmp.l core_param_text, not 0021's ext_pvt, and every value text core sees runs ext_ui_tick once (its core_params
+    entry, ext_pvt_param, asked first, passes); the descriptors are done (ext_desc_done 1). Knob A turned on BD (stock
+    machine): the texts' ids are stock records."""
+    pt = elek_sym(e, "core:core_param_text")
+    tick = elek_sym(e, "rytm-0021-ext:ext_ui_tick")
+    s = e.run("pvtcore", 300, [(50, "turn", (f"{UI['knob_enc']['A']}:+1", 8, 8))], count=[pt, tick], save=True)
+    site = e.peek(s, 0x400a85e0, 6)
+    print(f"    entry {site.hex()} (core_param_text {pt:#x}); value texts {e.counts.get(pt, 0)}, ticks {e.counts.get(tick, 0)}")
+    check("pvtcore: param_value_text's entry is core's jmp.l core_param_text", site == b"\x4e\xf9" + pt.to_bytes(4, "big"),
+          site.hex())
+    check("pvtcore: value texts ran (core_param_text visited) and each ran ext_ui_tick once",
+          e.counts.get(pt, 0) > 0 and e.counts.get(tick, 0) == e.counts.get(pt, 0),
+          f"texts {e.counts.get(pt, 0)}, ticks {e.counts.get(tick, 0)}")
+    check("pvtcore: ext_desc_done is 1", e.peek(s, sym("ext_desc_done"), 1) == b"\x01", e.peek(s, sym("ext_desc_done"), 1).hex())
 
 
 def t_page2(e):
@@ -1058,11 +1188,64 @@ def t_install(e):
 FP_A, FP_B = P.plugin_fp("rytm.choose"), P.plugin_fp("rytm.other")
 
 
+# the core-ar2 port (core-ar2 storage fields, the core storage step): the tag is the sound field sc_tag (14 bits at bit offset 42) and the arp code sc_arp (10 bits
+# at 30); core keeps a sound's field bits 24..55 live in the four velocity routes' amount low bytes +0x71, +0x74, +0x77, +0x7a
+# (core-ar2 store.c sound_at): the tag's high 6 bits are +0x77's low 6, its low 8 +0x7a; the code's high 2 bits +0x71's low 2, its low 8
+# +0x74. Stored, the same bits are +0x78..+0x7b as before (0.5.x reads them there). A 4-byte --poke covers each pair with the
+# route bytes between kept.
+SND0 = 0x4125590d          # kit 0, track 0's live sound; kit k track t at + 2531 k + 152 t
+
+
+def snd_of(t=0, k=0):
+    return SND0 + 2531 * k + 152 * t
+
+
+def tag_at(e, s, snd):
+    b = e.peek(s, snd + 0x77, 4)
+    return (b[0] & 0x3f) << 8 | b[3]
+
+
+def track_tag(e, s, t=0):
+    """(the core-ar2 port) The tag ext_render reports for track t: the sc_tag field of the sound core filed for t
+    (core_trig_items[t], core_track_sound: the item stock last pushed to the engine), 0 for no item or a machine other
+    than U1..U5 / MD; was us_tag[t], the copy us_tag_copy made."""
+    a = elek_sym(e, "core:core_trig_items")
+    snd = e.u32(s, a + 4 * t) if a else 0
+    if not snd:
+        return 0
+    m = e.peek(s, snd + 0x68, 1)[0]
+    return tag_at(e, s, snd) if 35 <= m <= 39 or m == 42 else 0
+
+
+def tag_poke(e, s, snd, w, top=None):
+    """--poke text: sound snd's tag field w; +0x77's top 2 bits (not the tag's) kept, or `top`."""
+    b = e.peek(s, snd + 0x77, 4)
+    b0 = (b[0] & 0xc0 if top is None else (top & 3) << 6) | (w >> 8 & 0x3f)
+    return f"{snd + 0x77:x}={b0:02x}{b[1]:02x}{b[2]:02x}{w & 0xff:02x}"
+
+
+def tag_zero(snd):
+    """poke_boot edits: sound snd's tag field 0 (and the 2 bits above it, no field's)."""
+    return {snd + 0x77: b"\0", snd + 0x7a: b"\0"}
+
+
+def arp_at(e, s, snd):
+    b = e.peek(s, snd + 0x71, 4)
+    return (b[0] & 3) << 8 | b[3]
+
+
+def arp_poke(e, s, snd, c, top=None):
+    """--poke text: sound snd's arp code c; +0x71's top 6 bits (not the code's) kept, or `top`."""
+    b = e.peek(s, snd + 0x71, 4)
+    b0 = (b[0] & 0xfc if top is None else (top & 0x3f) << 2) | (c >> 8 & 3)
+    return f"{snd + 0x71:x}={b0:02x}{b[1]:02x}{b[2]:02x}{c & 0xff:02x}"
+
+
 def word0(e, s, t=0):
-    """Track t's sound tag: (the kit 0 sound's live +0x6e, the project copy's slot 47 at +0x7a). Since 2026-10-16 the
-    tag is no longer sound index 0 (the Sidecar's SEND FX 1/2): rytm-teensy 2026-10-16-sidecar-send-fx-storage.md."""
-    k, p = e.peek(s, 0x4125597b + 152 * t, 2), e.peek(s, 0x4076598d + 162 * t, 2)
-    return int.from_bytes(k, "big"), int.from_bytes(p, "big")
+    """Track t's sound tag: (the kit 0 sound's core field sc_tag, live +0x77 low 6 bits / +0x7a; the project copy's slot
+    47 at +0x7a). Since 2026-10-16 the tag is no longer sound index 0 (the Sidecar's SEND FX 1/2)."""
+    p = e.peek(s, 0x4076598d + 162 * t, 2)
+    return tag_at(e, s, snd_of(t)), int.from_bytes(p, "big")
 
 
 def index0(e, s, t=0):
@@ -1142,7 +1325,7 @@ def t_tagpool(e):
         ev, t2 = sound_manager(50, pool, load=False)
         s2 = e.run(name + "-stored", t2 + 100, ev, snap=s, start=e.clock + t, save=True)
         if pool:
-            pw = (int.from_bytes(e.peek(s2, 0x41313cb5, 2), "big"), int.from_bytes(e.peek(s2, 0x407bd331, 2), "big"),
+            pw = (tag_at(e, s2, 0x41313c47), int.from_bytes(e.peek(s2, 0x407bd331, 2), "big"),
                   e.peek(s2, 0x41313caf, 1)[0])
             check("tagpool: BD stored to pool entry 1 - the pool's live (0x41313c47) and stored (0x407bd2b7) copies hold "
                   "the tag, machine 35", pw == (FP_A, FP_A, 35), str(pw))
@@ -1226,16 +1409,69 @@ def t_tag14(e):
     low 14 bits, as the Teensy reads the two 7-bit bytes: no '!' when the low bits are the slot's fp or 0, '!' when they
     are another fp; the 0x04 carries the low 14 bits."""
     s, t = chosen(e, "tag14-chosen")
-    rest = e.peek(s, 0x4125597d, 2)   # the 2 bytes after the tag (poke writes 4 bytes)
     for name, w, bang in (("tag14-fp", 0x4000 | FP_A, False), ("tag14-zero", 0xc000, False),
                           ("tag14-other", 0x4000 | FP_B, True)):
-        poke = f"4125597b={w:04x}{rest.hex()}"
+        poke = tag_poke(e, s, snd_of(0), w & 0x3fff, top=w >> 14)   # (since the core storage step: the bits above the field's 14)
         s2 = e.run(name, 400, [(250, "press", "BD")], snap=s, start=e.clock + t, save=True, extra=["--poke", poke])
         tr = [x for x in trigs(e) if x.get("machine") == 0x50]
         got = (e.cstr(s2, sym("us_l1")), word0(e, s2)[0])
         check(f"{name}: word 0 {w:#06x} (low 14 bits {w & 0x3fff:#x}, slot fp {FP_A:#x}) - "
               f"{'!CHOOSE' if bang else 'CHOOSE'}, the 0x04's tag {w & 0x3fff:#x}",
-              got == ("!CHOOSE" if bang else "CHOOSE", w) and bool(tr) and tr[-1]["tag"] == w & 0x3fff, f"{got} {tr[-1:]}")
+              got == ("!CHOOSE" if bang else "CHOOSE", w & 0x3fff) and bool(tr) and tr[-1]["tag"] == w & 0x3fff, f"{got} {tr[-1:]}")
+
+
+def t_isrtag(e):
+    """(the core-ar2 port, audio interrupt) the trig's report (us_tag_copy until the core-ar2 port, then the sound core filed) reads the tag from the sc_tag field's live home (+0x77 low
+    6 bits, +0x7a), not from the old +0x6e/+0x6f: BD on U1 (FP_A), the field made FP_B with +0x77's two top bits set (not the tag's)
+    and the old bytes left FP_A; the trig's 0x04 and the tag of the sound core filed for BD (track_tag) say FP_B."""
+    s, t = chosen(e, "isrtag-chosen")
+    poke = tag_poke(e, s, snd_of(0), FP_B, top=3)
+    old = f"4125597b={FP_A:04x}{e.peek(s, 0x4125597d, 2).hex()}"
+    s2 = e.run("isrtag", 400, [(250, "press", "BD")], snap=s, start=e.clock + t, save=True,
+               extra=["--poke", old, "--poke", poke])
+    tr = [x for x in trigs(e) if x.get("machine") == 0x50]
+    got = (tr[-1]["tag"] if tr else None, track_tag(e, s2))
+    check(f"isrtag: the trig's tag and BD's core item's tag are the field's FP_B {FP_B:#x} (old bytes FP_A {FP_A:#x}, +0x77's top bits set)",
+          got == (FP_B, FP_B), str(got))
+
+
+def t_taglive(e):
+    """(the core-ar2 port, audio interrupt) ext_render reads the tag from the sound core filed for the track, live, not
+    from a copy taken at the trig's sound copy: BD on U1 (FP_A) trigged, then its kit sound's field made FP_B with no
+    sound copy since (a plain trig copies only when the kit changed), BD trigged again: that 0x04 says FP_B. Fails while
+    us_tag[] holds the copy (FP_A)."""
+    s, t = chosen(e, "taglive-chosen")
+    s1 = e.run("taglive-first", 300, [(100, "press", "BD")], snap=s, start=e.clock + t, save=True)
+    first = bd_tags(e)
+    s2 = e.run("taglive", 300, [(100, "press", "BD")], snap=s1, start=e.clock + t + 300, save=True,
+               extra=["--poke", tag_poke(e, s1, snd_of(0), FP_B)])
+    tags = bd_tags(e)
+    check(f"taglive: the first trig FP_A {FP_A:#x}; after the field went FP_B {FP_B:#x}, the next trig FP_B, and BD's core "
+          "item says FP_B", first[-1:] == [FP_A] and tags[-1:] == [FP_B] and track_tag(e, s2) == FP_B,
+          f"first {[hex(x) for x in first]}, then {[hex(x) for x in tags]}, item {track_tag(e, s2):#x}")
+
+
+def t_tagseq(e):
+    """(the core-ar2 port, audio interrupt) The track's sound changes mid-pattern: BD on U1 (FP_A) stored to pool entry 1,
+    whose live copy is then made FP_B; a pattern with BD on T1 (the kit sound) and T5 sound-locked to entry 1; played:
+    from the pattern's start the 0x04s alternate FP_A, FP_B (each trig carries the sound it plays), and BD's core item at the end is one of the
+    two sounds. A regression guard: it passes before the change (us_tag_copy) and after (core's item), so it shows the
+    port kept the per-trig tag; it is not a failing-first test."""
+    s, t = chosen(e, "tagseq-chosen")
+    ev, t2 = sound_manager(50, True, load=False)
+    s1 = e.run("tagseq-stored", t2 + 100, ev, snap=s, start=e.clock + t, save=True)
+    c0 = e.clock + t + t2 + 100
+    ev = [(100, "press", "BD"), (300, "press", "RECORD"), (500, "press", "T1"), (700, "press", "T5:400M"),
+          (1200, "press", "RECORD"), (1400, "press", "PLAY"), (3000, "press", "STOP")]
+    s2 = e.run("tagseq", 3200, ev, snap=s1, start=c0, save=True,
+               extra=["--poke", tag_poke(e, s1, 0x41313c47, FP_B), "--nudge", f"8:1@{c0 + 760}Mx4/40M"])
+    tags = bd_tags(e)   # (BD's press and T1's in record play FP_A before the pattern starts)
+    seq = tags[max(tags.index(FP_B) - 1, 0):] if FP_B in tags else []
+    alt = len(seq) >= 4 and set(seq) == {FP_A, FP_B} and all(a != b for a, b in zip(seq, seq[1:]))
+    check(f"tagseq: BD's 0x04s alternate FP_A {FP_A:#x} (T1, kit) and FP_B {FP_B:#x} (T5, pool entry 1)", alt,
+          str([hex(x) for x in tags]))
+    check("tagseq: BD's core item at the end is the kit sound or pool entry 1", track_tag(e, s2) in (FP_A, FP_B),
+          hex(track_tag(e, s2)))
 
 
 def t_tagpower(e):
@@ -1247,7 +1483,7 @@ def t_tagpower(e):
     e.run("tagpower-before", t2 + 1100, ev, snap=s, start=e.clock + t, card=c,
           extra=["--power-off", f"{e.clock + t + t2 + 1000}M"])
     s2 = e.run("tagpower", 4400, cold=True, card=c, save=True)
-    got = (e.peek(s2, 0x8000ea00, 1)[0],) + word0(e, s2) + (int.from_bytes(e.peek(s2, 0x41313cb5, 2), "big"),
+    got = (e.peek(s2, 0x8000ea00, 1)[0],) + word0(e, s2) + (tag_at(e, s2, 0x41313c47),
                                                           int.from_bytes(e.peek(s2, 0x407bd331, 2), "big"))
     check("tagpower: after the cold boot - BD on U1, kit word 0, project slot 41, pool entry 1's live and stored copies "
           "all the tag", got == (35, FP_A, FP_A, FP_A, FP_A), f"{got}, fp {FP_A:#x}")
@@ -1292,7 +1528,7 @@ def t_assigntrig(e):
                  (t3 + 400, "press", "NO"), (t3 + 450, "press", "BD"), (t3 + 500, "press", "NO"), (t3 + 800, "press", "BD")]
     s = e.run("assigntrig", t3 + 1000, ev, save=True)
     tags = bd_tags(e)
-    arr = int.from_bytes(e.peek(s, sym("us_tag"), 2), "big")   # us_tag[0] (was the live word 0)
+    arr = track_tag(e, s)   # the tag of BD's core item (was us_tag[0], before that the live word 0)
     check("assigntrig: BD trigged on U1 (FP_A), U1 assigned to V2 TEST (FP_B), BD again - the 0x04s carry FP_A then FP_B, "
           "word 0 and 0x8000e5b0 FP_B", tags[:1] == [FP_A] and tags[-1:] == [FP_B] and len(tags) >= 3
           and word0(e, s) == (FP_B, FP_B) and arr == FP_B and e.cstr(s, sym("us_l1")) == "V2 TEST",
@@ -1347,8 +1583,8 @@ def t_choosetrig(e):
 
 def t_tagkit1(e):
     """(sound tag, review HIGH 2) On pattern A02 (kit 1: 0x800067b8 = 1), U1 chosen on BD: the tag goes into kit 1's BD
-    word 0 (0x4125597b + 2531), kit 0's stays as it was; the trig carries it; !NAME compares kit 1's word."""
-    k1 = 0x4125597b + 2531
+    word 0 (since the core storage step the field sc_tag of snd_of(0, 1)), kit 0's stays as it was; the trig carries it; !NAME compares kit 1's word."""
+    k1 = snd_of(0, 1)
     pre = [(50, "press", "BANK_A:300M"), (150, "press", "T2")]
     ev, t = meta_events(600, [u1_fp(FP_A)])
     ev.append((t, "usb", P.slots([5, 0, 0, 0, 0], 0)))
@@ -1359,8 +1595,8 @@ def t_tagkit1(e):
     applied = (e.u32(e.snap, 0x800067b8), e.u32(e.snap, 0x8000fc8c), kit, e.u32(s, 0x8000fc8c))
     check("tagkit1: the applied kit 0x8000fc8c follows 0x800067b8 - 0 and 0 on the base, 1 and 1 on A02",
           applied == (0, 0, 1, 1), str(applied))
-    w1, w0 = int.from_bytes(e.peek(s, k1, 2), "big"), int.from_bytes(e.peek(s, 0x4125597b, 2), "big")
-    base0 = int.from_bytes(e.peek(e.snap, 0x4125597b, 2), "big")
+    w1, w0 = tag_at(e, s, k1), tag_at(e, s, snd_of(0))
+    base0 = tag_at(e, e.snap, snd_of(0))
     kit0 = (list(e.peek(s, 0x41255933, 32)[0::2]), kit16(e, e.snap))
     k1w = list(e.peek(s, 0x41255933 + 2531, 32)[0::2])
     check("tagkit1: A02 plays kit 1, BD on U1 - kit 1's BD P1..P16 the defaults and word 0 FP_A, the project copy's slot "
@@ -1370,12 +1606,12 @@ def t_tagkit1(e):
           f"kit {kit}, kit 1 {k1w} w0 {w1:#x}, proj {word0(e, s)[1]:#x}, kit 0 w0 {w0:#x} (base {base0:#x}) {kit0[0]}")
     tags = bd_tags(e)
     check("tagkit1: BD's trig on kit 1 carries FP_A, the live word 0 too", tags[-1:] == [FP_A]
-          and int.from_bytes(e.peek(s, sym("us_tag"), 2), "big") == FP_A, f"tags {[hex(x) for x in tags]}")
+          and track_tag(e, s) == FP_A, f"tags {[hex(x) for x in tags]}")
     # !NAME: kit 0's BD word 0 made FP_B (another plugin's sound in the kit not playing; poke writes 4 bytes) - the compare
     # must read kit 1's word (FP_A), not kit 0's
-    poke = ["--poke", f"4125597b={FP_B:04x}{e.peek(s, 0x4125597d, 2).hex()}"]
+    poke = ["--poke", tag_poke(e, s, snd_of(0), FP_B)]
     s2 = e.run("tagkit1-same", 300, snap=s, start=e.clock + t2 + 300, save=True, extra=poke)
-    got = (e.cstr(s2, sym("us_l1")), int.from_bytes(e.peek(s2, 0x4125597b, 2), "big"))
+    got = (e.cstr(s2, sym("us_l1")), tag_at(e, s2, snd_of(0)))
     check("tagkit1: kit 0's BD word FP_B, kit 1's FP_A, the slot's 1A FP_A - CHOOSE (kit 1's word compared)",
           got == ("CHOOSE", FP_B), str(got))
     ev = [(50, "usb", b"".join(u1_fp(FP_B, 6))), (200, "usb", P.slots([6, 0, 0, 0, 0], 0))]
@@ -1387,8 +1623,8 @@ def t_tagkit1(e):
     c = card_copy(e, "tagkit1")
     e.run("tagkit1-off", 300, snap=s, start=e.clock + t2 + 300, card=c, extra=["--power-off", f"{e.clock + t2 + 300 + 100}M"])
     s3 = e.run("tagkit1-cold", 4400, cold=True, card=c, save=True)
-    got = (e.u32(s3, 0x800067b8), e.peek(s3, 0x8000ea00, 1)[0], int.from_bytes(e.peek(s3, k1, 2), "big"),
-           int.from_bytes(e.peek(s3, 0x4125597b, 2), "big"), word0(e, s3)[1])
+    got = (e.u32(s3, 0x800067b8), e.peek(s3, 0x8000ea00, 1)[0], tag_at(e, s3, k1),
+           tag_at(e, s3, snd_of(0)), word0(e, s3)[1])
     # the project copy (0x40765981 + 162 t) is the active kit's working copy: the power-off saves it as kit 1, and kit 0
     # comes back from the card (measured: b4a8f74, whose kit store went to kit 0, also comes up with FP_A in kit 1 here)
     check("tagkit1: power-off and cold boot - kit 1 active, BD on U1, kit 1's BD word 0 FP_A, kit 0's as before, the "
@@ -1517,6 +1753,176 @@ def t_smplpage_u1(e):
           f"index {idx} view {vidx} page {pid}")
     print(f"  look at build/emu/{e.tag}/smplpage-u1.png: header SAMPLE, stock's STA END LOP LEV")
 
+
+# heldp2: the SMPL page (page ids 4 / 5) with trigs held, on tracks with different machines. A p-lock goes to the sound
+# word of the record the page's lookup answers for the knob (the lock scan and the knob's draw ask the same lookup):
+# knob A is PLAITS page 2's order[0], record 425 = word 20; stock SMPL's knob A is TUN, record 39 = word 17.
+HP2_LOCKS = 0x407c89e3 + 11921      # the working pattern's live locks (sfx_emu.py LIVE_LOCKS): + 5674 t + 88 step + 2 index
+HP2_BANK1 = HP2_LOCKS + 85760       # bank pattern A01's copy, what a UI p-lock edits (sfu_emu.py BANK1)
+HP2_TURN = ("0:+8", 3, 20)          # knob A, three detents
+
+
+def hp2_lock(e, snap, t, step, idx):
+    a = 5674 * t + 88 * step + 2 * idx
+    v = int.from_bytes(e.peek(snap, HP2_BANK1 + a, 2), "big")
+    return v if v != 0xffff else int.from_bytes(e.peek(snap, HP2_LOCKS + a, 2), "big")
+
+
+def hp2_locks(e, snap):
+    """{(track, step): (word 17's lock, word 20's lock)} for BD and SD, steps 1, 5, 9 (0xffff: none)."""
+    return {(t, s): (hp2_lock(e, snap, t, s, 17), hp2_lock(e, snap, t, s, 20)) for t in (0, 1) for s in (0, 4, 8)}
+
+
+def t_heldp2(e):
+    """(held trigs, page ids 4 / 5) The SMPL page edits the right sound word with trigs held: BD on PLAITS (knob A =
+    word 20), SD on its stock machine (word 17); the held set changed between turns (T5 + T9 held, T5 let go, then the
+    turn: step 9 only); a RELOAD KIT between turns (BD back to its saved stock machine: word 17). core's page tables
+    answer nothing for ids 4 / 5 (page_info is stock's own there)."""
+    ev, t = walk_list(100, UI["downs"]["plaits"])
+    ev += [(t, "press", "RECORD"), (t + 100, "press", "T1"), (t + 150, "press", "T5"), (t + 200, "press", "T9"),
+           (t + 300, "press", "SD"), (t + 400, "press", "T1"), (t + 500, "press", "BD"), (t + 600, "press", "SMPL")]
+    t += 800
+    s1 = e.run("heldp2-setup", t, ev, save=True)
+    c1 = e.clock + t
+    m = e.peek(s1, 0x8000ea00, 2)
+    check("heldp2: BD plays PLAITS (44), SD a stock machine", m[0] == 44 and m[1] < 34, m.hex())
+    l1 = hp2_locks(e, s1)
+    check("heldp2: no locks on BD / SD steps 1, 5, 9 before the turns", all(v == (0xffff, 0xffff) for v in l1.values()),
+          str(l1))
+    # 1: T1 and T5 held together, knob A turned: both steps take word 20 (PLAITS page 2), not 17
+    s2 = e.run("heldp2-both", 400, [(20, "press", "T1:250M"), (40, "press", "T5:230M"), (120, "turn", HP2_TURN)],
+               snap=s1, start=c1, save=True)
+    l2 = hp2_locks(e, s2)
+    check("heldp2: T1 + T5 held on PLAITS: BD steps 1 and 5 locked on word 20 only",
+          all(l2[0, s][1] != 0xffff and l2[0, s][0] == 0xffff for s in (0, 4)) and l2[0, 8] == (0xffff, 0xffff), str(l2))
+    # 2: the held set changes between scans: T5 + T9 held, T5 let go, then the turn: step 9 only
+    c2 = c1 + 400
+    s3 = e.run("heldp2-change", 500, [(20, "press", "T5:120M"), (40, "press", "T9:330M"), (240, "turn", HP2_TURN)],
+               snap=s2, start=c2, save=True)
+    l3 = hp2_locks(e, s3)
+    check("heldp2: T5 let go before the turn, T9 still held: step 9 takes word 20, step 5's lock unchanged",
+          l3[0, 8][1] != 0xffff and l3[0, 8][0] == 0xffff and l3[0, 4] == l2[0, 4] and l3[0, 0] == l2[0, 0], str(l3))
+    # 3: SD (a stock machine) selected, its SMPL page, T1 held: word 17
+    c3 = c2 + 500
+    s4 = e.run("heldp2-sd", 600, [(20, "press", "SD"), (120, "press", "SMPL"), (250, "press", "T1:250M"),
+                                  (330, "turn", HP2_TURN)], snap=s3, start=c3, save=True)
+    l4 = hp2_locks(e, s4)
+    check("heldp2: SD on its stock machine, T1 held: SD step 1 locked on word 17 only, BD's untouched",
+          l4[1, 0][0] != 0xffff and l4[1, 0][1] == 0xffff and all(l4[0, s] == l3[0, s] for s in (0, 4, 8)), str(l4))
+    # 4: a kit load between scans: RECORD off, RELOAD KIT (BD back to the saved kit's stock machine), RECORD, BD, SMPL,
+    # T9 held: word 17 now, its word 20 lock from step 2 kept
+    c4 = c3 + 600
+    ev, t = kit_menu(100, 0)
+    ev = [(20, "press", "RECORD")] + ev + [(t + 200, "press", "YES")]
+    t += 800
+    ev += [(t, "press", "RECORD"), (t + 100, "press", "BD"), (t + 200, "press", "SMPL"), (t + 350, "press", "T9:250M"),
+           (t + 430, "turn", HP2_TURN)]
+    s5 = e.run("heldp2-kit", t + 700, ev, snap=s4, start=c4, save=True)
+    m = e.peek(s5, 0x8000ea00, 1)[0]
+    l5 = hp2_locks(e, s5)
+    check("heldp2: RELOAD KIT: BD back on a stock machine; T9 held: step 9 takes word 17, its word 20 lock kept",
+          m < 34 and l5[0, 8][0] != 0xffff and l5[0, 8][1] == l4[0, 8][1], f"machine {m} {l5}")
+    # 5: page id 5 (stock's SMPL WAVEFORM page: SMPL twice on a stock machine) takes the same path (36 * id with id 5):
+    # SD, SRC, SMPL twice, a trig on step 13 held, knob A: word 17
+    c5 = c4 + t + 700
+    ev = [(20, "press", "SD"), (120, "press", "SRC"), (220, "press", "SMPL"), (350, "press", "SMPL"), (480, "press", "T13"),
+          (580, "press", "T13:250M"), (660, "turn", HP2_TURN)]
+    s6 = e.run("heldp2-id5", 950, ev, snap=s5, start=c5, save=True)
+    pid = smpl_page_id(e, s6)
+    l6 = (hp2_lock(e, s6, 1, 12, 17), hp2_lock(e, s6, 1, 12, 20))
+    check("heldp2: SD's SMPL page twice is page id 5; T13 held: SD step 13 locked on word 17 only",
+          pid == 5 and l6[0] != 0xffff and l6[1] == 0xffff, f"page {pid} locks {l6[0]:04x} {l6[1]:04x}")
+    # core's page tables: core's page_info asks core_page_fns, then core_pages, before stock's table; 0021 answers ids
+    # 4 / 5 from stock's table while page_info's entry is stock's, which it is while neither table holds a page 0..11
+    # (core_page_info_guard); the symbol must be there (another symbol file: a failed check, not a silent pass)
+    ct = core_tables(e, s5)
+    check("heldp2: core's page_info and its tables are in the build's symbols", ct is not None, str(ct))
+    if ct is not None:
+        fns, pages, pids = ct
+        entry = e.peek(s5, PAGE_INFO, 6)
+        check("heldp2: core_page_fns is empty, core_pages holds no page 0..11, page_info's entry is stock's (0021 reads "
+              "stock's table for ids 4 / 5)", e.u32(s5, fns) == 0 and not [p for p in pids if p <= 11]
+              and entry == PAGE_INFO_STOCK, f"fns {e.u32(s5, fns):#x}, pages {pids}, entry {entry.hex()}")
+    print(f"  look at build/emu/{e.tag}/heldp2-both.png (PLAITS PAGE 2, a held trig), heldp2-sd.png (SD's SAMPLE)")
+
+
+
+PAGE_INFO = 0x400ff574                          # page_info's entry (core-ar2's site with its page-info-low patch off)
+PAGE_INFO_STOCK = bytes.fromhex("720b202f0004")  # its stock code there: moveq #11,%d1; move.l 4(%sp),%d0
+
+
+def core_tables(e, snap):
+    """(core_page_fns, core_pages, [the page ids core_pages' entries name]) from core_page_info's two lea's, or None
+    when the build's symbols have no core_page_info."""
+    cpi = elek_sym(e, "core:core_page_info")
+    if cpi is None:
+        return None
+    code = e.peek(snap, cpi, 0x40)
+    leas = [int.from_bytes(code[i + 2:i + 6], "big") for i in range(0, len(code) - 6, 2) if code[i:i + 2] == b"\x43\xf9"]
+    fns, pages = leas[0], leas[1]
+    pids, p = [], pages
+    while e.u32(snap, p):
+        pids.append(e.u32(snap, e.u32(snap, p)))
+        p += 4
+    return fns, pages, pids
+
+
+def page_info_jmp(e, snap, target):
+    """--poke args: page_info's entry made `jmp target` (what core_page_info_guard writes), the long after it kept."""
+    w = e.peek(snap, PAGE_INFO + 4, 4)
+    return ["--poke", f"{PAGE_INFO:x}={0x4ef90000 | target >> 16:08x}",
+            "--poke", f"{PAGE_INFO + 4:x}={(target & 0xffff) << 16 | int.from_bytes(w[2:], 'big'):08x}"]
+
+
+def smpl_page_id(e, snap):
+    """The SMPL view's page id (0026's sv + 128: the SMPL view and its sub-page), as smplpage_u1 reads it; None if none."""
+    sv = elek_sym(e, "rytm-0026-remote-ui:sv")
+    ptr = e.u32(snap, sv + 128)
+    if not ptr:
+        return None
+    return e.u32(snap, e.u32(snap, ptr + 124) + 4 * e.u32(snap, ptr + 140))
+
+
+def t_heldcore(e):
+    """(held trigs, review M1) With page_info's entry core's (core_page_info_guard fired: a core page 0..11, here
+    core_pages' first entry made page 4), the SMPL page of a stock machine with a trig held edits core's record, not
+    stock's: 0021's ids 4 / 5 path asks page_info instead of stock's table. SD on its stock machine, step 1 held, knob
+    A turned: core's page's knob A (0029's first page; AMPLITUDE 2's SFX1) is locked, word 17 (stock SMPL's TUN) is
+    not. Since sidecar-mods#29 SFX1 is the field sc_sfx1 and its lock core's row (its code, SD's track) in A01's stored
+    pool, no longer a stock lock of word 0. The control (no pokes): word 17."""
+    ev = [(100, "press", "SD"), (200, "press", "RECORD"), (300, "press", "T1"), (400, "press", "SMPL")]
+    t = 700
+    s1 = e.run("heldcore-setup", t, ev, save=True)
+    c1 = e.clock + t
+    m = e.peek(s1, 0x8000ea00, 2)
+    ct = core_tables(e, s1)
+    check("heldcore: SD plays a stock machine, core's tables in the symbols", m[1] < 34 and ct is not None, f"{m.hex()} {ct}")
+    if ct is None:
+        return
+    fns, pages, pids = ct
+    first = e.u32(s1, pages)
+    print(f"  core_pages {pids}: the first ({pids[0]}) made page 4")
+    turn = [(20, "press", "T1:250M"), (120, "turn", HP2_TURN)]
+    pk = page_info_jmp(e, s1, elek_sym(e, "core:core_page_info")) + ["--poke", f"{first:x}=00000004"]
+    s2 = e.run("heldcore", 400, turn, snap=s1, start=c1, save=True, extra=pk)
+    got = (hp2_lock(e, s2, 1, 0, 17), sfx1_row_step(e, s2, 1, 0))
+    check("heldcore: page 4 is core's (entry jmp core_page_info): SD step 1 locked on core's knob A (SFX1: sc_sfx1's "
+          "row), not on stock's (word 17)", got[0] == 0xffff and got[1] != 0xff, f"word 17 {got[0]:04x}, sc_sfx1 {got[1]:02x}")
+    s3 = e.run("heldcore-control", 400, turn, snap=s1, start=c1, save=True)
+    got = (hp2_lock(e, s3, 1, 0, 17), sfx1_row_step(e, s3, 1, 0))
+    check("heldcore: the control (stock's entry, no core page 4): SD step 1 locked on word 17 only",
+          got[0] != 0xffff and got[1] == 0xff, f"word 17 {got[0]:04x}, sc_sfx1 {got[1]:02x}")
+
+
+def sfx1_row_step(e, snap, t, step):
+    """SFX1's lock of track t on a step: the step byte of core's row of sc_sfx1 (its lockfile code) in A01's stored
+    pool (0xff: none, or no such row / field)"""
+    m = json.load(open(os.path.join(e.out, "manifest.json")))
+    code = next((c["code"] for c in ((m.get("elek") or {}).get("store") or {}).get("codes", [])
+                 if c.get("mod") == "rytm-sidecar" and c.get("sym") == "sc_sfx1"), None)
+    rows = e.peek(snap, 0x405c8f38 + 13101 + 0x2091, 72 * 66)   # bank pattern A01's 72 stored rows
+    return next((rows[66 * i + 2 + step] for i in range(72) if code is not None and rows[66 * i] == code and
+                 rows[66 * i + 1] == t), 0xff)
 
 
 # ---------------------------------------------------------------------------- the sample layer under a Sidecar machine
@@ -1766,21 +2172,24 @@ SR_VOICE, SR_MAC, SR_FILT, SR_MIX = 0x4011c70e, 0x4011cc10, 0x4011cd42, 0x4010ea
 SMP_ACTIVE = 0x80005b58   # voice 0's player record (0x80005b30 + 92 v) +40: the voice plays a sample
 
 
-def idle_off(on=True):
-    """--poke args: the idle sample skip off (ext_idle + 9, 0021 "The idle skip"), so the player's loops run for every
-    voice the Sidecar skip leaves, as on 0.5.2; nothing on a build without the idle skip"""
-    try:
-        a = sym("ext_idle")
-    except KeyError:
+def no_idle_skip(e, snap):
+    """--poke args holding core-ar2's sample-layer skip off (core_sample_skip_want = 0; 0027 sets it at boot, mods/0027-
+    elekloader/design.md section 18): a test that counts the player's per-voice work counts stock's, and the mute's.
+    None on a build without the byte."""
+    a = elek_sym(e, "core:core_sample_skip_want")
+    if not a:
         return []
-    return ["--poke", f"{a + 8:x}=00010000"] if on else []   # (+8: this block's skipped voices, set anew every block)
+    w = bytearray(e.peek(snap or e.snap, a & ~3, 4))
+    w[a & 3] = 0
+    return ["--poke", f"{a & ~3:x}={bytes(w).hex()}"]
 
 
-def player_rate(e, name, snap, start, events=(), length=40, extra=()):
+def player_rate(e, name, snap, start, events=(), length=40, extra=(), booted=False):
     """Runs length M from snap with the player's loops counted: (blocks, voices, resampler and filter iterations a
-    block)"""
+    block). core's idle sample skip is held off for the run (no_idle_skip): the counts are the player's own. booted:
+    the skip as 0027 set it at boot (smpskip)."""
     e.run(name, length, events, count=(SR_VOICE, SR_MAC, SR_FILT, SR_MIX), save=True, snap=snap, start=start,
-          extra=list(extra))
+          extra=([] if booted else no_idle_skip(e, snap)) + list(extra))
     c = e.counts
     nb = c.get(SR_MIX, 0) or 1
     return nb, c.get(SR_VOICE, 0) / nb, c.get(SR_MAC, 0) / nb, c.get(SR_FILT, 0) / nb
@@ -1805,8 +2214,8 @@ def t_smpcpu(e):
         trig = SMPL_KNOBS + [(240, "press", k) for k in (("BD", "SD") if nm == "bdsd" else ("BD",))]
         e.run(f"smpc-{nm}-pre", 242, trig, save=True, snap=snap, start=st, extra=smp_pokes())
         pre = os.path.join(e.tmp, f"smpc-{nm}-pre.snap")
-        # (the idle skip off: this test counts the voices the Sidecar skip takes; smpidle counts the idle ones)
-        nb, vo, mac, flt = player_rate(e, f"smpc-{nm}", pre, (st or e.clock) + 242, extra=idle_off())
+        # (player_rate holds core's idle skip off: this test counts the voices the Sidecar skip takes; smpidle counts the idle ones)
+        nb, vo, mac, flt = player_rate(e, f"smpc-{nm}", pre, (st or e.clock) + 242)
         mach = [e.peek(pre, 0x8000ea00 + k, 1)[0] for k in (0, 1)]
         print(f"    {nm}: BD/SD machines {mach}, {nb} blocks: voices {vo:.2f}, resampler {mac:.2f} ({mac / 64:.2f} voices), "
               f"filter {flt:.2f} ({flt / 16:.2f} voices) a block")
@@ -1817,33 +2226,6 @@ def t_smpcpu(e):
            f"{mac * nb:.0f} for {nb} blocks ({64 * want} a block)")
         ck(f"smpcpu {nm}: the filter runs for {want} voices a block", abs(flt * nb - 16 * want * nb) <= 128,
            f"{flt * nb:.0f} for {nb} blocks ({16 * want} a block)")
-
-
-def t_mixgate(e):
-    """The mixer detour's gate (ext_mix_det): with no voice marked this block (ext_smute 0: no Sidecar machine plays) the
-    stub runs the mixer alone, ext_smute_apply is not entered; with BD on PLAITS and trigged it runs every block (the
-    mark is per block) and S stays zero (smplayer's check). The gate line hook_gate is one cache line: 16-aligned,
-    byte 0 = ext_smute. Before the gate ext_smute_apply ran every block on any kit."""
-    ap = sym("ext_smute_apply")
-    try:
-        gl = sym("hook_gate")
-    except KeyError:
-        gl = None
-    ck("mixgate: the gate line hook_gate exists on a 16-byte boundary (one cache line)", gl is not None and gl % 16 == 0,
-       hex(gl) if gl else "no hook_gate")
-    e.run("mixg-stock", 240, [(40, "press", "BD")], count=(ap, SR_MIX))
-    nb, n = e.counts.get(SR_MIX, 0), e.counts.get(ap, -1)
-    print(f"    stock kit, BD trigged: {nb} blocks, ext_smute_apply {n}")
-    ck("mixgate: stock machines only: the mixer runs every block, ext_smute_apply never", nb > 1500 and n == 0, (nb, n))
-    ev, t = walk_list(100, UI["downs"]["plaits"])
-    sp = e.run("mixg-bd", t, ev, save=True)
-    e.run("mixg-bd-pre", 242, SMPL_KNOBS + [(240, "press", "BD")], save=True, snap=sp, start=e.clock + t, extra=smp_pokes())
-    pre = os.path.join(e.tmp, "mixg-bd-pre.snap")
-    s2 = e.run("mixg-bd-win", 40, [], count=(ap, SR_MIX), save=True, snap=pre, start=e.clock + t + 242)
-    nb, n = e.counts.get(SR_MIX, 0), e.counts.get(ap, -1)
-    print(f"    BD on PLAITS, trigged: {nb} blocks, ext_smute_apply {n}, S {s_level(e, s2):#x}")
-    ck("mixgate: BD on PLAITS: ext_smute_apply every block (the mark is per block), S zero",
-       nb > 250 and abs(n - nb) <= 2 and s_level(e, s2) == 0, (nb, n))
 
 
 def t_smpref(e):
@@ -1936,6 +2318,59 @@ def t_smpall(e):
            not any(w < 8 for w in bad), bad)
 
 
+def t_smpcore(e, booted=False):
+    """The sample layer's mute is core-ar2's (0.23, core_sample_mute): no site of this bundle in the sample player or at
+    the mixer's call. The player's two sites hold core's calls, the two places this mod patched until then hold stock's
+    bytes, and core counts one muted slot a block (core_sample_mutes) with BD on PLAITS (SMPL D up, trigged), two with
+    BD and SD on PLAITS (slots 0 and 1 stopped), none on a stock kit and none with BD on U1 keeping its layer; the bytes
+    are 0 again after the player (core clears them). booted (smpskip): the same with core's idle sample skip as 0027 set
+    it at boot (core_sample_skip_want 1), the configuration users run; the skip must also run in those windows."""
+    h = {n: elek_sym(e, "core:" + n) for n in ("core_sample_h1", "core_sample_h2", "core_sample_mute", "core_sample_mutes")}
+    tn = "smpskip" if booted else "smpcore"
+    if booted:
+        w = elek_sym(e, "core:core_sample_skip_want")
+        ck("smpskip: the build sets core's idle sample skip at boot", bool(w) and e.peek(e.snap, w, 1)[0] == 1,
+           str(w and e.peek(e.snap, w, 1)[0]))
+        sks = elek_sym(e, "core:core_sample_skips")
+    ck("smpcore: the build has core's sample hooks and mute", all(h.values()), h)
+    for a, n in ((0x4011cb9c, "core_sample_h1"), (0x4011ccda, "core_sample_h2")):
+        got = e.peek(e.snap, a, 6)
+        ck(f"smpcore: {a:#010x} holds core's jsr {n}", got == b"\x4e\xb9" + (h[n] or 0).to_bytes(4, "big"), got.hex())
+    got = e.peek(e.snap, 0x4011cbae, 6)
+    ck("smpcore: the resampler's entry is stock's (no site of ours)", got.hex() == "2a2b000c2405", got.hex())
+    got = e.peek(e.snap, 0x4012122e, 6)
+    ck("smpcore: the mixer's call is stock's (no site of ours)", got == b"\x4e\xb9" + SR_MIX.to_bytes(4, "big"), got.hex())
+    ev, t = walk_list(100, UI["downs"]["plaits"])
+    sp = e.run("smpk-bd", t, ev, save=True)
+    ev2, t2 = walk_list(100, UI["downs_sd_plaits"])
+    spp = e.run("smpk-sd", t2, [(50, "press", "SD")] + ev2, save=True, snap=sp, start=e.clock + t)
+    sk, tk = select_u1_with(e, "smpk-kept0", [P.meta_messages(1, 3, P.ST_READY, 0, "SINE TEST", "SINE", "", [])],
+                            length_after=100)
+    # (slots: BD plays on voice slot 0, SD on 1; a slot's player record is 92 B, +40 its playing flag)
+    cases = (("stock", None, e.clock, ()), ("bd", sp, e.clock + t, (0,)), ("bdsd", spp, e.clock + t + t2, (0, 1)),
+             ("kept", sk, e.clock + tk + 100, ()))
+    for nm, snap, st, slots in cases:
+        want = len(slots)
+        trig = SMPL_KNOBS + [(240, "press", k) for k in (("BD", "SD") if nm == "bdsd" else ("BD",))]
+        e.run(f"smpk-{nm}-pre", 242, trig, save=True, snap=snap, start=st, extra=smp_pokes())
+        pre = os.path.join(e.tmp, f"smpk-{nm}-pre.snap")
+        m0 = e.u32(pre, h["core_sample_mutes"])
+        nb = player_rate(e, f"smpk-{nm}", pre, (st or e.clock) + 242, booted=booted)[0]
+        post = os.path.join(e.tmp, f"smpk-{nm}.snap")
+        d = e.u32(post, h["core_sample_mutes"]) - m0
+        left = e.peek(post, h["core_sample_mute"], 8)
+        play = [e.peek(post, SMP_ACTIVE + 92 * v, 1)[0] for v in range(8)]
+        print(f"    {nm}: {nb} blocks, core_sample_mutes +{d}, the mute bytes after {left.hex()}, playing flags {play}")
+        if booted:
+            ds = e.u32(post, sks) - e.u32(pre, sks)
+            print(f"    {nm}: core_sample_skips +{ds}")
+            ck(f"smpskip {nm}: the idle sample skip ran in the window (core_sample_skips moves)", ds > 0, str(ds))
+        ck(f"{tn} {nm}: core muted {want} slot(s) a block", abs(d - want * nb) <= 2 * max(want, 1) and (want or d == 0),
+           f"{d} for {nb} blocks")
+        ck(f"{tn} {nm}: the muted slots {list(slots)} are stopped (+40 = 0)", all(play[v] == 0 for v in slots), play)
+        ck(f"{tn} {nm}: the mute bytes are 0 after the player", left == bytes(8), left.hex())
+
+
 def t_smpshared(e):
     """A voice shared by two tracks (CY / CB, voice 6): CY on PLAITS trigged (its SYN trig sets the voice's engine to
     ext_render), then CB (stock, TRIG page SYN off: a sample-only trig, the engine stays CY's) trigged with a filled slot
@@ -1959,7 +2394,7 @@ def t_smpshared(e):
     ck("smpshared: CY on PLAITS, CB stock, voice 6 owned by CB with CY's engine (ext_render)",
        mach[0] == 44 and mach[1] != 44 and own == 11 and eng == elek_sym(e, "rytm-0021-ext:ext_render"), (mach, own, hex(eng)))
     ck("smpshared: CB's sample-only trig plays its sample (S of voice 6 not zero)", lv > 0x1000, hex(lv))
-    nb, vo, mac, flt = player_rate(e, "smpsh-cpu", s, e.clock + end, length=4, extra=idle_off())
+    nb, vo, mac, flt = player_rate(e, "smpsh-cpu", s, e.clock + end, length=4)
     # (totals over the window, a whole-block tolerance (512 resampler iterations): the mix counter can visit one block more
     # than the resampler at a window edge [measured: sf0's smpcpu stock is 153,600 for 301 counted blocks; sf1 514.03 a block])
     ck("smpshared: the player runs for all 8 voices (voice 6 not skipped)", abs(mac * nb - 512 * nb) <= 512,
@@ -1989,63 +2424,78 @@ def t_smplong(e):
        e.peek(c, SMP_ACTIVE, 1).hex())
 
 
-# ---- the idle sample skip (0021 design.md "The idle sample skip"): a stock voice that plays nothing skips the player's
-# loops; what stock would compute is kept
+def t_smpskip(e):
+    """smpcore with core's idle sample skip as 0027 set it at boot (the configuration users run)."""
+    t_smpcore(e, booted=True)
+
+
+# ---- the idle sample skip (0.5.3's tests, on core-ar2's skip): 0.5.3 had 0021's own idle skip (ext_idle) in two sites of
+# the sample player; on this line those bytes are core-ar2 0.23's (core_sample_h1 / h2) and core's idle sample skip
+# (core_sample_skip_want, set at boot by 0027) is the one that runs (0021 design.md "The idle sample skip", the core-ar2 port
+# note). The same checks, on core's skip: its switch is the byte (no_idle_skip pokes it to 0), its count core_sample_skips.
 REC0, BLK_COUNT, AUDIO_ISR = 0x80005b30, 0x419ca2ac, 0x4011fafa   # the player's 8 records (92 B a voice); the OS block
 #                                             counter; the audio interrupt's entry (a snapshot there is between blocks)
 PADS12 = ["BD", "SD", "RS", "CP", "BT", "LT", "MT", "HT", "CH", "OH", "CY", "CB"]
 
 
-def idle_line(e, snap):
-    """ext_idle: ([the 8 voices' counts], the voices skipped in the last block, the off switch, the voice-blocks skipped
-    since boot); None without it"""
-    try:
-        b = e.peek(snap, sym("ext_idle"), 16)
-    except KeyError:
-        return None
-    return list(b[:8]), b[8], b[9], int.from_bytes(b[12:16], "big")
+def core_skips(e, snap):
+    """core-ar2's sample-layer skips since boot (core_sample_skips: voice-blocks); None on a build without it"""
+    a = elek_sym(e, "core:core_sample_skips")
+    return e.u32(snap, a) if a else None
+
+
+def has_core_skip(e, test):
+    w = elek_sym(e, "core:core_sample_skip_want")
+    ck(f"{test}: the build has core's idle sample skip, set at boot (core_sample_skip_want 1)",
+       bool(w) and e.peek(e.snap, w, 1)[0] == 1, str(w and e.peek(e.snap, w, 1)[0]))
+    return bool(w)
 
 
 def t_smpidle(e):
-    """The idle skip: with every slot OFF (the base: stopped) the resampler and the filter run for no voice (512 and
-    128 iterations a block before), all 8 voices counted idle and skipped; its switch (ext_idle + 9, a poke) gives
-    0.5.2's loops back. A trig with a filled slot: the sample plays (S not zero), the loops run for that one voice
-    while it does and stop again after its tail. A looped sample keeps its voice's loops for as long as it plays."""
-    nb, vo, mac, flt = player_rate(e, "smpi-off", None, e.clock)
-    il = idle_line(e, os.path.join(e.tmp, "smpi-off.snap"))
-    print(f"    slots OFF, stopped: {nb} blocks, resampler {mac:.2f}, filter {flt:.2f} a block; ext_idle {il}")
+    """The idle skip (core-ar2's, as 0027 sets it at boot): with every slot OFF (the base: stopped) the resampler and the
+    filter run for no voice (512 and 128 iterations a block without it), all 8 voices skipped every block; its switch
+    (core_sample_skip_want, a poke) gives the stock loops back. A trig with a filled slot: the sample plays (S not zero),
+    the loops run for that one voice while it does and stop again after its tail. A looped sample keeps its voice's
+    loops for as long as it plays."""
+    if not has_core_skip(e, "smpidle"):
+        return
+    k0 = core_skips(e, e.snap)
+    nb, vo, mac, flt = player_rate(e, "smpi-off", None, e.clock, booted=True)
+    dk = core_skips(e, os.path.join(e.tmp, "smpi-off.snap")) - k0
+    print(f"    slots OFF, stopped: {nb} blocks, resampler {mac:.2f}, filter {flt:.2f} a block; core skips {dk}")
     ck("smpidle: slots OFF: the player's voice loop still visits 8 voices a block", abs(vo - 8) < 0.05, vo)
-    ck("smpidle: slots OFF: the resampler and the filter run for no voice (0 iterations; 512 and 128 a block before)",
-       mac * nb <= 64 and flt * nb <= 16, (mac * nb, flt * nb))
-    ck("smpidle: all 8 voices held idle (count 4) and skipped in the last block", il and il[0] == [4] * 8 and il[1] == 0xff, il)
-    nb, vo, mac, flt = player_rate(e, "smpi-sw", None, e.clock, extra=idle_off())
-    ck("smpidle: the switch (ext_idle + 9) off: the loops run for all 8 voices again", abs(mac * nb - 512 * nb) <= 512 and
-       abs(flt * nb - 128 * nb) <= 128, (mac * nb, flt * nb, nb))
+    ck("smpidle: slots OFF: the resampler and the filter run for no voice (0 iterations; 512 and 128 a block without "
+       "the skip)", mac * nb <= 64 and flt * nb <= 16, (mac * nb, flt * nb))
+    ck("smpidle: slots OFF: core skipped all 8 voices every block", abs(dk - 8 * nb) <= 16, (dk, 8 * nb))
+    nb, vo, mac, flt = player_rate(e, "smpi-sw", None, e.clock)
+    dk = core_skips(e, os.path.join(e.tmp, "smpi-sw.snap")) - k0
+    ck("smpidle: the switch (core_sample_skip_want 0) off: the loops run for all 8 voices again, no skip",
+       abs(mac * nb - 512 * nb) <= 512 and abs(flt * nb - 128 * nb) <= 128 and dk == 0, (mac * nb, flt * nb, nb, dk))
     # BD's slot filled, a trig: 1M (7 blocks) of the 512-frame sample, then well after its end
-    e.run("smpi-pre", 240.2, SMPL_KNOBS + [(240, "press", "BD")], save=True, extra=smp_pokes())
-    pre = os.path.join(e.tmp, "smpi-pre.snap")
-    nb, vo, mac, flt = player_rate(e, "smpi-play", pre, e.clock + 240.2, length=1)
+    pre = e.run("smpi-pre", 240.2, SMPL_KNOBS + [(240, "press", "BD")], save=True, extra=smp_pokes())
+    nb, vo, mac, flt = player_rate(e, "smpi-play", pre, e.clock + 240.2, length=1, booted=True)
     s = os.path.join(e.tmp, "smpi-play.snap")
     lv = s_level(e, s)
     print(f"    BD trigged: {nb} blocks, resampler {mac:.2f} a block, S {lv:#x}, voice 0 +40 {e.peek(s, SMP_ACTIVE, 1)[0]}")
     ck("smpidle: a trig with a filled slot plays (S of voice 0 not zero)", lv > 0x1000, hex(lv))
     ck("smpidle: while it plays the loops run for that voice alone (64 and 16 a block, +- a block at the edges)",
        abs(mac * nb - 64 * nb) <= 128 and abs(flt * nb - 16 * nb) <= 32, (mac * nb, flt * nb, nb))
-    nb, vo, mac, flt = player_rate(e, "smpi-after", s, e.clock + 241.2, length=40)
+    k1 = core_skips(e, s)
+    nb, vo, mac, flt = player_rate(e, "smpi-after", s, e.clock + 241.2, length=40, booted=True)
     s2 = os.path.join(e.tmp, "smpi-after.snap")
-    il = idle_line(e, s2)
-    # (the tail: the sample's last blocks and the filter's decay run stock's loops, then 4 more blocks; 300 blocks here)
-    print(f"    after it: {nb} blocks, resampler {mac * nb:.0f} iterations in all, S {s_level(e, s2):#x}, ext_idle {il}")
+    dk = core_skips(e, s2) - k1
+    print(f"    after it: {nb} blocks, resampler {mac * nb:.0f} iterations in all, S {s_level(e, s2):#x}, core skips {dk}")
     ck("smpidle: after the sample and its tail the voice is idle again (under 40 blocks of its loops in 300, S zero, "
-       "all 8 skipped)", mac * nb <= 64 * 40 and s_level(e, s2) == 0 and il and il[1] == 0xff, (mac * nb, il))
-    e.run("smpi-loop-pre", 340, SMPL_LOOP + [(240, "press", "BD")], save=True, extra=smp_pokes())
-    lp = os.path.join(e.tmp, "smpi-loop-pre.snap")
-    nb, vo, mac, flt = player_rate(e, "smpi-loop", lp, e.clock + 340, length=40)
+       "the skips 8 a block but for those)", mac * nb <= 64 * 40 and s_level(e, s2) == 0 and dk >= 8 * nb - 8 * 40,
+       (mac * nb, dk, nb))
+    lp = e.run("smpi-loop-pre", 340, SMPL_LOOP + [(240, "press", "BD")], save=True, extra=smp_pokes())
+    k2 = core_skips(e, lp)
+    nb, vo, mac, flt = player_rate(e, "smpi-loop", lp, e.clock + 340, length=40, booted=True)
     s3 = os.path.join(e.tmp, "smpi-loop.snap")
-    il = idle_line(e, s3)
-    ck("smpidle: a looped sample: its voice's loops run every block (64 a block), S not zero, the voice not skipped",
-       abs(mac * nb - 64 * nb) <= 128 and s_level(e, s3) > 0x1000 and il and not il[1] & 1 and il[0][0] == 0,
-       (mac * nb, nb, hex(s_level(e, s3)), il))
+    dk = core_skips(e, s3) - k2
+    ck("smpidle: a looped sample: its voice's loops run every block (64 a block), S not zero, 7 voices skipped a block",
+       abs(mac * nb - 64 * nb) <= 128 and s_level(e, s3) > 0x1000 and abs(dk - 7 * nb) <= 14,
+       (mac * nb, nb, hex(s_level(e, s3)), dk))
 
 
 def audio_state(e, snap):
@@ -2055,15 +2505,13 @@ def audio_state(e, snap):
 
 
 def t_smpstate(e):
-    """The idle skip changes no state: from one snapshot (a sample trigged or a knob set in it, nothing after it), the
-    same stretch with the skip on and with it off (ext_idle + 9 poked), both stopped at the audio interrupt's entry of
-    the same block: the 8 player records (position, fraction, advance, gain, filter state, flags), S, and the mixer's
-    ring are byte for byte the same. Cases: every slot OFF; a one-shot's tail into idle; a looped sample; TUN turned
-    on idle voices (their rate is not 1.0: the fraction and the position move every block); a mute."""
-    try:
-        sym("ext_idle")
-    except KeyError:
-        ck("smpstate: the build has the idle skip (ext_idle)", False, "no ext_idle")
+    """The idle skip (core-ar2's) changes no state: from one snapshot (a sample trigged or a knob set in it, nothing
+    after it), the same stretch with the skip as booted and with it off (core_sample_skip_want poked to 0), both stopped
+    at the audio interrupt's entry of the same block: the 8 player records (position, fraction, advance, gain, filter
+    state, flags), S, and the mixer's ring are byte for byte the same. Cases: every slot OFF; a one-shot's tail into
+    idle; a looped sample; TUN turned on idle voices (their rate is not 1.0: the fraction and the position move every
+    block); a mute."""
+    if not has_core_skip(e, "smpstate"):
         return
     tun = [(10, "press", "SMPL"), (30, "turn", ("0:+8", 9, 6)), (120, "press", "SD"), (220, "press", "SMPL"),
            (240, "turn", ("0:-8", 14, 6))]
@@ -2075,44 +2523,325 @@ def t_smpstate(e):
              ("mute", SMPL_LOOP + [(240, "press", "BD"), (300, "press", "MUTE:12"), (302, "press", "BD:4")], 340, smp_pokes()))
     for nm, ev, t, pk in cases:
         pre = e.run(f"smpst-{nm}-pre", t, ev, save=True, extra=pk)
-        st = {}
-        p0 = (audio_state(e, pre)["blk"], idle_line(e, pre)[3])
-        for mode in ("on", "off"):   # 60M = 450 blocks, then (a second run) to the next audio interrupt's entry.
-            # (Until 2026-12-01 this was one run with --break-after: dtboot applies that before it loads the snapshot,
-            # so both runs stopped at the first interrupt, under a block in, and the compare said nothing.)
-            mid = e.run(f"smpst-{nm}-{mode}-run", 60, [], save=True, snap=pre, start=e.clock + t, extra=idle_off(mode == "off"))
-            s = e.run(f"smpst-{nm}-{mode}", 2, [], save=True, snap=mid, start=e.clock + t + 60, extra=["--break", f"{AUDIO_ISR:x}"])
+        st, mids = {}, {}
+        p0 = (audio_state(e, pre)["blk"], core_skips(e, pre))
+        for mode in ("on", "off"):   # 60M = 450 blocks, then (a second run) to the next audio interrupt's entry
+            off = no_idle_skip(e, pre) if mode == "off" else []
+            mids[mode] = (e.run(f"smpst-{nm}-{mode}-run", 60, [], save=True, snap=pre, start=e.clock + t, extra=off), off)
+        # a run the harness reran from a cut after a link reset at the restore (linkreset.py) ends that much later (e.late):
+        # the other one is run again from the same snapshot that much longer, so both end at the same clock and stop at the
+        # same block (and each still has the same restores: dtboot's --break-after arms before a --load, so it cannot)
+        for _ in range(2):
+            lead = max(e.late.get(mid, 0) for mid, _ in mids.values())
+            lag = [(mode, lead - e.late.get(mid, 0)) for mode, (mid, _) in mids.items() if e.late.get(mid, 0) < lead]
+            for mode, d in lag:
+                off = mids[mode][1]
+                print(f"    {nm}: the {mode} run again {60 + d} M long: the other ended {d} M later (a rerun from a cut)")
+                mids[mode] = (e.run(f"smpst-{nm}-{mode}-run{60 + d}", 60 + d, [], save=True, snap=pre, start=e.clock + t,
+                                    extra=off), off)
+                e.late[mids[mode][0]] = e.late.get(mids[mode][0], 0) + d
+        for mode, (mid, off) in mids.items():
+            s = e.run(f"smpst-{nm}-{mode}", 2, [], save=True, snap=mid, start=e.clock + t + 60,
+                      extra=off + ["--break", f"{AUDIO_ISR:x}"])
             st[mode] = audio_state(e, s)
-            st[mode]["idle"] = idle_line(e, s)
+            st[mode]["k"] = core_skips(e, s) - p0[1]
         ck(f"smpstate {nm}: the runs are 440 or more blocks long, and the skip took 400 or more voice-blocks in the one "
-           "and none in the other", st["on"]["blk"] - p0[0] >= 440 and st["on"]["idle"][3] - p0[1] >= 400 and
-           st["off"]["idle"][3] == p0[1], (st["on"]["blk"] - p0[0], st["on"]["idle"][3] - p0[1], st["off"]["idle"][3] - p0[1]))
+           "and none in the other", st["on"]["blk"] - p0[0] >= 440 and st["on"]["k"] >= 400 and st["off"]["k"] == 0,
+           (st["on"]["blk"] - p0[0], st["on"]["k"], st["off"]["k"]))
         a, b = st["on"], st["off"]
         bad = [k for k in ("rec", "s", "mix") if a[k] != b[k]]
         dv = [v for v in range(8) if a["rec"][92 * v:92 * v + 92] != b["rec"][92 * v:92 * v + 92]]
-        print(f"    {nm}: block {a['blk']} / {b['blk']}; skipped at the end {a['idle'][1]:#04x} (off: {b['idle'][1]:#04x}); "
+        print(f"    {nm}: block {a['blk']} / {b['blk']}; skips {a['k']} / {b['k']}; "
               f"+40 {[a['rec'][92 * v + 40] for v in range(8)]}; rates {sorted({a['rec'][92 * v + 12:92 * v + 16].hex() for v in range(8)})}; "
               f"differ: {bad} voices {dv}")
         ck(f"smpstate {nm}: both runs stopped at the same audio block", a["blk"] == b["blk"] and a["blk"] > 0, (a["blk"], b["blk"]))
-        ck(f"smpstate {nm}: the skip took voices in the one run and none in the other", a["idle"][1] != 0 and b["idle"][1] == 0,
-           (a["idle"], b["idle"]))
         ck(f"smpstate {nm}: the 8 player records, S and the mixer's ring byte for byte the same with the skip on and off",
            not bad, (bad, dv))
 
 
-def aud(e, snap):
-    return tuple(e.u32(snap, sym(k)) for k in ("ext_aud_n", "ext_aud_bad_n", "ext_aud_bad"))
+# LOP (G) on with the slot left OFF, then the pad: the voice plays sample table entry 0 (OFF: 248 frames of zero) for good
+SMPL_OFFLOOP = [(5, "press", "BD"), (45, "press", "SRC"), (85, "press", "SMPL"), (140, "turn", ("6:+8", 4, 8))]
+# the same on BD, and SD with LOP on and a filled slot (a wave that loops), as skips_emu's project sets a track
+SMPL_OFF_AND_WAVE = SMPL_OFFLOOP + [(240, "press", "SD"), (280, "press", "SRC"), (320, "press", "SMPL"),
+                                    (380, "turn", ("6:+8", 4, 8)), (450, "turn", ("3:+8", 12, 6))]
+
+
+# the sounds' target words (0x8000e57c + 2 x (26 + 42 x track + word), as pm_emu.py's TARGET); the LFO destination code
+# of the sample's tune (measured: with it in word 4 the player's rate follows the LFO); the ends of the player's rate
+# word (+12 of a record; 0x08000000 is the sample's own pitch, 32 frames a block)
+SND_TARGET, SMP_TUN_DST, SMP_RATE_MIN, SMP_RATE_MAX = 0x8000e57c, 17, 0x02000000, 0x1fffffff
+
+
+def plays_off(e, snap, v):
+    """voice v plays the OFF sample: its record's +40 set and +0 = sample table entry 0's data pointer"""
+    r = e.peek(snap, REC0 + 92 * v, 44)
+    return bool(r[40]) and r[0:4] == e.peek(snap, SMP_TAB, 4)
+
+
+def t_smpoff(e):
+    """The idle skip (core-ar2's, with the core trim's OFF-sample rule) also takes a voice that plays the OFF sample: a
+    trig on a track whose slot is OFF starts sample table entry 0 (248 frames of zero), and with LOP on it plays for
+    good. Such a voice is skipped like an idle one (all 8 voices a block, the resampler runs for none); a voice that
+    loops a wave beside it is not (its loops run every block, S not zero). And the skip changes nothing: from one
+    snapshot, with trigs in the stretch (a retrigger of the OFF loop, the OFF sample as a one-shot through its end, the
+    rate off 1.0, the wave beside it), the 8 player records, S and the mixer's ring (its columns 0..11) are byte for
+    byte the same with the skip on and off; and 2 s of the codec's words 0..13 are the same while both voices are
+    retrigged. The top of the pitch range (tunlfo): TUN at +24 and LFO 1 on the sample's tune at full depth. The OFF
+    sample is 248 frames, so a block that stepped over more than that would be a block whose fetch the rule has not
+    looked at. There is none: the player's rate word (+12, 4.28 of the 64 steps a block) stays within 0x02000000 ..
+    0x1fffffff whatever TUN and the LFO ask, under 128 frames a block, about half the sample. Checked: the LFO moves
+    the rate to both ends, no rate is above 0x1fffffff, the state is the same with the skip on and off, and so are
+    all 16 words of every codec frame over 2 s of it."""
+    if not has_core_skip(e, "smpoff"):
+        return
+    lp = e.run("smpo-pre", 300, SMPL_OFFLOOP + [(240, "press", "BD")], save=True)
+    ck("smpoff: LOP on, slot OFF, a trig: voice 0 plays the OFF sample (+40 set, +0 = entry 0's data)", plays_off(e, lp, 0),
+       e.peek(lp, REC0, 44).hex())
+    k0 = core_skips(e, lp)
+    nb, vo, mac, flt = player_rate(e, "smpo-loop", lp, e.clock + 300, length=40, booted=True)
+    s1 = os.path.join(e.tmp, "smpo-loop.snap")
+    dk = core_skips(e, s1) - k0
+    print(f"    OFF sample looping on voice 0: {nb} blocks, resampler {mac:.2f}, filter {flt:.2f} a block; core skips {dk} ({dk / nb:.2f} a block)")
+    ck("smpoff: it still plays 300 blocks later (LOP: for good)", plays_off(e, s1, 0), e.peek(s1, REC0, 44).hex())
+    ck("smpoff: the voice that loops the OFF sample is skipped too: all 8 voices every block, the resampler and the "
+       "filter run for none", abs(dk - 8 * nb) <= 16 and mac * nb <= 64 and flt * nb <= 16, (dk, 8 * nb, mac * nb, flt * nb))
+    # a wave looping beside it is not skipped
+    mx = e.run("smpo-mix-pre", 640, SMPL_OFF_AND_WAVE + [(600, "press", "BD"), (600.2, "press", "SD")], save=True,
+               extra=smp_pokes())
+    k1 = core_skips(e, mx)
+    nb, vo, mac, flt = player_rate(e, "smpo-mix", mx, e.clock + 640, length=40, booted=True)
+    s2 = os.path.join(e.tmp, "smpo-mix.snap")
+    dk = core_skips(e, s2) - k1
+    wv = [v for v in range(8) if e.peek(s2, REC0 + 92 * v + 40, 1)[0] and not plays_off(e, s2, v)]   # SD's voice
+    lv = s_level(e, s2, wv[0]) if len(wv) == 1 else 0
+    print(f"    OFF loop on voice 0, a wave looping on voice {wv}: {nb} blocks, resampler {mac:.2f} a block, its S "
+          f"{lv:#x}, core skips {dk} ({dk / nb:.2f} a block)")
+    ck("smpoff: beside it, one voice (SD's) loops a wave (+40 set, not the OFF sample) and voice 0 the OFF sample",
+       plays_off(e, s2, 0) and len(wv) == 1, (e.peek(s2, REC0, 4).hex(), wv))
+    ck("smpoff: the voice that loops a wave is not skipped: its loops run every block (64 a block), S not zero, the "
+       "other 7 voices skipped", abs(mac * nb - 64 * nb) <= 128 and lv > 0x1000 and abs(dk - 7 * nb) <= 14,
+       (mac * nb, nb, hex(lv), dk))
+    # no state changes: the stretch with the skip as booted and off, trigs in it
+    tun = [(100, "press", "SMPL"), (120, "turn", ("0:+8", 9, 6))]   # TUN up: the rate is not 1.0
+    cases = (("loop", SMPL_OFFLOOP + [(240, "press", "BD")], 300, [], [(10, "press", "BD"), (10.3, "press", "BD"), (30, "press", "BD:6")]),
+             ("oneshot", [(5, "press", "BD")], 60, [], [(5, "press", "BD"), (20, "press", "BD"), (20.4, "press", "BD"), (45, "press", "SD")]),
+             ("tun", SMPL_OFFLOOP + [(240, "press", "BD")] + [(300 + t, k, v) for t, k, v in tun], 520, [],
+              [(8, "press", "BD"), (33, "press", "BD")]),
+             ("wave", SMPL_OFF_AND_WAVE + [(600, "press", "BD"), (600.2, "press", "SD")], 640, smp_pokes(),
+              [(12, "press", "SD"), (12.2, "press", "BD"), (40, "press", "BD")]))
+    # one voice from a real sample to OFF and back: the pad's sample loops a wave.
+    # "off": SMP is turned down to OFF before the stretch (the voice goes on looping the wave), the stretch's first trig
+    # starts the OFF sample on that voice. "on": the voice loops the OFF sample, SMP is back on the wave, the stretch's
+    # trig starts the wave. Once on BD, whose voice 0 takes its start in the intake routine (its fetch is one pass
+    # older than the other voices'), once on CP (voice 7). (The knob moves are before the stretch: the UI takes about ten
+    # encoder events a second and the stretch is 0.3 s.)
+    for pad in ("BD", "CP"):   # (CP: its SMP comes back to OFF with the same turns; SD's and RS's do not)
+        wave = [(5, "press", pad), (45, "press", "SRC"), (85, "press", "SMPL"), (140, "turn", ("6:+8", 4, 8)),
+                (210, "turn", ("3:+8", 12, 6)), (300, "press", pad)]
+        down = wave + [(340, "turn", ("3:-8", 12, 6))]
+        up = down + [(640, "press", pad), (680, "turn", ("3:+8", 12, 6))]   # (1.5 s for each turn to be taken)
+        trigs = [(10, "press", pad), (35, "press", pad)]
+        for way, ev, t in (("off", down, 640), ("on", up, 980)):
+            pre = e.run(f"smpo-swap{pad}{way}-look-pre", t, ev, save=True, extra=smp_pokes())
+            end = e.run(f"smpo-swap{pad}{way}-look-end", 30, trigs[:1], save=True, snap=pre, start=e.clock + t)
+            vs = [v for v in range(8) if e.peek(pre, REC0 + 92 * v + 40, 1)[0]]
+            v0 = vs[0] if len(vs) == 1 else -1
+            was, now = (plays_off(e, s, v0) if v0 >= 0 else None for s in (pre, end))
+            playing = v0 >= 0 and bool(e.peek(end, REC0 + 92 * v0 + 40, 1)[0])
+            print(f"    swap {pad} {way}: its voice {vs}; on the OFF sample before the stretch {was}, after its first trig {now}")
+            ck(f"smpoff swap {pad} {way}: one voice plays ({'voice 0' if pad == 'BD' else 'not voice 0'}), "
+               f"{'a wave' if way == 'off' else 'the OFF sample'}, before the stretch",
+               len(vs) == 1 and (v0 == 0) == (pad == "BD") and was == (way == "on"), (vs, was))
+            ck(f"smpoff swap {pad} {way}: the stretch's trig starts {'the OFF sample' if way == 'off' else 'the wave'} on "
+               "that same voice", playing and now == (way == "off"), (playing, now))
+            cases += ((f"swap{pad}{way}", ev, t, smp_pokes(), trigs),)
+    # The pads' trigs are not timing-free: the OS takes a pad's strike in its main loop, which gets what the audio
+    # interrupt leaves of each block, so a skip (or a build) that makes the interrupt shorter can move a trig to the
+    # next block, or let a 6-clock tap (BD:6) count or not. Seen with the parameter gates (2026-12-05): with
+    # them "loop" differed at the stretch's start and at +0.05 and +0.1 M, not at +0.2 or +0.35, voice 0's position
+    # 56 frames apart (the tap taken in the one run only, the gates' counters, the effective words, the routes and
+    # C's longs the same in both); a build without them the same way, with core_ui_skip_want poked to 0 in both runs (an
+    # exact skip, only the interrupt's length moves) at +0.2. So each case is run with its trigs at up to three
+    # offsets, all three, and passes when the state is byte for byte the same at one or more of them (the count is
+    # printed): a skip that changed the state whatever the trig's phase would differ at every offset; one that shows
+    # only when a strike lands in a given block could hide at the others, so the count is the thing to watch.
+    for nm, ev, t, pk, trigs in cases:
+        pre = e.run(f"smpo-st-{nm}-pre", t, ev, save=True, extra=pk)
+        p0 = (audio_state(e, pre)["blk"], core_skips(e, pre))
+        tried, same = [], None
+        for sh in (0, 0.2, 0.35):
+            st = {}
+            for mode in ("on", "off"):
+                off = no_idle_skip(e, pre) if mode == "off" else []
+                mid = e.run(f"smpo-st-{nm}-{mode}-run", 60, [(x + sh, k, v) for x, k, v in trigs], save=True, snap=pre,
+                            start=e.clock + t, extra=off)
+                s = e.run(f"smpo-st-{nm}-{mode}", 2, [], save=True, snap=mid, start=e.clock + t + 60,
+                          extra=off + ["--break", f"{AUDIO_ISR:x}"])
+                st[mode] = audio_state(e, s)
+                st[mode]["k"] = core_skips(e, s) - p0[1]
+                st[mode]["off0"] = plays_off(e, s, 0)
+            a, b = st["on"], st["off"]
+            for x in (a, b):   # the ring's columns 0..11 (the voices and the rest); 12..15 are the FX returns (see below)
+                x["mix12"] = b"".join(x["mix"][o:o + 48] for o in range(0, len(x["mix"]), 64))
+            bad = [k for k in ("rec", "s", "mix12") if a[k] != b[k]]
+            dv = [v for v in range(8) if a["rec"][92 * v:92 * v + 92] != b["rec"][92 * v:92 * v + 92]]
+            print(f"    {nm} (trigs +{sh} M): block {a['blk']} / {b['blk']}; skips {a['k']} / {b['k']}; +40 "
+                  f"{[a['rec'][92 * v + 40] for v in range(8)]}; voice 0 on the OFF sample {a['off0']}; rate "
+                  f"{a['rec'][12:16].hex()}; differ: {bad} voices {dv}; the ring's FX-return columns "
+                  f"{'differ (timing)' if a['mix'] != b['mix'] and 'mix12' not in bad else 'same'}")
+            tried.append((sh, bad, dv))
+            if not bad:
+                same = (a, b)
+        npass = sum(1 for _, bd, _ in tried if not bd)
+        if npass:
+            a, b = same
+        print(f"    {nm}: the same at {npass} of {len(tried)} offsets")
+        ck(f"smpoff {nm}: the runs are 440 or more blocks long, the skip took 400 or more voice-blocks in the one and "
+           "none in the other", a["blk"] - p0[0] >= 440 and a["k"] >= 400 and b["k"] == 0, (a["blk"] - p0[0], a["k"], b["k"]))
+        ck(f"smpoff {nm}: both runs stopped at the same audio block", a["blk"] == b["blk"] and a["blk"] > 0, (a["blk"], b["blk"]))
+        # (the pads trigged in the stretch sound on the emulator's analog voices, whose FX returns, the ring's columns
+        # 12..15, move with how long the interrupt takes: skips_emu.py t_null; smpstate has no trig in its stretch)
+        ck(f"smpoff {nm}: the 8 player records, S and the mixer's ring (columns 0..11) byte for byte the same with the "
+           "skip on and off (the trigs at one or more of 3 offsets)", npass >= 1, tried)
+    # the top of the pitch range: TUN +24 and LFO 1 on the sample's tune (destination 17) at full depth, poked into
+    # BD's target words as pm_emu.py's lfo_pokes does (word 4 DST, 5 SPD, 8 DEP; nothing copies the sound in the stretch)
+    tl = e.run("smpo-tl-pre", 520, SMPL_OFFLOOP + [(240, "press", "BD"), (300, "press", "SMPL"),
+                                                   (320, "turn", ("0:+8", 20, 6))], save=True)
+    tgt = lambda w: SND_TARGET + 2 * (26 + w)   # noqa: E731  (track 0's word w)
+    lfo = ["--poke", f"{tgt(4):x}={SMP_TUN_DST << 8:04x}7000", "--poke", f"{tgt(8):x}=7f00{e.peek(tl, tgt(9), 2).hex()}"]
+    top = int.from_bytes(e.peek(tl, REC0 + 12, 4), "big")
+    ck("smpoff tunlfo: TUN at the top (+24): voice 0 loops the OFF sample at the rate's cap, 0x1fffffff (under 128 "
+       "frames a block; the sample has 248)", plays_off(e, tl, 0) and top == SMP_RATE_MAX and
+       int.from_bytes(e.peek(tl, REC0 + 0x14, 4), "big") == 248, (hex(top), e.peek(tl, REC0, 24).hex()))
+    cur, k0, rates = tl, core_skips(e, tl), []
+    for i in range(24):   # 24 looks 3.1M apart: more than a turn of the LFO
+        cur = e.run(f"smpo-tl-r{i}", 3.1, [], save=True, snap=cur, start=e.clock + 520 + 3.1 * i, extra=lfo)
+        rates.append(int.from_bytes(e.peek(cur, REC0 + 12, 4), "big") if plays_off(e, cur, 0) else -1)
+    dk = core_skips(e, cur) - k0
+    print(f"    tunlfo: the rate at 24 looks: {' '.join(f'{r:x}' for r in rates)}; core skips {dk}")
+    ck("smpoff tunlfo: the LFO moves the rate (4 or more values, both ends of its range reached) and it never leaves "
+       "0x02000000 .. 0x1fffffff: no block steps over 128 frames or more of the 248", len(set(rates)) >= 4 and
+       min(rates) == SMP_RATE_MIN and max(rates) == SMP_RATE_MAX, [hex(r) for r in sorted(set(rates))])
+    ck("smpoff tunlfo: the voice is skipped while the LFO moves its rate (all 8 voices a block, 500 or more in 74M)",
+       dk >= 500, dk)
+    st = {}
+    for mode in ("on", "off"):
+        off = lfo + (no_idle_skip(e, tl) if mode == "off" else [])
+        mid = e.run(f"smpo-tl-{mode}-run", 60, [], save=True, snap=tl, start=e.clock + 520, extra=off)
+        s = e.run(f"smpo-tl-{mode}", 2, [], save=True, snap=mid, start=e.clock + 580, extra=off + ["--break", f"{AUDIO_ISR:x}"])
+        st[mode] = audio_state(e, s)
+        st[mode]["k"] = core_skips(e, s) - k0
+        w = os.path.join(e.out, f"smpo-tl-{mode}.wav")
+        s = e.run(f"smpo-tl-wav-{mode}", 400, [], save=True, snap=tl, start=e.clock + 520, extra=off + ["--wav", w])
+        st[mode]["cut"] = cut_frame(e.log)
+        st[mode]["wav"], st[mode]["kw"] = (open(w, "rb").read() if os.path.exists(w) else b""), core_skips(e, s) - k0
+    a, b = st["on"], st["off"]
+    bad = [k for k in ("rec", "s", "mix") if a[k] != b[k]]
+    print(f"    tunlfo: block {a['blk']} / {b['blk']}; skips {a['k']} / {b['k']}; rate {a['rec'][12:16].hex()}; differ: {bad}")
+    ck("smpoff tunlfo: 440 or more blocks, the skip took 3000 or more voice-blocks in the one run and none in the "
+       "other, both stopped at the same audio block", a["blk"] == b["blk"] and a["blk"] - audio_state(e, tl)["blk"] >= 440 and
+       a["k"] >= 3000 and b["k"] == 0, (a["blk"], b["blk"], a["k"], b["k"]))
+    ck("smpoff tunlfo: the 8 player records, S and the mixer's ring (all 16 columns) byte for byte the same with the "
+       "skip on and off", not bad, bad)
+    a, b = a["wav"], b["wav"]
+    # the wav is the capture ring's last frames (the newest, up to the run's end), so a run whose last tick dtboot served
+    # before the cut holds the stream one frame later: both taken up to the same codec frame (cut_drops), then the
+    # same number of frames before it
+    wa, wb = (x[44:len(x) - 32 * d] for x, d in zip((a, b), cut_drops("smpoff tunlfo wav", [st[m]["cut"] for m in ("on", "off")])))
+    nf = min(len(wa), len(wb)) // 32
+    wa, wb = wa[len(wa) - 32 * nf:], wb[len(wb) - 32 * nf:]
+    dig = next((f for f in range(nf) if wa[32 * f:32 * f + 32] != wb[32 * f:32 * f + 32]), None)
+    print(f"    tunlfo wav: {len(a)} and {len(b)} bytes, {nf} frames; voice-blocks skipped: on {st['on']['kw']}, off "
+          f"{st['off']['kw']}; all 16 words first differing frame: {dig}")
+    ck("smpoff tunlfo wav: 2 s (several turns of the LFO) recorded with the skip on (20000 or more voice-blocks "
+       "skipped) and off (none)", len(a) > 100000 and len(a) == len(b) and st["on"]["kw"] >= 20000 and st["off"]["kw"] == 0,
+       (len(a), len(b), st["on"]["kw"], st["off"]["kw"]))
+    ck("smpoff tunlfo wav: all 16 words of every codec frame are byte-identical with the skip on and off",
+       len(a) == len(b) and nf > 20000 and dig is None, dig)
+    # the codec's words: 2 s from the mixed snapshot, both voices retrigged along the way
+    trigs = [(t, "press", k) for t in (20, 20.3, 90, 91.5, 180, 260, 260.1, 340) for k in ("BD", "SD")]
+    got = {}
+    for name, off in (("on", []), ("off", no_idle_skip(e, mx))):
+        w = os.path.join(e.out, f"smpo-{name}.wav")
+        s = e.run(f"smpo-wav-{name}", 400, trigs, save=True, snap=mx, start=e.clock + 640, extra=smp_pokes() + off + ["--wav", w])
+        got[name] = (open(w, "rb").read() if os.path.exists(w) else b"", core_skips(e, s) - k1)
+    a, b = got["on"][0], got["off"][0]
+    nf = (min(len(a), len(b)) - 44) // 32
+    loud = sum(1 for k in range(4096, len(a), 4099) if a[k] not in (0, 255))
+    per = [sum(a[44 + 32 * f + 2 * w:46 + 32 * f + 2 * w] != b[44 + 32 * f + 2 * w:46 + 32 * f + 2 * w] for f in range(nf))
+           for w in range(16)]
+    print(f"    wav: {len(a)} and {len(b)} bytes, {nf} frames; voice-blocks skipped: on {got['on'][1]}, off {got['off'][1]}; "
+          f"frames that differ, by word: {per}")
+    ck("smpoff wav: both runs recorded 2 s, not silence; the skip took over 20000 voice-blocks in 3000 blocks with it "
+       "on (7 voices a block less the trigs' blocks) and none with it off",
+       len(a) > 100000 and len(a) == len(b) and loud > 5 and got["on"][1] > 20000 and got["off"][1] == 0,
+       (len(a), len(b), loud, got["on"][1], got["off"][1]))
+    # The codec's words are not a timing-free compare, the voices' neither: the codec's transmit DMA (eDMA 54, an 8 KB
+    # modulo source) reads the mixer's ring while the interrupt writes the slot it is in, so a build or a skip that
+    # moves when a voice's column is written moves which frames get the new values. Seen with the parameter gates
+    # (2026-12-05): word 2, the one voice with sound, differed in 3803 frames, a few each turn of the
+    # ring, from the first block on, before any trig, with the parameter gates poked off too; the ring, the records
+    # and S at every 4th interrupt entry were the same. So the words are printed, and the ring itself is checked,
+    # timing-free (smpoff_ring).
+    smpoff_ring(e, mx, trigs)
+
+
+def smpoff_ring(e, mx, trigs, stops=16, step=0.5):
+    """smpoff wav's timing-free half: at the audio interrupt's entry every 4 blocks (step M; the ring holds the last 4
+    blocks' output), 64 blocks from the snapshot and 64 from the first trigs (the pads pressed in the window's first
+    stretch), the 8 player records, S and the mixer's ring (all 4 slots, columns 0..11) the same with the skip on
+    and off"""
+    def clock():
+        a = re.search(r"at clock (\d+)", e.log)
+        n = re.search(r"\n(\d+) instructions \(", e.log)
+        return (int(a.group(1)) + int(n.group(1))) / 1e6 if a and n else None
+
+    def to_isr(name, snap, length, events=(), start=None, extra=()):
+        x = e.run(name + "-lead", length, events, save=True, snap=snap, start=start, extra=extra)
+        s = e.run(name, 5, save=True, snap=x, extra=["--break", f"{AUDIO_ISR:x}"])
+        ck(f"{name}: stops at the audio interrupt", "BREAK at 0x%08x" % AUDIO_ISR in e.log, e.log[-200:])
+        return s, clock()
+
+    def cols(m):
+        return b"".join(m[o:o + 48] for o in range(0, len(m), 64))
+
+    t0 = min(t for t, _, _ in trigs)
+    bad, n, tried = [], 0, []
+    # the trig window's pads at up to three offsets: a pad's strike is taken in the OS's main loop, so the skip can
+    # move it to the next block (t_smpoff's cases; with the parameter gates SD's voice started a block apart, 32 frames, at +0)
+    for wname, lead, sh in (("start", 0.05, 0), ("trig", t0 - 0.2, 0), ("trig", t0 - 0.2, 0.15), ("trig", t0 - 0.2, 0.25)):
+        pair = [(0.05 + sh + t - t0, k, v) for t, k, v in trigs if t - t0 < 0.45]
+        cur = {m: to_isr(f"smpo-ring-{wname}-{m}-0", mx, lead, start=e.clock + 640,
+                         extra=smp_pokes() + (no_idle_skip(e, mx) if m == "off" else []))
+               for m in ("on", "off")}
+        for k in range(stops):
+            x, y = (audio_state(e, cur[m][0]) for m in ("on", "off"))
+            n += 1
+            if x["rec"] != y["rec"] or x["s"] != y["s"] or cols(x["mix"]) != cols(y["mix"]) or x["blk"] != y["blk"]:
+                bad.append((wname, k, x["blk"], y["blk"]))
+            if k + 1 < stops:
+                ev = pair if wname == "trig" and k == 0 else ()
+                cur = {m: to_isr(f"smpo-ring-{wname}-{m}-{k + 1}", cur[m][0], step, ev, start=cur[m][1])
+                       for m in ("on", "off")}
+        if wname == "trig":
+            tried.append((sh, [b for b in bad if b[0] == "trig"]))
+            bad = [b for b in bad if b[0] != "trig"]
+    npass = sum(1 for _, d in tried if not d)
+    print(f"    wav ring: {n} interrupt entries compared ({stops} a window, every 4 blocks); the trig window the same at "
+          f"{npass} of {len(tried)} offsets (M, entries that differ: {[(sh, len(d)) for sh, d in tried]}); the start "
+          f"window differs at: {bad[:6]}")
+    ck("smpoff wav: at every 4th audio interrupt entry, 64 blocks from the snapshot and 64 from the first trigs (at one "
+       "or more of 3 offsets), the 8 player records, S and the mixer's ring (all 4 slots, columns 0..11) the same with "
+       "the skip on and off", n == 4 * stops and not bad and npass >= 1, (bad[:6], [(sh, d[:3]) for sh, d in tried]))
 
 
 def t_smpwav(e):
-    """The idle skip changes no audio: a pattern playing in the snapshot (BD and SD with a filled slot, CH with the slot
-    OFF; the other voices idle), then 2 s with nothing pressed, recorded with --wav (every DAC word of the codec's
-    frames), once with the skip on and once with it off (ext_idle + 9 poked): words 0..13 of every frame are byte for
-    byte the same (14 / 15 are printed only, see below), they are not silence, and the skip took voice-blocks in the first run and none in the second."""
-    try:
-        sym("ext_idle")
-    except KeyError:
-        ck("smpwav: the build has the idle skip (ext_idle)", False, "no ext_idle")
+    """The idle skip (core-ar2's) changes no audio: a pattern playing in the snapshot (BD and SD with a filled slot, CH
+    with the slot OFF; the other voices idle), then 2 s with nothing pressed, recorded with --wav (every DAC word of the
+    codec's frames), once with the skip as booted and once with it off (core_sample_skip_want poked to 0): words 0..13
+    of every frame are byte for byte the same (14 / 15, the analog return, are printed; skips null checks all 16 on its
+    projects), they are not silence, and the skip took voice-blocks in the first run and none in the second."""
+    if not has_core_skip(e, "smpwav"):
         return
     ev = smpl_two("BD", "SD")
     t = 500
@@ -2129,147 +2858,44 @@ def t_smpwav(e):
     t += 500
     s0 = e.run("smpw-pre", t, ev, save=True, extra=smp_pokes())
     st = e.clock + t
-    n0 = idle_line(e, s0)[3]
+    n0 = core_skips(e, s0)
     got = {}
-    for name, off in (("on", []), ("off", idle_off())):
+    for name, off in (("on", []), ("off", no_idle_skip(e, s0))):
         w = os.path.join(e.out, f"smpw-{name}.wav")
         s = e.run(f"smpw-{name}", 400, [], save=True, snap=s0, start=st, extra=smp_pokes() + off + ["--wav", w])
-        got[name] = (open(w, "rb").read() if os.path.exists(w) else b"", idle_line(e, s)[3] - n0)
+        got[name] = (open(w, "rb").read() if os.path.exists(w) else b"", core_skips(e, s) - n0, cut_frame(e.log))
     a, b = got["on"][0], got["off"][0]
     loud = sum(1 for k in range(4096, len(a), 4099) if a[k] not in (0, 255))
     print(f"    {len(a)} and {len(b)} bytes; voice-blocks skipped: on {got['on'][1]}, off {got['off'][1]}; bytes not 0 / ff in a sample of the recording: {loud}")
     ck("smpwav: both runs recorded 2 s, not silence", len(a) > 100000 and len(a) == len(b) and loud > 20, (len(a), len(b), loud))
     ck("smpwav: the skip took voice-blocks with it on (over 10000 in 3000 blocks) and none with it off",
        got["on"][1] > 10000 and got["off"][1] == 0, (got["on"][1], got["off"][1]))
-    # 16 words a frame, 16 bits each. Words 14 / 15 carry the analog return: rytm-emu renders the codec's input from the
-    # control frame as the SRAM holds it at that instant (src/bus.rs), so an interrupt that ends earlier moves them by a
-    # few last bits (printed, not checked); the 14 others must be identical.
-    nf = (min(len(a), len(b)) - 44) // 32
-    w16s = lambda x, f, c: int.from_bytes(x[44 + 32 * f + 2 * c:46 + 32 * f + 2 * c], "little", signed=True)   # noqa: E731
-    dig = next((f for f in range(nf) if a[44 + 32 * f:72 + 32 * f] != b[44 + 32 * f:72 + 32 * f]), None)
-    ana = max((abs(w16s(a, f, c) - w16s(b, f, c)) for f in range(nf) for c in (14, 15)), default=0)
+    # the wav is the capture ring's last frames (the newest, up to the run's end): both taken up to the same codec
+    # frame (cut_drops), then the same number of frames before it, as smpoff tunlfo
+    wa, wb = (x[44:len(x) - 32 * d] for x, d in zip((a, b), cut_drops("smpwav", [got[m][2] for m in ("on", "off")])))
+    nf = min(len(wa), len(wb)) // 32
+    wa, wb = wa[len(wa) - 32 * nf:], wb[len(wb) - 32 * nf:]
+    w16s = lambda x, f, c: int.from_bytes(x[32 * f + 2 * c:32 * f + 2 * c + 2], "little", signed=True)   # noqa: E731
+    dig = next((f for f in range(nf) if wa[32 * f:32 * f + 28] != wb[32 * f:32 * f + 28]), None)
+    ana = max((abs(w16s(wa, f, c) - w16s(wb, f, c)) for f in range(nf) for c in (14, 15)), default=0)
     print(f"    {nf} frames; words 0..13 first differing frame: {dig}; words 14 / 15 largest difference: {ana}")
     ck("smpwav: words 0..13 of every frame are byte-identical (the voices, the sends, the digital mix)",
        len(a) == len(b) and nf > 20000 and dig is None, dig)
 
 
-def t_smpaudit(e):
-    """The audit build (build param idleaudit=1; US_AUDIT=<its tag>, or the tag under test when it is one): nothing is
-    skipped; every block the idle skip would have taken runs stock's loops and the firmware compares the result with
-    what the skip would have left (S zero, the gain, the resampler's fraction / advance / position, the filter state).
-    Over each case: audited voice-blocks above a floor, not one failed check. The cases: every slot OFF with a
-    pattern playing; samples on four tracks; TUN at both ends and LOP; a slot locked on one trig of a track whose slot
-    is OFF; the slot turned to OFF while a loop rings; the machine changed while it rings; RELOAD KIT while it rings;
-    mute and unmute while playing; STOP / PLAY; a pattern on another kit; a voice back from a Sidecar machine
-    (PLAITS) to its stock machine, then a sample trigged on it."""
-    global OBJ
-    tag, own = os.environ.get("US_AUDIT"), OBJ
-    if tag:
-        e = Emu(tag)   # (sym() reads the audit build's objects from here on; put back at the end)
-    try:
-        try:
-            sym("ext_aud_n")
-        except KeyError:
-            # (review: a suites run without an audit build passed here without a single check)
-            ck("smpaudit: an audit build to run on (build one with --param 0021-ext:idleaudit=1 and set US_AUDIT=<its tag>)",
-               False, f"{tag or e.tag} has no ext_aud_n")
-            return
-        base = aud(e, e.snap)
-
-        def pattern(t, tracks=range(12)):
-            ev = [(t, "press", "RECORD")]
-            t += 40
-            for i in tracks:
-                ev.append((t, "press", PADS12[i]))
-                t += 40
-                for n in sorted({1 + (i % 4), 5 + (i % 3), 9, 13 - (i % 2) * 2}):
-                    ev.append((t, "press", f"T{n}"))
-                    t += 30
-                t += 20
-            return ev + [(t, "press", "RECORD")], t + 40
-
-        def smpl(t, i, lop=False, tun=0, steps=12):
-            """track i's SMPL page: LOP first, TUN, then the slot (SMPL_LOOP's order)"""
-            ev = [(t, "press", PADS12[i]), (t + 95, "press", "SMPL")]
-            t += 115
-            if lop:
-                ev.append((t, "turn", ("6:+8", 4, 8)))
-                t += 70
-            if tun:
-                ev.append((t, "turn", (f"0:{'+' if tun > 0 else '-'}8", abs(tun), 6)))
-                t += 10 + 6 * abs(tun)
-            if steps:
-                ev.append((t, "turn", ("3:+8", steps, 6)))
-                t += 10 + 6 * steps
-            return ev, t + 20
-
-        def case(nm, ev, length, floor, pk=True):
-            s = e.run(f"smpa-{nm}", length, ev, save=True, extra=smp_pokes() if pk else [])
-            n, bn, bits = aud(e, s)
-            act = [e.peek(s, REC0 + 92 * v + 40, 1)[0] for v in range(8)]
-            print(f"    {nm}: audited voice-blocks {n - base[0]} of {int(length * 7.5) * 8}, failed checks {bn - base[1]} "
-                  f"(bits {bits:#x}); +40 at the end {act}")
-            ck(f"smpaudit {nm}: at least {floor} voice-blocks audited", n - base[0] >= floor, n - base[0])
-            ck(f"smpaudit {nm}: not one block where stock's result differs from the skip's", bn == base[1] and bits == base[2],
-               (bn - base[1], hex(bits)))
-
-        ck("smpaudit: the base ran audited blocks since boot, none failed", base[0] > 10000 and base[1] == 0, base)
-        pat, t = pattern(20)
-        case("off", pat + [(t, "press", "PLAY")], t + 800, 30000, pk=False)
-        ev, t = pattern(20)
-        for i in (0, 1, 4, 10):
-            x, t = smpl(t, i)
-            ev += x
-        case("smp", ev + [(t, "press", "PLAY")], t + 800, 20000)
-        ev, t = pattern(20)
-        for i, (lop, tun) in ((0, (False, 9)), (1, (False, -14)), (4, (True, 3)), (10, (False, -9)), (7, (True, 14))):
-            x, t = smpl(t, i, lop, tun)
-            ev += x
-        case("tun", ev + [(t, "press", "PLAY")], t + 800, 15000)
-        # BD's slot OFF; GRID REC, T1 placed, T5 held with the SMPL knob turned (the slot's lock on that trig), PLAY
-        ev = [(20, "press", "BD"), (115, "press", "SMPL"), (160, "press", "RECORD"), (200, "press", "T1"), (240, "press", "T9"),
-              (300, "press", "T5:120"), (320, "turn", ("3:+8", 12, 6)), (460, "press", "RECORD"), (520, "press", "PLAY")]
-        case("lock", ev, 520 + 800, 30000)
-        x, t = smpl(20, 0, lop=True)
-        ring = x + [(t, "press", "BD")]
-        case("slotoff", ring + [(t + 200, "turn", ("3:-8", 16, 6))], t + 700, 15000)
-        walk, tw = walk_list(t + 300, UI["downs"]["plaits"])
-        case("machine", ring + [(t + 200, "press", "SRC")] + walk, tw + 400, 10000)
-        km, tk = kit_menu(t + 200, 0)
-        case("reload", ring + km + [(tk + 100, "press", "YES")], tk + 500, 10000)
-        ev, t2 = pattern(20, (0, 1, 4))
-        for i in (0, 1):
-            x, t2 = smpl(t2, i, lop=(i == 1))
-            ev += x
-        ev += [(t2, "press", "PLAY")]
-        mute = [(t2 + 200, "press", "MUTE:12"), (t2 + 202, "press", "BD:4"), (t2 + 400, "press", "MUTE:12"), (t2 + 402, "press", "SD:4"),
-                (t2 + 600, "press", "MUTE:12"), (t2 + 602, "press", "BD:4"), (t2 + 603, "press", "SD:4")]
-        case("mute", ev + mute, t2 + 900, 15000)
-        case("stopstart", ev + [(t2 + 200, "press", "STOP"), (t2 + 300, "press", "PLAY"), (t2 + 500, "press", "STOP"),
-                                (t2 + 560, "press", "PLAY")], t2 + 900, 15000)
-        case("kit", ev + [(t2 + 300, "press", "BANK_A:200M"), (t2 + 350, "press", "T2")], t2 + 900, 15000)
-        walk, tw = walk_list(40, UI["downs"]["plaits"])            # BD (the slot OFF) to PLAITS and trigged: a Sidecar voice
-        back, tb = walk_list(tw + 150, UI["downs"]["plaits"])      # back up the list to its stock machine
-        back = [(a, k, "UP" if v == "DOWN" else v) for a, k, v in back]
-        x, t3 = smpl(tb + 50, 0)                                    # then the slot filled and a trig
-        case("unplaits", walk + [(tw + 50, "press", "BD")] + back + x + [(t3, "press", "BD")], t3 + 300, 8000)
-    finally:
-        OBJ = own
-
-
-
-TESTS = {"smplpage_u1": t_smplpage_u1, "base": t_base,"exciter": t_exciter, "variants": t_variants, "takeover": t_takeover, "enum": t_enum, "enum36": t_enum36, "old16": t_old16,
-         "names": t_names, "labels": t_labels, "unused": t_unused, "dspmod": t_dspmod, "junopat": t_junopat, "writeback": t_writeback, "texts": t_texts,
+TESTS = {"isrtag": t_isrtag, "smplpage_u1": t_smplpage_u1, "heldp2": t_heldp2, "heldcore": t_heldcore, "base": t_base,"exciter": t_exciter, "variants": t_variants, "takeover": t_takeover, "enum": t_enum, "enum36": t_enum36, "old16": t_old16,
+         "names": t_names, "labels": t_labels, "unused": t_unused, "dspmod": t_dspmod, "junopat": t_junopat, "writeback": t_writeback, "texts": t_texts, "pvtcore": t_pvtcore,
          "page2": t_page2, "poweroff": t_poweroff, "stock": t_stock, "strict": t_strict, "menu": t_menu,
          "choose": t_choose, "assign": t_assign, "stale": t_stale, "sound": t_sound, "load": t_load, "window": t_window,
-         "tag": t_tag, "tagpool": t_tagpool, "taglock": t_taglock, "tagname": t_tagname, "untagged": t_untagged,
+         "tag": t_tag, "taglive": t_taglive, "tagseq": t_tagseq, "tagpool": t_tagpool, "taglock": t_taglock, "tagname": t_tagname, "untagged": t_untagged,
          "tagkeep": t_tagkeep, "install": t_install, "tag14": t_tag14, "tagpower": t_tagpower,
          "assigntrig": t_assigntrig, "choosetrig": t_choosetrig, "tagkit1": t_tagkit1, "assigngen": t_assigngen,
          "freshtrig": t_freshtrig, "smplayer": t_smplayer, "installfail": t_installfail, "shortpart": t_shortpart, "kitguard": t_kitguard,
          "smpvoices": t_smpvoices, "smpnoise": t_smpnoise, "smpswitch": t_smpswitch, "smpseq": t_smpseq, "smplong": t_smplong,
          "smpcpu": t_smpcpu, "smpref": t_smpref,
-         "smpshared": t_smpshared, "smpall": t_smpall, "mixgate": t_mixgate, "smpidle": t_smpidle, "smpstate": t_smpstate,
-         "smpwav": t_smpwav, "smpaudit": t_smpaudit}
+         "smpshared": t_smpshared, "smpall": t_smpall, "smpcore": t_smpcore,
+         "smpskip": t_smpskip, "smpidle": t_smpidle, "smpstate": t_smpstate,
+         "smpwav": t_smpwav, "smpoff": t_smpoff}
 
 
 def main():

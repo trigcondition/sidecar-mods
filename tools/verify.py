@@ -52,6 +52,54 @@ def diff_regions(a: bytes, b: bytes, base: int):
     return spans
 
 
+def check_block(elek, patched, stock_len, base, lock):
+    """The block elekloader appends after stock's end: core's .boot within 16 B of it (zeros between), the run image
+    at .boot's end rounded up to 16 (elekloader's run_load; core 0.1's .boot ends on 16, zeros between), then either
+    under 16 B of padding or, with a core that keeps mod storage (0.2+), the link's lockfile trailer (elekloader
+    store.trailer: 8 bytes of tag, a 4-byte length, the lockfile's JSON), which must be `lock`, the link's own
+    `store`. Returns (ok, lines)."""
+    lay = elek["layout"]
+    end = base + stock_len
+    boot_lo, boot_hi = lay["boot"]
+    run_lo = lay["run_load"]
+    run_len = lay["ddr"][1] - lay["ddr"][0]
+    run_end = run_lo + run_len
+    out = []
+    tail = bytes(patched[run_end - base:]) if base + len(patched) >= run_end else b""
+    trailer_ok = True
+    if len(tail) >= 16 and tail[12:13] == b"{":
+        n = int.from_bytes(tail[8:12], "big")
+        try:
+            got = json.loads(tail[12:].decode("ascii"))
+        except (UnicodeDecodeError, ValueError):
+            got = None
+        trailer_ok = lock is not None and len(tail) == 12 + n and got == lock
+        out.append(f"ok   the lockfile trailer ({len(tail)} B, layout {lock.get('id')}) follows the run image"
+                   if trailer_ok else f"FAIL {len(tail)} B after the run image are not this link's lockfile trailer")
+        tail = b""
+    tail_ok = (boot_lo >= end and boot_lo - end < 16 and run_lo == (boot_hi + 15) // 16 * 16
+               and base + len(patched) >= run_end and trailer_ok and len(tail) < 16
+               and not any(patched[stock_len:boot_lo - base])
+               and not any(patched[boot_hi - base:run_lo - base]))
+    area_ok = elek["area"][0] <= lay["ddr"][0] and lay["bss"][1] <= elek["area"][1]
+    if tail_ok and area_ok:
+        out.append(f"ok   elekloader block appended at 0x{boot_lo:08x}: .boot {boot_hi - boot_lo} B, "
+                   f"run image {run_len} B -> 0x{lay['ddr'][0]:08x}..0x{lay['bss'][1]:08x} "
+                   f"(.bss to the end), {lay['ddr_spare']} B of the area spare")
+    else:
+        out.append(f"FAIL elekloader block: tail {tail_ok}, inside its area {area_ok} ({lay})")
+    return tail_ok and area_ok, out
+
+
+def buffer_area(elek):
+    """What the bundle's DDR buffers must keep off: elekloader's whole area with core 0.1; with core 0.21 or newer
+    (its area holds the bundle's reserved region too; build.py records core_region) or a TEST-ONLY core only the
+    linked span (.run to .bss end)."""
+    if elek.get("core_region") or elek.get("test_core"):
+        return elek["layout"]["ddr"][0], elek["layout"]["bss"][1]
+    return tuple(elek["area"])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tag", default=None, help="defaults to the most recent build")
@@ -94,23 +142,22 @@ def main():
         # plus the block elekloader appends (core's .boot, then the run image it copies to
         # the area at boot); everything below stock's end is checked as before
         lay = elek["layout"]
-        end = base + len(stock)
         boot_lo, boot_hi = lay["boot"]
-        run_lo = lay["run_load"]
-        run_len = lay["ddr"][1] - lay["ddr"][0]
-        tail_ok = (boot_lo >= end and boot_lo - end < 16 and run_lo == boot_hi
-                   and base + len(patched) >= run_lo + run_len
-                   and base + len(patched) - (run_lo + run_len) < 16
-                   and not any(patched[len(stock):boot_lo - base]))
-        area_ok = elek["area"][0] <= lay["ddr"][0] and lay["bss"][1] <= elek["area"][1]
-        if tail_ok and area_ok:
-            print(f"ok   elekloader block appended at 0x{boot_lo:08x}: .boot {boot_hi - boot_lo} B, "
-                  f"run image {run_len} B -> 0x{lay['ddr'][0]:08x}..0x{lay['bss'][1]:08x} "
-                  f"(.bss to the end), {lay['ddr_spare']} B of the area spare")
-        else:
-            print(f"FAIL elekloader block: tail {tail_ok}, inside its area {area_ok} ({lay})")
-            ok = False
+        lock = json.loads(BUILD.joinpath(manifest["syx"] + ".json").read_text()).get("store")
+        good, lines = check_block(elek, patched, len(stock), base, lock)
+        print("\n".join(lines))
+        ok = good and ok
         ok = check_buffers(manifest, elek) and ok
+        # no [[buffer]] claim in the build: then nothing of ours may sit in the old reserved block either
+        if not elek.get("buffers"):
+            pool = ostarget.load(ostarget.info()["os"]).get("pool", {}).get("sidecar_buffers")
+            stray = region_symbols(elek, pool["start"], pool["end"]) if pool else []
+            if stray:
+                print(f"FAIL {len(stray)} symbol(s) in the old DDR block 0x{pool['start']:08x}..0x{pool['end']:08x} with no "
+                      f"buffer claim: {', '.join(stray[:4])}")
+                ok = False
+            elif pool:
+                print(f"ok   nothing of ours in 0x{pool['start']:08x}..0x{pool['end']:08x} (the buffers are .bss)")
         boot_site = ostarget.addr(0x400008c0)        # the OS entry's jsr to the VBR setup (1.73 and 1.74 alike)
         site = boot_site - base
         want = b"\x4e\xb9" + boot_lo.to_bytes(4, "big")
@@ -193,6 +240,13 @@ def main():
     for q in reg.get("patch", []):
         if made(q):
             claimed.append((q["addr"], q["size"], f"patch/{q['owner']}"))
+    if elek and (elek.get("core_sites") or elek.get("test_core")):
+        # core 0.2 or newer patches the OS at its own sites (core 0.1 only at the boot site, checked above): each is
+        # claimed by the core's elemod as built into this image
+        ce = json.loads((BUILD / "elek" / args.tag / "core" / elek["core_elemod"]).read_text())
+        why = " (test only)" if elek.get("test_core") else ""
+        for c in ce["sites"]:
+            claimed.append((int(c["addr"], 16), c["len"], f"core {ce['version']}{why}"))
 
     spans = diff_regions(stock, prefix, base)
     print(f"     {len(spans)} differing region(s):")
@@ -397,11 +451,17 @@ def main():
     return 0 if ok else 1
 
 
-def check_buffers(manifest, elek):
+def region_symbols(elek, lo, hi):
+    """The build's own symbols (rytm-...) that lie in [lo, hi): with the buffers plain .bss, nothing of ours is in the
+    old reserved DDR block (the registry pool sidecar_buffers) any more."""
+    return sorted(k for k, v in elek.get("symbols", {}).items() if k.startswith("rytm-") and lo <= v < hi)
+
+
+def check_buffers(manifest, elek, reg=None):
     """The mods' DDR buffers (manifest elek.buffers, registry [[buffer]]): each wholly inside a region the bundle
     declares (elek.regions, which elekloader checks against every other mod's) and outside elekloader's area, none
     overlapping another, and exactly the registry's active claims of the build's mods."""
-    reg = layout.load(ROOT / "registry" / "allocations.toml")
+    reg = reg or layout.load(ROOT / "registry" / "allocations.toml")
     enabled, params = set(manifest.get("enabled", [])), manifest.get("params", {})
     want = sorted((c["owner"], c["name"], c["addr"], c["addr"] + c["size"]) for c in reg.get("buffer", [])
                   if c["owner"] in enabled and not layout.gated_out(c.get("gate"), params.get(c["owner"], {}), c["owner"]))
@@ -411,10 +471,20 @@ def check_buffers(manifest, elek):
     if want != got:
         print(f"FAIL buffers: the manifest's {got} are not the registry's {want}")
         good = False
+    area = buffer_area(elek)
+    if elek.get("test_core"):
+        print(f"note TEST-ONLY core {elek.get('core_version')}: the buffers are checked against the linked span "
+              f"0x{area[0]:08x}..0x{area[1]:08x}, not the whole area")
+    if elek.get("core_region") or elek.get("test_core"):
+        # the area holds the region too: the whole region, not only the buffers in it, keeps off the linked RAM
+        for a, b in regions:
+            if a < area[1] and area[0] < b:
+                print(f"FAIL region 0x{a:08x}..0x{b:08x} overlaps the linked RAM 0x{area[0]:08x}..0x{area[1]:08x}")
+                good = False
     for i, (own, nm, lo, hi) in enumerate(got):
         bad = []
-        if lo < elek["area"][1] and elek["area"][0] < hi:
-            bad.append(f"overlaps elekloader's area 0x{elek['area'][0]:08x}..0x{elek['area'][1]:08x}")
+        if lo < area[1] and area[0] < hi:
+            bad.append(f"overlaps elekloader's area 0x{area[0]:08x}..0x{area[1]:08x}")
         if not any(a <= lo and hi <= b for a, b in regions):
             bad.append("not inside a region the bundle declares")
         bad += [f"overlaps {o2}'s {n2}" for o2, n2, l2, h2 in got[i + 1:] if lo < h2 and l2 < hi]

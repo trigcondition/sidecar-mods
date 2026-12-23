@@ -17,6 +17,8 @@ over every file. It refuses (exit status 1, nothing written) when:
 - a TOOLCHAIN.txt does not name its OS, or says "(uncommitted changes)";
 - the two TOOLCHAIN.txt do not name the same sidecar-mods commit, or it is not the checkout's `git rev-parse HEAD`
   (override with --expect-commit);
+- a bundle .elemod is not JSON, or release_check.dev_only_problems flags it (a dev-only mod, 0031-remote-keys, in its
+  build, description or sites, or the dev marker rkdev in its version or its file name): a dev build is never released;
 - a folder does not hold exactly the expected set (the core and the bundle .elemod, the core's and the builder's
   source archive, LICENSE, NOTICE, TOOLCHAIN.txt, SHA256SUMS), or the combined set is not the eleven files plus SHA256SUMS;
 - the output folder exists and is not empty.
@@ -25,15 +27,21 @@ over every file. It refuses (exit status 1, nothing written) when:
 """
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 SHARED = ("LICENSE", "NOTICE")
 BUILDER = re.compile(r"^elekloader-[0-9a-f]{7}-src\.tar\.gz$")
-ALLOWED = re.compile(r"^(.+\.elemod|.+\.tar\.gz|LICENSE|NOTICE|TOOLCHAIN(-os[0-9.]+)?\.txt|SHA256SUMS)$")
+# the storage lockfile the bundle was linked with (build.LOCKFILE's name): a set whose bundle keeps mod storage carries
+# it, so anyone who links the two elemods themselves gets the layout our build has (elekloader.patch --lockfile)
+LOCK = "analog-rytm-mk2.lock.json"
+ALLOWED = re.compile(r"^(.+\.elemod|.+\.tar\.gz|LICENSE|NOTICE|TOOLCHAIN(-os[0-9.]+)?\.txt|SHA256SUMS|"
+                     + re.escape(LOCK) + r")$")
 
 
 CORE_ELEMOD = re.compile(r"^core-.+\.elemod$")
@@ -45,6 +53,29 @@ BUILT_FROM = re.compile(r"built from sidecar-mods ([0-9a-f]{40})\b")
 
 class Refused(Exception):
     pass
+
+
+def check_not_dev(d, names, os_name):
+    """A bundle that carries a dev-only mod is no release: the same rule release_check applies to a release."""
+    import release_check            # imported here: it reads the tree's OS at import, which a folder test does not need
+    for n in names:
+        if not BUNDLE_ELEMOD.match(n):
+            continue
+        try:
+            with open(os.path.join(d, n), encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except (OSError, ValueError):
+            raise Refused(f"{d}/{n}: not a readable elemod (JSON)")
+        bad = release_check.dev_only_problems(doc, None, claims_of(os_name), names=[n])
+        if bad:
+            raise Refused(f"{d}/{n} is a dev build, not a release: " + "; ".join(bad[:4]))
+
+
+def claims_of(os_name):
+    """The dev-only mods' registry claims for the OS: the port's registry when the tree has made one."""
+    import release_check
+    port = release_check.ROOT / "build" / "os" / os_name
+    return release_check.dev_only_claims(port if (port / "registry" / "allocations.toml").exists() else release_check.ROOT)
 
 
 def sha256(path):
@@ -87,11 +118,16 @@ def read_folder(d):
     return files
 
 
-def check_set(d, names):
-    """Exactly: one core .elemod, one bundle .elemod, one core source archive, one builder archive, and the four fixed."""
+def check_set(d, names, lock=False):
+    """Exactly: one core .elemod, one bundle .elemod, one core source archive, one builder archive, and the four fixed;
+    with `lock` also the storage lockfile (LOCK), which no other set may hold."""
     want = {"core elemod": CORE_ELEMOD, "bundle elemod": BUNDLE_ELEMOD, "core source archive": CORE_SRC,
             "builder source archive": BUILDER}
     left = [n for n in names if n not in FIXED]
+    if lock:
+        if LOCK not in left:
+            raise Refused(f"{d}: no {LOCK} (the storage lockfile the bundle was linked with)")
+        left.remove(LOCK)
     for what, rx in want.items():
         hit = [n for n in left if rx.match(n)]
         if len(hit) != 1:
@@ -130,10 +166,10 @@ def check_toolchain(d, os_name):
         raise Refused(f"{d}/TOOLCHAIN.txt: built from uncommitted changes")
 
 
-def check_folder(d, files, os_name):
-    """One OS folder: exactly its set, its TOOLCHAIN.txt naming the OS and the checkout's commit, built from a clean
-    tree. Returns the commit its TOOLCHAIN.txt names."""
-    check_set(d, sorted(files) + ["SHA256SUMS"])
+def check_folder(d, files, os_name, lock=False):
+    """One OS folder: exactly its set (with `lock`, the storage lockfile too), its TOOLCHAIN.txt naming the OS and the
+    checkout's commit, built from a clean tree. Returns the commit its TOOLCHAIN.txt names."""
+    check_set(d, sorted(files) + ["SHA256SUMS"], lock)
     check_toolchain(d, os_name)
     return toolchain_commit(d)
 
@@ -154,16 +190,24 @@ def write_out(plan, out):
 
 
 def combine_one(a, out, os_a, expect_commit=None):
-    """A release that builds one OS: its folder's files, one TOOLCHAIN.txt, one new SHA256SUMS."""
+    """A release that builds one OS: its folder's files (the storage lockfile among them), one TOOLCHAIN.txt, one new
+    SHA256SUMS."""
     fa = read_folder(a)
-    ca = check_folder(a, fa, os_a)
+    ca = check_folder(a, fa, os_a, lock=True)
+    try:
+        with open(os.path.join(a, LOCK), encoding="utf-8") as fh:
+            if not isinstance(json.load(fh).get("fields"), list):
+                raise ValueError
+    except (OSError, ValueError, AttributeError):
+        raise Refused(f"{a}/{LOCK}: not a storage lockfile (JSON with fields)")
+    check_not_dev(a, fa, os_a)
     expect = expect_commit or head_commit()
     if ca != expect:
         raise Refused(f"the folder was built from sidecar-mods {ca[:10]}, the checkout is at {expect[:10]}")
     check_out(out)
     plan = {n: os.path.join(a, n) for n in fa}
-    if len(plan) != 7:
-        raise Refused(f"the asset set would hold {len(plan)} files besides SHA256SUMS, not 7: {sorted(plan)}")
+    if len(plan) != 8:
+        raise Refused(f"the asset set would hold {len(plan)} files besides SHA256SUMS, not 8: {sorted(plan)}")
     return write_out(plan, out)
 
 
@@ -171,6 +215,8 @@ def combine(a, b, out, os_a, os_b, expect_commit=None):
     fa, fb = read_folder(a), read_folder(b)
     ca = check_folder(a, fa, os_a)
     cb = check_folder(b, fb, os_b)
+    check_not_dev(a, fa, os_a)
+    check_not_dev(b, fb, os_b)
     if ca != cb:
         raise Refused(f"the two folders were built from different sidecar-mods commits ({ca[:10]} vs {cb[:10]})")
     expect = expect_commit or head_commit()
@@ -204,6 +250,14 @@ def main(argv=None):
     if len(args.paths) not in (2, 3):
         ap.error("give one OS folder and the output folder, or two OS folders and the output folder")
     try:
+        for folder in args.paths[:-1]:     # build.py's TEST-ONLY core (the core-ar2 port) is never released
+            for p in sorted(Path(folder).glob("*.elemod")):
+                try:
+                    d = json.loads(p.read_bytes())
+                except ValueError:
+                    d = {}
+                if isinstance(d, dict) and "TEST ONLY" in str(d.get("title", "")) + str(d.get("description", "")):
+                    raise Refused(f"{p} is a test-only core: never released")
         if len(args.paths) == 2:
             sums = combine_one(args.paths[0], args.paths[1], args.os_a, args.expect_commit)
         else:

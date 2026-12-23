@@ -1,0 +1,64 @@
+Sidecar patch on elekloader's core-ar2 0.23 (a3b106f), the core trim, second trim: the sample-layer skip also takes a
+slot that plays the OFF sample. Drop this file (and its entry in re/os/1.74.toml core_patches) to take it out.
+
+core's sample skip (sample.s, SKIPS.md "The sample-layer skip") leaves out the resampler, the filter and the output
+stage for a slot that is not playing (+0x28 0) and has a zero filter history. A trig on a track whose sample slot is
+OFF starts sample table entry 0 (0x41329e70: 248 frames of zero), and with LOP on that slot plays for good: stock
+then runs all three loops over zeros every block, about 7.5 us a block a slot (cycle model). The Sidecar's own skip
+in 0.5.3 took such a slot (its candidate rule: nothing plays, or the slot's data pointer +0 is entry 0's); core's did
+not, which was two thirds of the busy test project's cost over 0.5.3.
+
+The patch adds that rule to h1: a playing slot is a candidate when its +0 equals entry 0's data pointer, read live.
+Everything else is as before: the zero filter history, the MAC mode, and h1's trig test, which leaves out the block
+before a start and the block of it. Those are the only blocks where stock's gain rule differs for a playing slot
+(0x4011ce88: the level is 0 while the slot's bit is set in 0x8000586c), so h2's gain word is stock's for a playing
+slot too, with no change there. The slot's start, loop and end are set up outside the two sites (the fetch is started
+in the slot before's pass of the same block, from the new sample) and run as before. Exact: tools/emu/us_emu.py
+smpoff (the records, S and the mixer's ring with the skip on and off; the codec's words) and skips_emu.py null.
+
+diff --git a/mods/core-ar2/sample.s b/mods/core-ar2/sample.s
+--- a/mods/core-ar2/sample.s
++++ b/mods/core-ar2/sample.s
+@@ -1,6 +1,7 @@
+ | SPDX-License-Identifier: GPL-2.0-or-later
+ | Copyright (C) 2026 irpina, Iced-Cream and the elekloader contributors.
+ | Part of elekloader, https://github.com/elekloader/elekloader (see NOTICE).
++| modified by trigcondition, 2026-12-04: the sample-layer skip also takes a slot that plays the OFF sample
+ | core-ar2 0.16: the sample-layer skip (SKIPS.md,
+ | "The sample-layer skip (0.16)"). Every address is OS 1.74's.
+ |
+@@ -39,6 +40,18 @@
+ | its output in that block is zeros (a hard cut, no fade). Not bit-exact:
+ | it changes the sound, as the mod that sets it means to.
+ 
++| Sidecar (the core trim, round 2): a slot that plays the OFF sample is taken
++| too. A trig on a track whose sample slot is OFF starts sample table entry 0
++| (0x41329e70: its data pointer goes to the slot's +0), 248 frames of zero,
++| and with LOP on it plays for good: its fetch is zeros like the zero
++| buffer's, so with a zero filter history every step gives 0 as well. h1's
++| trig test already leaves out the block before a start and the block of
++| it, the only blocks where stock's gain rule differs for a playing slot
++| (0x4011ce88: the level is 0 while the slot's bit is set in MASK_NOW), so
++| h2's gain word is stock's for it as it is. The slot's start, its loop and
++| its end are set up outside the two sites and run as before.
++
++        .equ    OFF_DATA, 0x41329e70    | sample table entry 0 (OFF): its data pointer
+         .equ    MASK_NOW, 0x8000586c    | this block's trig bits, by slot
+         .equ    MASK_LAST, 0x80005868   | last block's (the setup acts on these)
+         .equ    OWNERS, 0x40291138      | + slot: the owner track
+@@ -62,9 +75,12 @@
+         beq.w   9f
+         tst.l   core_voice_skip_hold
+         bne.w   9f
+-        tst.b   0x28(%a3)               | playing: its fetch is the sample's
+-        bne.w   9f
+-        move.l  0x58+4(%sp),%d1         | the slot
++        tst.b   0x28(%a3)               | playing: its fetch is the sample's,
++        beq.s   1f
++        move.l  (%a3),%d1               | which is 0 too for the OFF sample
++        cmp.l   OFF_DATA,%d1            | (Sidecar: see the head of this file)
++        bne.w   9f
++1:      move.l  0x58+4(%sp),%d1         | the slot
+         move.l  MASK_NOW,%d2
+         or.l    MASK_LAST,%d2
+         btst    %d1,%d2                 | a trig on it this block or the last

@@ -32,8 +32,9 @@
  * leaving it re-sends the firmware's own cached slot colours (0x42fb6f49 +
  * 4 x logical LED; pads are logical 16..27) and last-sent selectors (0x41920534),
  * so the panel matches what the firmware believes.
- * Host SysEx is taken at the router's entry (0x40083d6c: data, len, interface;
- * the MIDI task) before stock sees it.
+ * Host SysEx comes through core-ar2's ev_sysex_in (the core-ar2 port; mod.toml [elek]):
+ * looper_sysex(data, len, iface) in the MIDI task, before stock sees it, from
+ * core's own site at the router's entry (0x40083d6c); nonzero takes it.
  */
 #include <stdint.h>
 
@@ -145,7 +146,7 @@ LP3 void looper_sel(int32_t group, int32_t value) {
   SEL_SEND(group, value);
 }
 
-/* Host SysEx: 1 when taken. */
+/* Host SysEx (core's ev_sysex_in: data, len, iface; iface not needed): 1 when taken. */
 LP4 int looper_sysex(const uint8_t *d, int32_t len) {
   if (len < 7 || d[0] != 0xf0 || d[1] != 0x7d || d[2] != 0x52 || d[3] != 0x54) return 0;
   if (d[4] == 0x08) {   /* 7 bytes */
@@ -237,20 +238,7 @@ __asm__(
     "1:\n"
     "  lea %sp@(-12),%sp\n"
     "  moveml %d2-%d4,%sp@\n"
-    "  jmp 0x400019ec\n"
-    "  .globl looper_router\n"
-    "looper_router:\n"
-    "  movel %sp@(8),%sp@-\n"
-    "  movel %sp@(8),%sp@-\n"
-    "  jsr looper_sysex\n"
-    "  addql #8,%sp\n"
-    "  tstl %d0\n"
-    "  jeq 2f\n"
-    "  rts\n"
-    "2:\n"
-    "  lea %sp@(-16),%sp\n"
-    "  moveml %d2-%d3/%a2-%a3,%sp@\n"
-    "  jmp 0x40083d74\n");
+    "  jmp 0x400019ec\n");
 
 int looper_pad_skip(void) {
   return looper.on;

@@ -23,6 +23,7 @@ Firmware-derived output stays in rytm-emu's git-ignored sections/ and in build/e
 import os
 import re
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import us_emu as U          # noqa: E402  (Emu, check, the protocol module as U.P)
@@ -31,7 +32,7 @@ P = U.P
 
 KIT = 0x4125590d            # resident kit k, track t: + 2531 k + 152 t (the live sound format)
 POOL = 0x41313c47           # sound pool entry i: + 152 i
-MACH, TAG = 0x68, 0x6e      # machine byte, tag (+0x6e / +0x6f, 14 bits)
+MACH = 0x68                 # machine byte; the tag: core field sc_tag (+0x77 low 6 bits, +0x7a: us_emu.tag_zero)
 FP_A, FP_B, FP_C = U.FP_A, U.FP_B, P.plugin_fp("rytm.third")
 RENDER = 0x400a2aaa         # frz_emu: the UI renders (20 Hz)
 
@@ -46,7 +47,7 @@ def pool(i):
 
 def sound(addr, machine, fp):
     """Pokes for one sound: its machine byte and its tag."""
-    return {addr + MACH: bytes([machine]), addr + TAG: fp.to_bytes(2, "big")}
+    return {addr + MACH: bytes([machine]), addr + 0x77: bytes([fp >> 8 & 0x3f]), addr + 0x7a: bytes([fp & 0xff])}
 
 
 def edits(*sounds):
@@ -151,7 +152,7 @@ def t_load(e):
     clk += t
     wipe = {}
     for a, _, _ in LOADSET:
-        wipe[a + TAG] = b"\0\0"
+        wipe.update(U.tag_zero(a))
     s3, rows = run(e, "load-wiped", 400, ed=wipe, snap=s2, start=clk, card=c)
     ps = [p for p in prints(rows) if p[1]]
     U.check("load: the tags wiped in RAM - the next 25 says n 0, seq moved", bool(ps) and ps[-1][1]["entries"] == [],

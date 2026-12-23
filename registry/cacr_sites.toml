@@ -1,0 +1,125 @@
+# The cache-control instructions core-ar2 and our mods may contain (tools/cacr_sites.py, the build guard of 0026's I-cache
+# half lock: mods/0026-remote-ui/design.md "icl"). By owner, the symbol the instruction sits in, its kind and how many.
+# Kinds: "movec cacr" (MOVEC Rn,CACR), "intouch", "cpushl dc", "cpushl ic", "cpushl bc". [[allow]]: the real
+# instructions (objdump on the build's relocatable objects), exact counts; [[operand]] below: the words a raw scan finds
+# that are no instruction (operands, data). An instruction not listed here, or one fewer than listed, fails the build: the half lock is applied once from the UI task and CACR cannot be read back, so a new CACR write or
+# instruction-cache push after boot would end or empty the lock without anyone knowing. List one only after checking
+# when it runs (boot only, before the host can ask for the lock; or our own lock routine).
+# The stock MAIN OS's words are listed per OS in re/os/OS.toml [cacr_sites].
+
+# core-ar2's page-info-low patch (mods/0027-elekloader/core-patches/core-ar2-0.23-page-info-low.patch): after it writes
+# `jmp core_page_info` at page_info's entry it pushes each line of the entry from the data cache both ways (by set and
+# all 4 ways, and by the line's address: CACR[SPA]'s reading) and invalidates the instruction cache. Runs once at boot after ev_boot_drive, and only when a mod claims a page 0..11 (none in our
+# bundle: sfu coresites); before the UI task, so before any lock is applied.
+[[allow]]
+owner = "core"
+symbol = "core_page_info_guard"
+kind = "cpushl dc"
+count = 5
+
+[[allow]]
+owner = "core"
+symbol = "core_page_info_guard"
+kind = "movec cacr"
+count = 1
+
+# 0026's I-cache half lock (mods/0026-remote-ui/rui.c icl_apply, design.md "icl"): CACR with the lock off and the
+# instruction cache invalidated (icl_w1), INTOUCH over the OS's table (icl_it), CACR with IHLCK (icl_w2). Run only by
+# the UI task when the host asks (5A 01 64); never at boot, never from the audio interrupt.
+[[allow]]
+owner = "0026-remote-ui"
+symbol = "icl_w1"
+kind = "movec cacr"
+count = 1
+
+[[allow]]
+owner = "0026-remote-ui"
+symbol = "icl_it"
+kind = "intouch"
+count = 1
+
+[[allow]]
+owner = "0026-remote-ui"
+symbol = "icl_w2"
+kind = "movec cacr"
+count = 1
+
+# 0026's cache-push check (rui.c icl_spa, design.md "icl"): a line of its own pushed by set and way (icl_sw, 4) and by
+# address (icl_sa, 1), the instruction cache invalidated with the lock's off value (icl_si). Run only by the UI task when
+# the host asks (5A 01 64 3) and the lock is off; never at boot, never from the audio interrupt.
+[[allow]]
+owner = "0026-remote-ui"
+symbol = "icl_sw"
+kind = "cpushl dc"
+count = 4
+
+[[allow]]
+owner = "0026-remote-ui"
+symbol = "icl_sa"
+kind = "cpushl dc"
+count = 1
+
+[[allow]]
+owner = "0026-remote-ui"
+symbol = "icl_si"
+kind = "movec cacr"
+count = 1
+
+# 0026's LFO 2 clone (rui.c lf2_make, design.md "lf2"): the clone's 55 lines pushed from the data cache by address (1)
+# and by set and way (4) (lf2_push), then the instruction cache invalidated with the lock's off value (lf2_inv). First
+# tick only (st.init), before any host can hello, so before any lock; never from the audio interrupt.
+[[allow]]
+owner = "0026-remote-ui"
+symbol = "lf2_push"
+kind = "cpushl dc"
+count = 5
+
+[[allow]]
+owner = "0026-remote-ui"
+symbol = "lf2_inv"
+kind = "movec cacr"
+count = 1
+
+# Operand and data words: a raw scan of the same objects (relocated fields masked) finds every word that reads as one of
+# the kinds; one objdump did not find as an instruction must be listed here, by owner, symbol, kind and exact count (os:
+# only for that OS's build, where the word is part of a stock address). Each was looked at in objdump's listing: an
+# instruction's displacement or absolute address, never an opcode. A change of the code around one moves it; the build
+# then names it: look at it again, and list it or fix it.
+[[operand]]   # lea (lab_of,%pc)'s displacement (4bfa f468; was page_set's jsr (kitsig,%pc) until nolock moved the code)
+owner = "0029-sendfx-ui"
+symbol = "relabel"
+kind = "cpushl dc"
+count = 1
+
+[[operand]]   # bra.w rk_receive's displacement
+owner = "0031-remote-keys"
+symbol = "rk_lease_receive"
+kind = "intouch"
+count = 1
+
+[[operand]]   # jsr (make,%pc)'s displacement
+owner = "core"
+symbol = "core_pseudo_name"
+kind = "cpushl ic"
+count = 1
+
+[[operand]]   # jmp tempo_get + 0x110's absolute address (stock: 0x4011f46c on 1.74)
+owner = "0025-sendfx-report"
+symbol = "sfx_knob_det"
+kind = "cpushl dc"
+count = 1
+os = "1.74"
+
+[[operand]]   # adda.l / addi.l with a stock table's address (0x401bf42c, 0x401bf42d on 1.74)
+owner = "core"
+symbol = "machine_setup"
+kind = "intouch"
+count = 2
+os = "1.74"
+
+[[operand]]   # adda.l with the same stock table's address (0x401bf42d on 1.74)
+owner = "core"
+symbol = "core_machine_voices"
+kind = "intouch"
+count = 1
+os = "1.74"

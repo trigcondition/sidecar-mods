@@ -4,27 +4,44 @@ The source of the Analog Rytm MKII OS mods that Sidecar | Expander uses: the pat
 allocation registry and the build that turns your own stock OS 1.74 `.syx` into a modded one (the sources are written in OS 1.73's addresses and the build maps them to 1.74's; the tree no longer builds a 1.73 release). The Analog Four
 MKII's mod is here too, in `a4/`, with its own README and releases.
 
-This repository holds the source of the **Rytm firmware 0.5.3**, released with **Sidecar 0.5.3** (Raspberry Pi 4B
+This repository holds the source of the **Rytm firmware 0.6.0**, released with **Sidecar 0.6.0** (Raspberry Pi 4B
 and Pi 5). It is built for **OS 1.74 only**: from 0.5.0 on there is no build for OS 1.73 (a Rytm on 1.73 takes
-Elektron's stock 1.74 first; the 0.4.4 release keeps both). It is 0.5.2 plus the lag fix for heavy projects (four
-per-block hooks skip their work when nothing is wanted of them, the stock sample player skips silent voices, and the send FX
-report compares only the tracks that changed), the Rytm going quiet until a Sidecar says hello (it stops waiting on a Pi that
-is gone) and a guard on the stock USB queue. One elekloader module, `rytm-sidecar-0.5.3-os1.74.elemod`, with elekloader's
-`core-0.1-os1.74.elemod` (the same core as 0.5.0's). Build the `.syx` from your own stock file on elekloader's page or command
-line, or in the browser patcher (build `rel0-5-3-os1.74`); both give the same file. Read `docs/ELEKLOADER.md` and
-`docs/FLASHING.md` first.
+Elektron's stock 1.74 first; the 0.4.4 release keeps both). It is 0.5.3 on a leaner base, plus the Rytm half of the 0.6.0
+features:
+
+- **Core 0.23.** The mods sit on elekloader's core-ar2 0.23 (with our patches, `mods/0027-elekloader/core-patches`),
+  which keeps the Sidecar's stored settings and locks in core's mod storage; the release carries the storage lockfile
+  `analog-rytm-mk2.lock.json` (`docs/ELEKLOADER.md`). The per-block work is trimmed (parameter gates, idle sample and FX
+  stages skip their work; in the emulator a busy project stays at or under 0.5.3's busy figure), a built-in load meter
+  the host can switch on, and an instruction-cache half lock the host can switch on (both off after every boot).
+- **The Rytm side of the send FX offload** (0026's FX gate, with 0030's FX in): a host can stop the Rytm's own delay
+  and reverb and play its own return on the USB line (`docs/HELLO-OPS.md`, `docs/HAZARDS.md`). Off after every boot;
+  a Rytm without a Sidecar behaves as stock. The release check refuses a gate build without a unit sign-off
+  (`registry/fxgate-signoff`).
+- **LFO 2**, a second stock-style LFO per track with its own page behind the LFO key (it runs while the FX gate is
+  closed).
+- **SEND FX 1 / 2 as lockable fields of their own** (a lock on one no longer locks the other; old projects and
+  pattern dumps convert), and the SEND FX pages' full parameter names. **Scene locks and PERF on SFX1 / SFX2 and P2 to P5
+  play** (0025 builds compact tables in the UI task, the interrupt never walks the lock list); the SEND FX page's TYPE,
+  ROUT, BASE and WIDTH refuse scene and PERF locks.
+
+Everything of 0.5.3 carries over (the heavy-project lag fix, the Rytm going quiet until a Sidecar says hello, the guard
+on the stock USB queue). One elekloader module, `rytm-sidecar-0.6.0-os1.74.elemod`, with our `core-0.23.elemod`. Build
+the `.syx` from your own stock file on elekloader's page or command line (with the release's lockfile, see
+`docs/ELEKLOADER.md`), or in the browser patcher (build `rel0-6-0-os1.74`); both give the same file. Read
+`docs/ELEKLOADER.md` and `docs/FLASHING.md` first.
 
 > **Sidecar Mini (Teensy 4.1) is phased out.** It is frozen at 0.1.0, with its Rytm build `rui1027d` (below): no new
 > features. The 0.1.0 release stays downloadable.
 
-- Release (the two `.elemod` files, `SHA256SUMS`, `LICENSE`, `NOTICE`, the source of elekloader's parts):
-  <https://github.com/trigcondition/sidecar-mods/releases/tag/v0.5.3>; install: `docs/ELEKLOADER.md`
+- Release (the two `.elemod` files, the lockfile, `SHA256SUMS`, `LICENSE`, `NOTICE`, the source of elekloader's parts):
+  <https://github.com/trigcondition/sidecar-mods/releases/tag/v0.6.0>; install: `docs/ELEKLOADER.md`
 - The A4 mod's release: <https://github.com/trigcondition/sidecar-mods/releases/tag/a4-v0.12>; install: `a4/README.md`
 - The older builds (`rui1027d`, `sfx1021`, for Sidecar 0.1.0, Sidecar Mini 0.1.0 and Sidecar 0.2.0) and install guides:
   <https://github.com/trigcondition/sidecar-expander/releases>
 - Documentation and the browser patcher: <https://trigcondition.github.io/sidecar-expander/>
-- The Sidecar engine: [sidecar-firmware](https://github.com/trigcondition/sidecar-firmware), its 0.5.3 release:
-  <https://github.com/trigcondition/sidecar-firmware/releases/tag/v0.5.3>
+- The Sidecar engine: [sidecar-firmware](https://github.com/trigcondition/sidecar-firmware), its 0.6.0 release:
+  <https://github.com/trigcondition/sidecar-firmware/releases/tag/v0.6.0>
 
 > **Unofficial, experimental software.** Not affiliated with, endorsed by or supported by Elektron. No Elektron
 > firmware, and nothing extracted from it, is in this repository: you supply the stock `.syx` yourself. Flashing a
@@ -60,8 +77,8 @@ Prerequisites:
 
 The stock firmware is not included. The sources are written for OS 1.73 and build for OS 1.74 too, through a
 committed address map (`re/os/1.74.toml`, `tools/ostarget.py`). Elektron's support site offers OS 1.74 now: put its
-`.syx` (from `Analog-Rytm_MKII_OS1.74_dist.zip`) at `stock/Analog-Rytm_MKII_OS1.74.syx` and add `OS=1.74` to the make
-commands (`make release OS=1.74`); with a 1.73 file, `stock/Analog-Rytm_MKII_OS1.73.syx` and no `OS`. The build
+`.syx` (from `Analog-Rytm_MKII_OS1.74_dist.zip`) at `stock/Analog-Rytm_MKII_OS1.74.syx` and the make commands
+build for it (`make release`); 1.73 is no longer built (`OS=1.73` is refused). The build
 refuses any file whose checksum differs from `stock/SHA256SUMS` / `re/os/<os>.toml`.
 
     make setup     # venv + Python deps, clone and build the vendor tool at its pinned commit
@@ -74,17 +91,17 @@ Build a subset for hardware bisection:
 
     .venv/bin/python tools/build.py --mods 0000-shared 0004-lfo-rnd
 
-## The release (0.5.3)
+## The release (0.6.0)
 
-The Sidecar mods as one elekloader module, `rytm-sidecar-<VERSION>-os1.74.elemod`, with elekloader's core 0.1 for OS
-1.74 beside it (`VERSION`, `docs/ELEKLOADER.md`). From a clean checkout at tag `v0.5.3`, after `make setup` and with
+The Sidecar mods as one elekloader module, `rytm-sidecar-<VERSION>-os1.74.elemod`, with our build of elekloader's core 0.23 for OS
+1.74 beside it (`VERSION`, `docs/ELEKLOADER.md`). From a clean checkout at tag `v0.6.0`, after `make setup` and with
 the stock file in `stock/`:
 
-    make release OS=1.74        # build/release/0.5.3-os1.74/: the two .elemod files, LICENSE, NOTICE, TOOLCHAIN.txt,
+    make release OS=1.74        # build/release/0.6.0-os1.74/: the two .elemod files, the lockfile, LICENSE, NOTICE, TOOLCHAIN.txt,
                                 # the source of elekloader's parts, SHA256SUMS (the GitHub release's files)
     make release-check OS=1.74  # the published files through elekloader's command line and web page code path
 
-0.5.3, like 0.5.0, has no OS 1.73 build. `make release-assets` makes the GitHub release's one asset folder from the OS
+0.6.0, like 0.5.0, has no OS 1.73 build. `make release-assets` makes the GitHub release's one asset folder from the OS
 folder(s) the release builds (`RELEASE_OSES`, default `1.74`; two OSes, as 0.4.x shipped, still combine with
 `RELEASE_OSES="1.73 1.74"`).
 
@@ -155,10 +172,10 @@ In the 0.4.0 module and the Sidecar build `rui1027d` (0028 in `rui1027d` only); 
 | 0028 | elekloader smoke test (a counter in elekloader's area) |
 | 0029 | the AMPLITUDE 2 and SEND FX 1/2 pages |
 | 0030 | FX in: the delay and reverb return over USB, switched by the host |
+| 0032 | a fix of stock's DIN MIDI OUT: a clock or stop byte at the end of a transfer lost messages or froze the UI |
 
-0031-remote-keys (REMOTE KEYS, a development and test feature) is not in the release and not published here; its
-entries in `registry/allocations.toml` and `re/symbols.toml` are kept as a record, and `tools/layout.py` checks only
-the claims of mods in this tree.
+0031-remote-keys (REMOTE KEYS, a development and test feature) is in this tree but not in the release: see
+"REMOTE KEYS" below.
 
 The older stand-alone mods (not part of the Sidecar build, and mutually exclusive
 with 0021). 0002-euclid-accents and 0003-velocity-humanise (older experiments, not in
@@ -180,6 +197,30 @@ still record what those probes established.
 
 Status ladder: `re-only` -> `built` -> `hardware-verified`, plus `retracted`.
 Only `hardware-verified` counts.
+
+## REMOTE KEYS (0031, development builds only)
+
+REMOTE KEYS lets a computer press the Rytm's panel keys, turn its encoders and play its pads over the USB MIDI port,
+and read its name and version and peek into memory (in this build the status snapshot carries no figures: `stats` prints zeros). It is for testing: a script can walk
+through a test plan on a Rytm, or on the emulator, while you watch. The mod is a port of
+[analoghealth](https://github.com/Iced-Cream/analoghealth) (itself a port of
+[digihealth](https://github.com/irpina/digihealth)) to OS 1.74; `mods/0031-remote-keys/NOTICE` has the attribution and
+licences, `mods/0031-remote-keys/design.md` the details.
+
+- **Not in a release.** The released module and the image from the web flasher do not contain it, and
+  `tools/release_check.py` refuses a release that carries it. A development build adds it:
+  `RUI_DEV=1 tools/build_rui.sh TAG`, run in the OS 1.74 tree that `tools/ostarget.py port 1.74` makes.
+- **Switch.** SETTINGS > REMOTE KEYS (the row after SYSTEM). It is ticked at power-on in a development build. Unticked,
+  every key and pad command is refused, memory peeks too, and the keys the computer holds are let go.
+- **The client script.** `tools/rkeys_client.sh ANALOGHEALTH DEST` makes a client folder from your checkout of
+  analoghealth (its own client, unmodified) and writes the two addresses its `watch` command needs. Then, for example,
+  `DEST/tools/analogusb.py --port "Analog Rytm" cfw` asks the Rytm what it is, `keys`, `turn` and `pad` act on it, and
+  `--port tcp:127.0.0.1:7321` talks to an emulator instead. A computer that stops talking for 2 seconds lets go of
+  everything it held.
+- **The emulator tool.** `tools/emu/rk_emu.py TAG TEST [TEST ...]|all` runs the tests of the mod: the client drives the
+  emulated Rytm over a TCP-carried USB MIDI port and the screens are compared. It needs an analog-emu `rytm` build with
+  `--usb-midi-tcp` (`RK_EMU_BIN`) and an analoghealth checkout (`ANALOGHEALTH`); see the head of the file for the rest.
+  It is the `rk` suite of `tools/emu/suites.py`, which skips it for a build without 0031.
 
 ## Adding a mod
 
