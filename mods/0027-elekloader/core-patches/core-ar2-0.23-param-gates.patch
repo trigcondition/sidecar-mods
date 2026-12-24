@@ -1,0 +1,236 @@
+Sidecar patch on elekloader's core-ar2 0.23 (a3b106f), the parameter gates (OS 1.74): three exact skips in the audio
+interrupt's parameter pass, which stock runs in full every block. A new file, param.s, and three sites:
+
+- C, 0x40120e56 (core_param_c): the part 0x40120e56..0x40120e9e runs only while one of the 13 longs at 0x8000e438 is
+  not 0; left out, it rejoins at 0x40120e9e with the registers stock's part leaves there.
+- G, 0x40120fc0 (core_param_g): the part 0x40120fc0..0x40121014 runs only while one of the 12 words at 0x8000f774 or
+  one of C's 13 longs is not 0, or one of the 48 performance routes' destination words has bit 15 set (and stock's
+  own test of 0x8000ed74 lets it); left out, it lands where stock's own skip lands.
+- R, 0x4011de2a (core_param_r): the routine E calls 26 times a block (and 0026's stage, for the host's offsets) runs
+  only when its source argument is not 0 and one of its four routes' amounts is not 0, or one of C's 13 longs is not
+  0, or one of its four destination words has bit 15 set (G and R add with saturation: adding 0, stock's still puts
+  such a word back in range); left out, it returns 0.
+
+Each gate tests stock's own inputs every block and keeps nothing between blocks, so it cannot stay asleep or awake.
+The rules were measured (a write watch over every write of each part; fuzzed inputs), not read from stock's code.
+core_param_skip_want (1 at boot) turns them off when a test pokes it to 0; core_param_[cgr]_skips count. Drop this
+file (and its entry in re/os/1.74.toml core_patches) to put stock's pass back as it was; nothing else in the core or
+the Sidecar's mods refers to these symbols. Measured (the timing emulator, the busy projects): the pass 46.3 us a block
+instead of 56.3 (tools/emu/skips_emu.py paramcost); exactness: skips_emu.py paramexact, paramrange and null.
+
+diff --git a/mods/core-ar2/mod.json b/mods/core-ar2/mod.json
+--- a/mods/core-ar2/mod.json
++++ b/mods/core-ar2/mod.json
+@@ -6,3 +6,3 @@
+  "device": "analog-rytm-mk2", "os": "1.74",
+- "sources": ["../core/core.s", "../core/settings.s", "../core/render.s", "store.c", "store.s", "route.s", "pages.s", "load.s", "machines.c", "lock.c", "lock.s", "rows.c", "rows.s", "scenes.c", "scenes.s", "midi.c", "midi.s", "smooth.c", "routes.c", "routes.s", "finish.s", "restart.s", "steps.c", "steps.s", "moments.c", "moments.s", "seq.c", "seq.s", "payload.c", "scale.c", "screen.c", "looks.c", "looks.s", "drive.c", "drive.s", "sound.c", "sound.s", "pads.c", "voiceio.c", "view.c", "usbin.s", "idle.c", "idle.s", "sample.s", "cast.s", "fx.c", "fx.s", "submenu.s", "std.c", "stdui.s", "ui.c", "ui.s", "stdmidi.c", "stdmidi.s", "stdvoice.c", "stdvoice.s", "flags.c", "flags.s", "usbring.c", "usbring.s", "intake.c", "intake.s"],
++ "sources": ["../core/core.s", "../core/settings.s", "../core/render.s", "store.c", "store.s", "route.s", "pages.s", "load.s", "machines.c", "lock.c", "lock.s", "rows.c", "rows.s", "scenes.c", "scenes.s", "midi.c", "midi.s", "smooth.c", "routes.c", "routes.s", "finish.s", "restart.s", "steps.c", "steps.s", "moments.c", "moments.s", "seq.c", "seq.s", "payload.c", "scale.c", "screen.c", "looks.c", "looks.s", "drive.c", "drive.s", "sound.c", "sound.s", "pads.c", "voiceio.c", "view.c", "usbin.s", "idle.c", "idle.s", "sample.s", "cast.s", "fx.c", "fx.s", "submenu.s", "std.c", "stdui.s", "ui.c", "ui.s", "stdmidi.c", "stdmidi.s", "stdvoice.c", "stdvoice.s", "flags.c", "flags.s", "usbring.c", "usbring.s", "intake.c", "intake.s", "param.s"],
+  "subscribe": [
+@@ -118,2 +118,5 @@
+   {"addr": "0x4011f5f6", "stock": "2f02486a0014", "op": "jsr", "target": "core_trig_sound"},
++  {"addr": "0x40120e56", "stock": "41f98000f7a8", "op": "jmp", "target": "core_param_c"},
++  {"addr": "0x40120fc0", "stock": "4ab98000ed74", "op": "jmp", "target": "core_param_g"},
++  {"addr": "0x4011de2a", "stock": "4feffff07004", "op": "jmp", "target": "core_param_r"},
+   {"addr": "0x4011f6a8", "stock": "3169007004c0", "op": "jmp", "target": "st_vel_push"},
+diff --git a/mods/core-ar2/param.s b/mods/core-ar2/param.s
+new file mode 100644
+--- /dev/null
++++ b/mods/core-ar2/param.s
+@@ -0,0 +1,197 @@
++| SPDX-License-Identifier: GPL-2.0-or-later
++| Copyright (C) 2026 the Sidecar contributors (trigcondition).
++| A patch on elekloader's core-ar2, https://github.com/elekloader/elekloader (see NOTICE).
++| modified by trigcondition, 2026-12-05: new file: the parameter gates
++| core-ar2 (Sidecar's patch): the parameter gates, three exact skips in the
++| audio interrupt's parameter pass (OS 1.74).
++|
++| Every audio block stock rebuilds the sound parameters of all 13 tracks
++| (0x40120cfa..0x40121014), whether anything moved or not. Three parts of it
++| change nothing while a handful of words they read are 0, and each gate
++| below tests those words, every block, before the part runs: when one is not
++| 0 the part runs as stock, in the same block. Nothing is kept from block to
++| block, so a gate cannot stay asleep or awake. The rules were measured (a
++| write watch over every write of the part, and fuzzed inputs), not read from
++| stock's code: in the blocks a gate leaves out, stock's part writes nothing
++| that changes memory.
++|
++| C, 0x40120e56 (`lea 0x8000f7a8,%a0`, the first of the part
++|    0x40120e56..0x40120e9e): runs only while one of the 13 longs at
++|    0x8000e438 is not 0. Left out, it rejoins at 0x40120e9e with the
++|    registers stock's part leaves there: %d0 the long at 0x80006354, %d1, %d2
++|    and %d7 0, %d3 0x80000000, %a0 0x8000fbec, %a1 0x80006358, %a5 0x8000e46c
++|    (the others it does not change).
++| G, 0x40120fc0 (`tst.l 0x8000ed74`, stock's own test before the part
++|    0x40120fc0..0x40121014, which it leaves out while that long is not 0):
++|    runs only while one of the 12 words at 0x8000f774 is not 0, or one of
++|    C's 13 longs. Left out, it lands where stock's own skip lands, 0x40121014,
++|    with the registers stock's G leaves there that are the same in every run
++|    (%d0 0, %a0 and %a5 0x8000f774, %a1 0x8000ec7c, %a4 0x8000ecac), or
++|    as it found them when 0x8000ed74 is set. %d1, %d2 and %d3 hold G's last
++|    values (they follow the data: %d2 is the last route's index) and stay as
++|    found: nothing reads them before the interrupt restores them (paramexact).
++| R, 0x4011de2a (`lea -16(%sp),%sp; moveq #4,%d0`, the entry of the routine
++|    0x4011de2a..0x4011de7c that E calls 26 times a block, through the
++|    pointer at 0x40120f5c, stock's only reference to it; the Sidecar's
++|    0026 calls it too, from its stage around the LFO call, for the host's
++|    velocity / aftertouch offsets): f(source, routes) runs only
++|    when the source (4(%sp)) is not 0 and one of the four routes' amounts
++|    (the high words of the four longs at 8(%sp)) is not 0, or when one of
++|    C's 13 longs is not 0. Left out, it returns 0 in %d0, as stock's does
++|    then; %a0 is stock's scratch here.
++| G and R skip only while their destination words are in range: they add
++| with saturation, so stock's G or R, adding 0, still puts a word with bit 15
++| set back to 0 or 0x7fff (measured: random words before them, gates on
++| against off; words 0..0x7fff are left alone). G tests the 48 performance
++| routes' destinations (eff[g], g the low word of each {amount, g} long at
++| 0x8000ebbc), R its four routes' (the low words of the longs at 8(%sp)).
++| Whoever wrote such a word in the block (a scene lock, control in, an LFO)
++| is covered, as the words are tested when G or R would run.
++| G and R test C's longs too: while C's part runs (a slide), stock's G and R
++| change its output even with no macro and no route (measured: random words
++| where C's longs are built from, G or R left out, the pass's SRAM differs).
++| They test the longs themselves each time, as C does (G with no register, R in
++| %d0 and %a0, its scratch).
++|
++| core_param_skip_want: 1 at boot (in .data): the gates on. 0 (a test's
++| poke) makes each site stock's instructions and a jump back. Each gate
++| counts the parts it left out (core_param_[cgr]_skips), through %a0
++| (scratch there, or saved): addq to an address register and move leave X
++| alone, so a skip passes X on as it found it, as stock's own skip of G.
++        .equ    C_LONGS, 0x8000e438
++        .equ    EFF, 0x8000f774
++        .equ    PERF_ROUTES, 0x8000ebbc
++        .equ    C_RUN, 0x40120e5c
++        .equ    C_JOIN, 0x40120e9e
++        .equ    G_RUN, 0x40120fc6
++        .equ    G_JOIN, 0x40121014
++        .equ    R_RUN, 0x4011de30
++
++        .text
++        .globl  core_param_c, core_param_g, core_param_r
++        .globl  core_param_c_skip, core_param_g_skip, core_param_r_skip
++        .align  2
++core_param_c:
++        tst.b   core_param_skip_want
++        beq.s   1f
++        lea     C_LONGS,%a0
++        .rept   13
++        tst.l   (%a0)+
++        bne.s   1f
++        .endr
++core_param_c_skip:
++        movea.l core_param_c_skips,%a0  | (set below)
++        addq.l  #1,%a0
++        move.l  %a0,core_param_c_skips
++        move.l  0x80006354,%d0
++        moveq   #0,%d1
++        moveq   #0,%d2
++        move.l  #0x80000000,%d3
++        moveq   #0,%d7
++        lea     0x8000fbec,%a0
++        lea     0x80006358,%a1
++        lea     0x8000e46c,%a5
++        jmp     C_JOIN
++1:      lea     0x8000f7a8,%a0          | stock's instruction
++        jmp     C_RUN
++
++core_param_g:
++        tst.b   core_param_skip_want
++        beq.w   1f
++        tst.l   EFF
++        bne.w   1f
++        tst.l   EFF+4
++        bne.w   1f
++        tst.l   EFF+8
++        bne.w   1f
++        tst.l   EFF+12
++        bne.w   1f
++        tst.l   EFF+16
++        bne.w   1f
++        tst.l   EFF+20
++        bne.w   1f
++        .irp    k, 0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48
++        tst.l   C_LONGS+\k
++        bne.w   1f
++        .endr
++        lea     (-12,%sp),%sp           | the 48 routes' destinations in range
++        movem.l %d0/%a0-%a1,(%sp)       | (a loop: unrolled, its 36 cache lines
++        lea     PERF_ROUTES+2,%a0       | cost more than its instructions save)
++        lea     EFF,%a1
++5:      mvz.w   (%a0),%d0               | g, the route's low word
++        addq.l  #4,%a0                  | (addq to %a0, cmpa: X stays)
++        tst.w   (%a1,%d0.l*2)
++        bmi.w   3f
++        cmpa.l  #PERF_ROUTES+2+192,%a0
++        bne.s   5b
++        movem.l (%sp),%d0/%a0-%a1
++        lea     (12,%sp),%sp
++core_param_g_skip:
++        move.l  %a0,-(%sp)              | (G's registers go on as it found them)
++        movea.l core_param_g_skips,%a0
++        addq.l  #1,%a0
++        move.l  %a0,core_param_g_skips
++        movea.l (%sp)+,%a0
++        tst.l   0x8000ed74              | stock skips G itself: as it found them
++        bne.s   4f
++        moveq   #0,%d0                  | else the registers stock's G leaves
++        lea     EFF,%a0                 | (measured, the same in every run;
++                                        | %d1..%d3: G's last values, as found)
++        lea     PERF_ROUTES+192,%a1
++        lea     0x8000ecac,%a4
++        lea     EFF,%a5
++4:      jmp     G_JOIN
++3:      movem.l (%sp),%d0/%a0-%a1
++        lea     (12,%sp),%sp
++1:      tst.l   0x8000ed74              | stock's instruction (its flags: stock's bne next)
++        jmp     G_RUN
++
++core_param_r:
++        tst.b   core_param_skip_want
++        beq.w   1f
++        tst.l   (4,%sp)
++        beq.s   2f
++        movea.l (8,%sp),%a0
++        move.l  (%a0)+,%d0
++        or.l    (%a0)+,%d0
++        or.l    (%a0)+,%d0
++        or.l    (%a0),%d0
++        swap    %d0
++        tst.w   %d0
++        bne.w   1f
++2:      lea     C_LONGS,%a0             | C's 13 longs, or'ed (%d0, %a0: scratch here)
++        move.l  (%a0)+,%d0
++        .rept   12
++        or.l    (%a0)+,%d0
++        .endr
++        bne.w   1f
++        movea.l (8,%sp),%a0             | the four routes' destinations in range
++        lea     EFF,%a1                 | (%a1: scratch here too)
++        .irp    k, 2, 6, 10, 14
++        mvz.w   (\k,%a0),%d0
++        tst.w   (%a1,%d0.l*2)
++        bmi.w   1f
++        .endr
++core_param_r_skip:
++        movea.l core_param_r_skips,%a0
++        addq.l  #1,%a0
++        move.l  %a0,core_param_r_skips
++        moveq   #0,%d0
++        rts
++1:      lea     (-16,%sp),%sp           | stock's two instructions
++        moveq   #4,%d0
++        jmp     R_RUN
++
++        .data
++        .globl  core_param_skip_want
++core_param_skip_want:
++        .byte   1
++        .bss
++        .align  2
++        .globl  core_param_c_skips, core_param_g_skips, core_param_r_skips
++core_param_c_skips:
++        .space  4
++core_param_g_skips:
++        .space  4
++core_param_r_skips:
++        .space  4

@@ -16,15 +16,18 @@ stopped]), and that keys pressed late still reach the UI (0x400a02ca, the key di
     gone     one brown-out each, from 2000..2350 ms to 3000 ms, PLAY on, AMP at 4000 ms: a request the USB code
              appends after stock's port reset (0x40005c3c clears the queue's head and tail) must not write through
              the null tail (stock 0x40005ab6 `move.l %a0,52(%a1)`: the strict fault "write page 00000000 first
-             00000034", reported as the race; any other strict access separately). Where the race shows on the layout (the
-             release layout does not show it) 0026's usbq_link_null runs and the queue is checked during the outage;
-             after the host is back: renders, steps, the key, USB transfers completing (0x400060dc), and the queue as
-             stock leaves it (head and tail set; head the tail or the tail's +52)
-    usbq     the race forced on any layout: the tail 0x402d7390 poked to 0 at the start of a run (the state stock's
-             port reset leaves for the append of a transfer loop already walking), no brown-out: the next append must
-             take 0026's usbq_link_null with no strict fault, and leave the tail set (the request); then the same
-             with a brown-out 2.25..3 s: after the host is back the UI renders, play steps, a key reaches the UI,
-             transfers complete at stock's rate (> 1000 in 0.5 s), the port-up hello comes again
+             00000034", reported as the race; any other strict access separately). After the host is back:
+             renders, steps, the key, USB transfers completing (0x400060dc), and the queue as stock leaves it (head
+             and tail set; head the tail or the tail's +52). 0026's usbq_link_null (the append with tail 0) must run:
+             in one of the six when the race is there on the build's layout, else in a forced one (the tail poked to
+             0 on a running link, as usbq, with the port down from the load: the guarded append in the outage, then
+             a brown-out 2.25..3 s), so a build without the guard fails it on any layout
+    usbq     the race forced on any layout: the tail 0x402d7390 poked to 0 on a running link (the state stock's port
+             reset leaves for the append of a transfer loop already walking), no brown-out: the next append must take
+             0026's usbq_link_null with no strict fault and leave the tail set (the request); stopped at stock's
+             rejoin, head and tail are the request and its +52 is 0; after the loop's head store, head 0 or the
+             request; then the same with a brown-out 2.25..3 s: after the host is back the UI renders, play steps, a
+             key reaches the UI, transfers complete at stock's rate (> 1000 in 0.5 s), the port-up hello comes again
     mutex    injected: the MIDI mutex 0x42f67a28 owned by a task that never gives it (--poke owner = 1; the state a
              task stuck in the sender's ring spin leaves): every UI-task MIDI_LOCK (0x40002914) waits forever
 Firmware-derived output (logs) stays in build/emu/TAG (git-ignored).
@@ -34,11 +37,12 @@ import os
 import re
 import subprocess
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EMU = os.environ.get("RYTM_EMU", "../rytm-emu")
 RENDER, STEP, KEYS, LOCK = 0x400a2aaa, 0x40120c38, 0x400a02ca, 0x40002914
-BASE = 7400   # M instructions: us_base.sh's snapshot clock
+BASE = 7400   # M instructions: us_base.sh's snapshot clock (main() reads the tag's: its base is at the UI tick, not at 7400)
 FAILS = []
 
 
@@ -154,35 +158,63 @@ def t_gone(tag):
             os.remove(snap)
         else:
             check(f"{name}: snapshot saved", False)
-    # during the outage, right after the guarded append: as stock's reset leaves it (head 0: the transfer loop idle
-    # until the host's next list start), the request's +52 cleared so the loop's walk ends at it
-    snap = os.path.join(out, "frz-gone-outage.snap")
-    cmd = [os.path.join(EMU, "target/release/dtboot"), f"fw/AR173_us_{tag}.syx", "--load", f"sections/us_{tag}.snap",
-           "--card", f"sections/us_{tag}.img", "--instr", "500M", "--every", "100M", "--usb-host", "--usb-midi-real",
-           "--press", f"PLAY@{at(200)}", "--usb-host-gone", f"{at(2250)}:{at(3000)}", "--save", snap]
-    cmd += ["--count", f"{null:x}"] if null else []
-    r = subprocess.run(cmd, cwd=EMU, env=dict(os.environ, DTEMU_STRICT="1"), capture_output=True, text=True)
-    n = int((re.findall(rf"{null:08x}:(\d+)", r.stdout + r.stderr) or ["0"])[-1]) if null else 0
+    if hits:
+        # during the outage, right after the guarded append: as stock's reset leaves it (head 0: the transfer loop idle
+        # until the host's next list start), the request's +52 cleared so the loop's walk ends at it
+        txt, n, race, snap = dt(tag, out, null, "gone-outage", "500M",
+                                ["--press", f"PLAY@{at(200)}", "--usb-host-gone", f"{at(2250)}:{at(3000)}"])
+        how = "the race on this layout"
+    else:
+        # no race on this layout: forced, layout-independent (usbq's poke). A base with the link running, then the
+        # tail 0 at the load and the port down from the load: the append takes the null branch in the outage; the
+        # run stops after the transfer loop's head store (0x40006110)
+        base = os.path.join(out, "frz-gone-base.snap")
+        dt(tag, out, null, "gone-base", "200M", ["--press", f"PLAY@{at(200)}"], save=base)
+        txt, n, race, snap = dt(tag, out, null, "gone-outage", "20M", ["--usb-host-gone", f"{at(1005)}:{at(3000)}",
+                                                                      "--break", "40006116"], load=base, poke=True)
+        how = "forced: no race on this layout"
+    check(f"gone-outage ({how}): no write through the null tail (pc 40005ab6), no other strict access",
+          not race and "FAULT" not in txt, "; ".join(race))
     if os.path.exists(snap):
         pk = lambda a: int.from_bytes(peek(tag, snap, a), "big")   # noqa: E731
         head, tail = pk(0x402d7394), pk(0x402d7390)
         nxt = pk(tail + 52) if tail else 0
         os.remove(snap)
-        if n > 0:
-            check("gone-outage: at 2500 ms, after the guarded append: head 0 or the request (the loop idle, as after "
-                  "stock's reset, or the request in flight), tail the request, its +52 0",
-                  head in (0, tail) and tail != 0 and nxt == 0,
-                  f"null branch {n}, head {head:08x} tail {tail:08x} tail+52 {nxt:08x}")
-        else:
-            print("    gone-outage: the race does not show on this layout (no null branch); the queue state is "
-                  "checked by usbq")
+        check(f"gone-outage ({how}): after the guarded append: head 0 (the loop idle, as after stock's reset) or "
+              "the request (still in flight), the tail the request, its +52 0", n > 0 and tail != 0 and
+              head in (0, tail) and nxt == 0,
+              f"null branch {n}, head {head:08x} tail {tail:08x} tail+52 {nxt:08x}")
     else:
-        check("gone-outage: snapshot saved", False, (r.stdout + r.stderr)[-300:])
-    # the race shows on some layouts only (the release layout never hits it): the null branch is counted where it
-    # does; every layout's null branch is driven by `usbq`
-    print(f"    gone: the null branch ran {hits} times in six brown-outs"
-          + ("" if hits else " (the race does not show on this layout; see usbq)"))
+        check("gone-outage: snapshot saved", False, txt[-300:])
+    if not hits:
+        # the brown-out with the forced race: the guard taken, then a full recovery
+        txt, n, race, snap = dt(tag, out, null, "gone-forced", "700M",
+                                ["--usb-host-gone", f"{at(2250)}:{at(3000)}", "--press", f"AMP@{at(4000)}"],
+                                load=base, poke=True)
+        if os.path.exists(snap):
+            os.remove(snap)
+        os.remove(base)
+        check("gone-forced: no write through the null tail (pc 40005ab6), no other strict access",
+              not race and "FAULT" not in txt, "; ".join(race))
+        hits = n
+    check(f"gone: 0026's usbq_link_null ran ({how}, taken by the guard)", hits > 0,
+          f"{hits} null branches" if null else "no usbq_link_null in this build")
 
+
+def dt(tag, out, null, name, instr, extra, load=None, poke=False, save=None):
+    """one dtboot run from the us_ base (or load), strict, with USB host and the real MIDI sender; poke: the queue's
+    tail 0 at the load. -> (output, usbq_link_null calls, the race's strict lines, the saved snapshot)"""
+    snap = save or os.path.join(out, f"frz-{name}.snap")
+    cmd = [os.path.join(EMU, "target/release/dtboot"), f"fw/AR173_us_{tag}.syx", "--load", load or f"sections/us_{tag}.snap",
+           "--card", f"sections/us_{tag}.img", "--instr", instr, "--every", "100M", "--usb-host", "--usb-midi-real",
+           *(["--poke", "402d7390=00000000"] if poke else []), *extra, "--save", snap]
+    cmd += ["--count", f"{null:x}"] if null else []
+    r = subprocess.run(cmd, cwd=EMU, env=dict(os.environ, DTEMU_STRICT="1"), capture_output=True, text=True)
+    txt = r.stdout + r.stderr
+    open(os.path.join(out, f"frz-{name}.txt"), "w").write(txt)
+    n = int((re.findall(rf"{null:08x}:(\d+)", txt) or ["0"])[-1]) if null else 0
+    race = [x for x in txt.splitlines() if x.startswith("strict:")]
+    return txt, n, race, snap
 
 def t_usbq(tag):
     out = os.path.join(os.environ.get("RYTM_OUT_ROOT") or os.path.join(ROOT, "build", "emu"), tag)
@@ -299,7 +331,9 @@ TESTS = dict(restart=t_restart, stall=t_stall, partial=t_partial, gone=t_gone, u
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
+    global BASE
     tag, names = sys.argv[1], sys.argv[2:]
+    BASE = json.load(open(os.path.join(EMU, "sections", f"us_{tag}.json")))["clock"]
     if names == ["all"]:
         names = list(TESTS)
     for n in names:

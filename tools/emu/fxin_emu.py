@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Emulator tests of 0030-fx-in in rytm-emu: the host's FX IN switch (host-link 26) puts the delay + reverb
 return on Overbridge IN channels 10/11 in place of AUDIO IN, and the Rytm reports its state (27).
+0.6.0 (gain*): the USB return gain (host-link 5B / 5C), measured in the stock return mixers (design.md "The USB
+return gain").
 
     .venv/bin/python tools/emu/fxin_emu.py TAG TEST [TEST ...]     exit 0 when every check passes
     .venv/bin/python tools/emu/fxin_emu.py TAG all
@@ -19,6 +21,8 @@ import socket
 import struct
 import subprocess
 import sys
+import obclient
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 import tempfile
 import threading
 import time
@@ -56,21 +60,15 @@ def corr(a, b):
 class Link(threading.Thread):
     """The Overbridge host stand-in: a HELLO_MIDI hello, then R frames (12 x int32) and the Rytm's USB MIDI (M)."""
 
-    def __init__(self, port):
+    def __init__(self, port, attempt=0):
         super().__init__(daemon=True)
-        self.port, self.frames, self.midi, self.err = port, [], bytearray(), None
+        self.port, self.attempt, self.frames, self.midi, self.err = port, attempt, [], bytearray(), None
 
     def run(self):
-        t0 = time.time()
-        while True:
-            try:
-                s = socket.create_connection(("127.0.0.1", self.port))
-                break
-            except OSError:
-                if time.time() - t0 > 60:
-                    self.err = "no link"
-                    return
-                time.sleep(0.05)
+        s = obclient.connect("127.0.0.1", self.port, attempt=self.attempt)
+        if s is None:
+            self.err = "no link"
+            return
         s.sendall(b"H" + bytes([1, 1]))       # version 1, HELLO_MIDI
         buf = b""
 
@@ -156,18 +154,24 @@ class Emu:
         wav = os.path.join(self.tmp, f"{name}.wav")
         if dac:
             cmd += ["--wav", wav]
-        link = Link(port)
-        link.start()
         env = dict(os.environ, DTEMU_STRICT="1", DTBOOT_END_PNG=os.path.join(self.out, f"fxin_{name}.png"))
-        r = subprocess.run(cmd, cwd=EMU, env=env, capture_output=True, text=True)
-        link.join(30)
+
+        def start(attempt):
+            link = Link(port, attempt)
+            link.start()
+            return link
+        # the link drops the Rytm's MIDI until the client has said hello: a run whose client was late goes again
+        r, link, _, miss = obclient.run(name, cmd, EMU, env, start, lambda link: link.join(30))
         log = r.stdout + r.stderr
         open(os.path.join(self.out, f"fxin_{name}.dt.txt"), "w").write(log)
         bad = r.returncode != 0 or "FAULT" in log or "strict:" in log
         check(f"{name}: dtboot ran clean (strict, no fault)", not bad,
               "" if not bad else str(re.findall(r".*(?:FAULT|strict:).*", log)[:3] or f"rc {r.returncode}"))
-        check(f"{name}: the Overbridge stream was captured", link.err is None and len(link.frames) > 0,
-              link.err or "")
+        check(f"{name}: the link client was there for all of the Rytm's MIDI", not miss,
+              f"{miss} B lost before its hello" if miss else "")
+        check(f"{name}: the Overbridge stream was captured and the link client had ended",
+              link.err is None and len(link.frames) > 0 and not link.is_alive(),
+              link.err or ("the link client was still running 30 s after dtboot ended" if link.is_alive() else ""))
         self.ob, self.midi = link.array(), link.midi
         if dac:
             with wave.open(wav) as w:
@@ -377,7 +381,292 @@ def t_flagreset(e):
           w[:1])
     check("flagreset: 0030 not held: the 27 00 (port up) and the 50s sent", k[:1] == [0] and len(r) >= 2, (len(r), k))
 
-TESTS = {"switch": t_switch, "delay": t_delay, "reverb": t_reverb, "off": t_off, "gone": t_gone, "mix": t_mix, "dumpcut": t_dumpcut, "flagreset": t_flagreset}
+
+# ---- 0.6.0, F3b: the USB return gain (design.md "The USB return gain"): host 5B <v> (1 four times, 0 stock, 7F ask),
+# the Rytm's answer 5C <on>. Measured in the stock return mixers themselves, as notes' mixprobe: a run with the host
+# ends in a snapshot; from it a stop at the mixer's entry; from there one run to its rts with ring channels 2/3 (PRE)
+# or 0/1 (POST) of this block poked to a constant and the delay / reverb returns at 0, one with all three at 0; the
+# difference at the mixer's output word, over the poked sample, is the USB coefficient (stock +0.16277).
+MIX = {"pre": dict(entry=0x4010eb26, rts=0x4010ebfc, off=0x30, ch=(2, 3)),
+       "post": dict(entry=0x4010ebfe, rts=0x4010edd6, off=0x38, ch=(0, 1))}
+DELAY_BUF, REVERB_BUF, MIX_RING, MIX_IDX = 0x80007c44, 0x80007b44, 0x42ac6f30, 0x8000fef4
+GAINS = (0x419ca020, 0x419ca024, 0x42fb4ab4, 0x42fb4ab8, 0x419ca018, 0x419ca01c, 0x42fb4abc, 0x42fb4ac0)
+STOCK_K, K4 = 0xeb2a7c30, 0xaca9f0c0     # the coefficients: -0.162766, -0.651064 (Q31; the mixers msac them)
+XS = 0x08000000                          # the poked sample, 1/16 of full scale
+
+
+def gain_reports(midi):
+    """The Rytm's 5Cs, in order: [state, ...]."""
+    return [int(m.group(1), 16) for m in re.finditer(r"f07d52545c([0-9a-f]{2})f7", bytes(midi).hex())]
+
+
+def dt(e, load, save, brk, pokes=(), host=False):
+    cmd = ["./target/release/dtboot", e.fw, "--load", load, "--card", e.card, "--instr", "50M", "--every", "1000M",
+           "--break", f"{brk:x}", "--save", save]
+    if host:
+        cmd += ["--usb-host", "--usb-midi-real"]
+    for a, v in pokes:
+        cmd += ["--poke", f"{a:x}={v & 0xffffffff:08x}"]
+    r = subprocess.run(cmd, cwd=EMU, env=dict(os.environ, DTEMU_STRICT="1"), capture_output=True, text=True)
+    out = r.stdout + r.stderr
+    ok = r.returncode == 0 and os.path.exists(save) and f"BREAK at {brk:#x}" in out and "FAULT" not in out
+    return ok, out
+
+
+def peek(e, snap, a, n):
+    r = subprocess.run([os.path.join(EMU, "target/release/dtpeek"), snap, "mem", f"{a:x}", str(n)], cwd=EMU,
+                       env=dict(os.environ, DTEMU_FW=e.fw), capture_output=True, text=True, check=True)
+    return bytes(int(x, 16) for line in r.stdout.splitlines() for x in line.split(":", 1)[1].split())
+
+
+def out_words(e, snap, off):
+    """the 16 output slots' 32 frames x (L, R) at +off, signed 24-bit"""
+    d = peek(e, snap, 0x80000000, 16 * 2048)
+    s24 = lambda v: (v & 0xffffff) - (1 << 24) if v & 0x800000 else v & 0xffffff
+    return [[s24(int.from_bytes(d[s * 2048 + 64 * f + off + 4 * c:][:4], "big")) for f in range(32) for c in (0, 1)]
+            for s in range(16)]
+
+
+def mix_coef(e, name, snap, clip=False):
+    """{"pre": k, "post": k}: the USB coefficient each mixer applies now (from snap, a snapshot of a run). clip: the
+    ring at full scale with the delay at full scale and full gain on the same sign (the sum 1.65 x full scale at 4x):
+    the output words instead (they must sit at the clip, 0x7fffff / 0x800000, not wrap)."""
+    res, at = {}, snap
+    for mx in ("pre", "post"):
+        m = MIX[mx]
+        ent = os.path.join(e.tmp, f"{name}_{mx}_entry.snap")
+        ok, out = dt(e, at, ent, m["entry"])
+        check(f"{name}: a stop at the {mx.upper()} mixer's entry", ok, "" if ok else out[-300:])
+        if not ok:
+            return None
+        at = ent
+        blk = MIX_RING + int.from_bytes(peek(e, ent, MIX_IDX, 4), "big") * 1536
+        zero = [(a, 0) for a in GAINS] + [(DELAY_BUF + 4 * i, 0) for i in range(64)] + \
+               [(REVERB_BUF + 4 * i, 0) for i in range(64)] + [(blk + 48 * f + 4 * c, 0) for f in range(32) for c in m["ch"]]
+        cases = {}
+        for case in ("zero", "ring"):
+            p = dict(zero)
+            if case == "ring" or clip:
+                sample = (0x7fffffff if mx == "post" else -0x7fffffff) if clip else XS
+                p.update({blk + 48 * f + 4 * c: sample for f in range(32) for c in m["ch"]})
+            if clip:   # the delay on the ring term's sign at full gain (PRE subtracts it, POST adds it)
+                p.update({DELAY_BUF + 4 * i: 0x7fffffff for i in range(64)})
+                p.update({a: 0x7fffffff for a in GAINS})
+            sn = os.path.join(e.tmp, f"{name}_{mx}_{case}.snap")
+            ok, out = dt(e, ent, sn, m["rts"], sorted(p.items()))
+            check(f"{name}: {mx.upper()} run to its rts ({case})", ok, "" if ok else out[-300:])
+            if not ok:
+                return None
+            cases[case] = out_words(e, sn, m["off"])
+            if clip:
+                break
+        if clip:
+            before = out_words(e, ent, m["off"])
+            slot = max(range(16), key=lambda s: sum(a != b for a, b in zip(before[s], cases["zero"][s])))
+            res[mx] = sorted(set(cases["zero"][slot]))
+            continue
+        slot = max(range(16), key=lambda s: sum(a != b for a, b in zip(cases["zero"][s], cases["ring"][s])))
+        d = sorted(set(a - b for a, b in zip(cases["ring"][slot], cases["zero"][slot])))
+        res[mx] = d[0] / (XS >> 8) if len(d) == 1 else None
+        print(f"  [{name}] {mx}: output slot {slot}, ring alone minus zero: {d[:4]} -> x{res[mx]}", flush=True)
+    return res
+
+
+def near(k, want):
+    return k is not None and abs(k - want) < 0.002
+
+
+def gain_run(e, name, length, events=(), extra=()):
+    snap = os.path.join(e.tmp, f"{name}.snap")
+    e.run(name, length, events, extra=(*extra, "--save", snap))
+    return snap
+
+
+def t_gainon(e):
+    """5B 01: both mixers take the host's USB channels at 4x (0.651); answered 5C 01."""
+    snap = gain_run(e, "gainon", 500, [(300, "sx", f"{HDR}5B01F7")])
+    rep = gain_reports(e.midi)
+    check("gainon: answered 5C 01", rep == [1], rep)
+    k = mix_coef(e, "gainon", snap)
+    check("gainon: PRE takes USB 2/3 at x0.651 (4 x stock's 0.163)", k and near(k["pre"], 0.651064), k)
+    check("gainon: POST takes USB 0/1 at x0.651", k and near(k["post"], 0.651064), k)
+
+
+def t_gainoff(e):
+    """5B 01, 5B 00, 5B 7F: back to stock's 0.163 in both mixers; answered 5C 01, 00, 00 (the ask)."""
+    snap = gain_run(e, "gainoff", 600, [(200, "sx", f"{HDR}5B01F7"), (300, "sx", f"{HDR}5B00F7"),
+                                        (400, "sx", f"{HDR}5B7FF7")])
+    rep = gain_reports(e.midi)
+    check("gainoff: answered 5C 01, 00, 00", rep == [1, 0, 0], rep)
+    k = mix_coef(e, "gainoff", snap)
+    check("gainoff: PRE at stock's x0.163", k and near(k["pre"], 0.162766), k)
+    check("gainoff: POST at stock's x0.163", k and near(k["post"], 0.162766), k)
+
+
+def t_gaindown(e):
+    """5B 01, then the host browns out and comes back (port down): stock again without a word from the host; its
+    ask after the re-plug is answered 5C 00."""
+    snap = gain_run(e, "gaindown", 1100, [(150, "sx", f"{HDR}5B01F7"), (450, "gone", (450, 600)),
+                                          (900, "sx", f"{HDR}5B7FF7")])
+    rep = gain_reports(e.midi)
+    check("gaindown: answered 5C 01, then 5C 00 to the ask after the re-plug", rep == [1, 0], rep)
+    k = mix_coef(e, "gaindown", snap)
+    check("gaindown: PRE back at stock's x0.163", k and near(k["pre"], 0.162766), k)
+    check("gaindown: POST back at stock's x0.163", k and near(k["post"], 0.162766), k)
+
+
+def t_gainnohost(e):
+    """No 5B on USB (Overbridge, or a Sidecar that never asks): stock's 0.163 and no 5C; FX IN (26 01) and a 5B 01 on
+    DIN (not a host link) change nothing either."""
+    snap = gain_run(e, "gainnohost", 600, [(200, "sx", f"{HDR}2601F7"), (300, "din", f"{HDR}5B01F7")])
+    rep = gain_reports(e.midi)
+    check("gainnohost: no 5C", rep == [], rep)
+    k = mix_coef(e, "gainnohost", snap)
+    check("gainnohost: PRE at stock's x0.163", k and near(k["pre"], 0.162766), k)
+    check("gainnohost: POST at stock's x0.163", k and near(k["post"], 0.162766), k)
+
+
+def t_gainclip(e):
+    """At 4x a full-scale USB sample plus a full delay return on the same sign (1.65 x full scale): every output word
+    at the clip (PRE 0x800000, POST 0x7fffff, as stock's own sum), none wrapped: the caller's MACSR saturates."""
+    snap = gain_run(e, "gainclip", 500, [(300, "sx", f"{HDR}5B01F7")])
+    w = mix_coef(e, "gainclip", snap, clip=True)
+    check("gainclip: PRE's words all at -full scale (0x800000)", w and w["pre"] == [-0x800000], w and w["pre"][:4])
+    check("gainclip: POST's words all at +full scale (0x7fffff)", w and w["post"] == [0x7fffff], w and w["post"][:4])
+
+def t_gainstale(e):
+    """A 5B whose answer is still owed when the port drops is not answered to the next host. 5B 01, the
+    host gone 0.5 M (2.5 ms) later, before fxin_tick's answer (a 50 ms tick); back at 500. No 5C from the old ask; the
+    new host's own ask (5B 7F at 900) is answered once, 5C 00 (stock: the port went down).
+    Whether the tick lands in those 0.5 M depends on the UI tick's phase in the base snapshot (on some bases it does, and
+    the 5C 01 goes to the old host before the drop), so the 5B goes in at five points across a tick: in every run the
+    new link gets no 5C 01 (none after its port-up 27 00), and in at least one the answer was still owed at the drop."""
+    owed = 0
+    for at in range(300, 310, 2):
+        snap = gain_run(e, "gainstale", 1100, [(at, "sx", f"{HDR}5B01F7"), (at, "gone", (at + 0.5, 500)),
+                                               (900, "sx", f"{HDR}5B7FF7")])
+        rep = gain_reports(e.midi)
+        h = bytes(e.midi).hex()
+        ups = [m.start() for m in re.finditer(r"f07d52542700f7", h) if m.start() % 2 == 0]
+        new = gain_reports(bytes.fromhex(h[ups[1]:])) if len(ups) >= 2 else None
+        owed += rep == [0]
+        print(f"  [gainstale] 5B at {at} M: 5Cs {rep}, on the new link {new}")
+        check(f"gainstale {at} M: the new link gets only its own ask's answer (5C 00), nothing owed from before the drop",
+              new == [0], (rep, new))
+    check("gainstale: in at least one run the answer was owed at the drop (5C 00 only)", owed >= 1, owed)
+    k = mix_coef(e, "gainstale", snap)
+    check("gainstale: PRE at stock's x0.163", k and near(k["pre"], 0.162766), k)
+    check("gainstale: POST at stock's x0.163", k and near(k["post"], 0.162766), k)
+
+
+def t_gainhello(e):
+    """A host that restarts with the USB port up (an engine restart or rollback) asks for the hello again
+    (3C 01 01: flags bit 0, 0026's re-hello); the gain goes back to stock then, before the hello, so 4x lasts only
+    while the host that asked for it is there: 5B 01, then the re-hello ask with no 5B after it: x0.163 in both
+    mixers. A keepalive without the flag (3C 01 00) leaves 4x on."""
+    snap = gain_run(e, "gainhello", 800, [(200, "sx", f"{HDR}5B01F7"), (300, "sx", f"{HDR}3C0100F7"),
+                                          (450, "sx", f"{HDR}3C0101F7")])
+    rep = gain_reports(e.midi)
+    check("gainhello: the 5B 01 answered 5C 01, nothing unasked after the re-hello", rep == [1], rep)
+    hellos = len(re.findall(r"f07d525435", bytes(e.midi).hex()))
+    check("gainhello: a hello after the ask (the link's hellos: at least 2)", hellos >= 2, hellos)
+    k = mix_coef(e, "gainhello", snap)
+    check("gainhello: PRE back at stock's x0.163 after the re-hello ask", k and near(k["pre"], 0.162766), k)
+    check("gainhello: POST back at stock's x0.163", k and near(k["post"], 0.162766), k)
+    snap = gain_run(e, "gainkeep", 600, [(200, "sx", f"{HDR}5B01F7"), (300, "sx", f"{HDR}3C0100F7")])
+    k = mix_coef(e, "gainkeep", snap)
+    check("gainhello: a keepalive without the flag keeps 4x (PRE x0.651)", k and near(k["pre"], 0.651064), k)
+
+
+# ---- the 4x return gain with 0026's FX gate (fxg; x3-plan O3): the return mixers sit outside the gate's skipped
+# ranges, so they run with the gate closed and during its flush, and the gain is the host's alone (the gate couples
+# nothing to it). The gate's state from 0026's `fxg` (offsets as fxg_emu.py's FXG: state byte +1, opens +28).
+GATE_ON, GATE_OFF = f"{HDR}5A016D01F7", f"{HDR}5A016D00F7"
+
+
+def gate(e, snap):
+    """(fxg.state, fxg.opens) in snap, or None when the build has no gate"""
+    m = json.load(open(os.path.join(e.out, "manifest.json")))
+    a = (m.get("elek") or {}).get("symbols", {}).get("rytm-0026-remote-ui:fxg")
+    if a is None:
+        return None
+    return peek(e, snap, a + 1, 1)[0], int.from_bytes(peek(e, snap, a + 28, 4), "big")
+
+
+def t_gaingate(e):
+    """The gate closed (the host's 5A 01 6D 01, stopped), then 5B 01: answered 5C 01, the gate still closed, and both
+    mixers take the host's USB channels at 4x (the mixers run while the gate is closed)."""
+    snap = gain_run(e, "gaingate", 600, [(200, "sx", GATE_ON), (300, "sx", f"{HDR}5B01F7")])
+    rep = gain_reports(e.midi)
+    check("gaingate: answered 5C 01", rep == [1], rep)
+    g = gate(e, snap)
+    check("gaingate: the gate closed (fxg.state 1)", g is not None and g[0] == 1, g)
+    k = mix_coef(e, "gaingate", snap)
+    check("gaingate: PRE takes USB 2/3 at x0.651 with the gate closed", k and near(k["pre"], 0.651064), k)
+    check("gaingate: POST takes USB 0/1 at x0.651 with the gate closed", k and near(k["post"], 0.651064), k)
+
+
+def t_gainopen(e):
+    """5B 01, the gate closed, then opened (5A 01 6D 00): 4x stays through the flush (state 2, 2 s) and after it (the
+    gate open, opened once); no 5C but the one answer."""
+    ev = [(200, "sx", f"{HDR}5B01F7"), (300, "sx", GATE_ON), (400, "sx", GATE_OFF)]
+    for name, length, want in (("gainflush", 600, 2), ("gainopen", 1100, 0)):
+        snap = gain_run(e, name, length, ev)
+        rep = gain_reports(e.midi)
+        check(f"{name}: answered 5C 01 only", rep == [1], rep)
+        g = gate(e, snap)
+        check(f"{name}: the gate {'flushing (fxg.state 2)' if want == 2 else 'open after the flush (fxg.state 0)'}, "
+              "opened once", g is not None and g[0] == want and g[1] == 1, g)
+        k = mix_coef(e, name, snap)
+        check(f"{name}: PRE at x0.651", k and near(k["pre"], 0.651064), k)
+        check(f"{name}: POST at x0.651", k and near(k["post"], 0.651064), k)
+
+
+def sym_peek(e, snap, name, off, n=4):
+    """n bytes at offset off of one of 0026's symbols in snap, as a big-endian int; None without the symbol"""
+    m = json.load(open(os.path.join(e.out, "manifest.json")))
+    a = (m.get("elek") or {}).get("symbols", {}).get("rytm-0026-remote-ui:" + name)
+    return None if a is None else int.from_bytes(peek(e, snap, a + off, n), "big")
+
+
+def t_gainclear(e):
+    """Q4 pinned: the gate's own clears leave the gain alone. (a) 5B 01, the gate closed (6D 01), then the
+    host sends keepalives only: the self-clear (10 s without an FX request; fxl.silentclears 1) opens the gate through its
+    flush and 4x stays, no second 5C. (b) 6D 02, the link drops and comes back, 5B 01 on the new link, then nothing but
+    the 5B: the quiet (10 s after the port came up) clears the mode (fxo.mode 0, qclears 1), the gate stays open and 4x
+    stays. 5C 01 only in each."""
+    keep = [(t, "sx", f"{HDR}3C0100F7") for t in range(400, 3800, 100)]
+    snap = gain_run(e, "gainclear", 3900, [(200, "sx", f"{HDR}5B01F7"), (300, "sx", GATE_ON), *keep])
+    rep = gain_reports(e.midi)
+    check("gainclear self-clear: answered 5C 01 only", rep == [1], rep)
+    sc = sym_peek(e, snap, "fxl", 16)
+    g = gate(e, snap)
+    check("gainclear self-clear: one self-clear (fxl.silentclears 1)", sc == 1, sc)
+    check("gainclear self-clear: the gate open after its flush (fxg.state 0, opened once)", g is not None and g[0] == 0 and g[1] == 1, g)
+    k = mix_coef(e, "gainclear", snap)
+    check("gainclear self-clear: PRE at x0.651", k and near(k["pre"], 0.651064), k)
+    check("gainclear self-clear: POST at x0.651", k and near(k["post"], 0.651064), k)
+    # the 6D 02 after the base link's first hello (about 110 M): at 100 M it can meet the tick before the hello
+    # (depending on the tick's phase in the base snapshot), and fxo_run drops a request with no hello out by design
+    snap = gain_run(e, "gainquiet", 2900, [(160, "sx", f"{HDR}5A016D02F7"), (200, "gone", (200, 394)),
+                                           (500, "sx", f"{HDR}5B01F7")])
+    rep = gain_reports(e.midi)
+    check("gainclear quiet: the 6D 02 taken before the drop (answered 2D 01 6D 00, mode 2)",
+          re.search(r"f07d52542d016d0002", bytes(e.midi).hex()) is not None)
+    check("gainclear quiet: answered 5C 01 only", rep == [1], rep)
+    g = gate(e, snap)
+    mode, qc = sym_peek(e, snap, "fxo", 12), sym_peek(e, snap, "fxo", 36)
+    check("gainclear quiet: the quiet cleared the mode (fxo.mode 0, qclears 1)", mode == 0 and qc == 1, (mode, qc))
+    check("gainclear quiet: the gate open throughout (fxg.state 0, never opened)", g is not None and g[0] == 0 and g[1] == 0, g)
+    k = mix_coef(e, "gainquiet", snap)
+    check("gainclear quiet: PRE at x0.651", k and near(k["pre"], 0.651064), k)
+    check("gainclear quiet: POST at x0.651", k and near(k["post"], 0.651064), k)
+
+
+TESTS = {"switch": t_switch, "delay": t_delay, "reverb": t_reverb, "off": t_off, "gone": t_gone, "mix": t_mix, "dumpcut": t_dumpcut, "flagreset": t_flagreset,
+         "gainon": t_gainon, "gainoff": t_gainoff, "gaindown": t_gaindown, "gainnohost": t_gainnohost, "gainclip": t_gainclip,
+         "gainstale": t_gainstale, "gainhello": t_gainhello, "gaingate": t_gaingate, "gainopen": t_gainopen,
+         "gainclear": t_gainclear}
 
 
 def main():

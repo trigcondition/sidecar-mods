@@ -11,8 +11,15 @@ W=${TAG}w
 SYX=$(ls "$ROOT"/build/Analog-Rytm_MKII_OS*_"$TAG".syx | head -1)
 [ -f "$SYX" ] && [ -d "$ROOT/build/emu/$TAG" ] || { echo "build $TAG and run tools/emu/us_base.sh $TAG first"; exit 1; }
 mkdir -p "$ROOT/build/emu/$W"
-cp "$ROOT/build/emu/$TAG"/* "$ROOT/build/emu/$W"/
+# the build's files only: tests leave folders (steps-*) in the build dir, which cp without -r refuses
+find "$ROOT/build/emu/$TAG" -maxdepth 1 -type f -exec cp {} "$ROOT/build/emu/$W"/ \;
 rm -f "$ROOT"/build/emu/$W/lag-*.json
+# a suites.py job reads its builds from its own RYTM_OUT_ROOT (the manifests and .elf objects): give it TAGw's too, or a
+# test that made the base here finds no manifest for it there
+if [ -n "$RYTM_OUT_ROOT" ] && [ "$(cd "$RYTM_OUT_ROOT" 2>/dev/null && pwd)" != "$ROOT/build/emu" ]; then
+  mkdir -p "$RYTM_OUT_ROOT/$W"
+  for f in "$ROOT/build/emu/$W"/manifest.json "$ROOT/build/emu/$W"/*.elf; do [ -f "$f" ] && cp "$f" "$RYTM_OUT_ROOT/$W"/; done
+fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 python3 "$ROOT/tools/emu/lag_emu.py" --wavs "$TMP/wav"

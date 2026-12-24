@@ -137,5 +137,72 @@ class LinkedParams(unittest.TestCase):
         build.check_linked_params(build.load_mods({"0021-ext"}), {"0021-ext"})
 
 
+class ElekArea(unittest.TestCase):
+    """A mod with [elek] subscribe / contribute / storage builds only in the area."""
+    ALL = {"0021-ext", "0022-looper", "0026-remote-ui", "0027-elekloader", "0029-sendfx-ui"}
+
+    def test_outside_the_area_refused(self):
+        for mid in ("0022-looper", "0021-ext"):
+            mods = build.load_mods(self.ALL)
+            for m in ("0021-ext", "0022-looper"):
+                mods[m]["area"] = "elek"
+            mods[mid].pop("area")
+            with self.assertRaises(SystemExit) as cm:
+                build.check_elek_area(mods, self.ALL)
+            self.assertIn(mid, str(cm.exception))
+
+    def test_the_area_build_passes(self):
+        mods = build.load_mods(self.ALL)
+        for m in ("0021-ext", "0022-looper"):
+            mods[m]["area"] = "elek"
+        build.check_elek_area(mods, self.ALL)
+
+
+class BundleNames(unittest.TestCase):
+    """A contribute's sym: reloc is a name the bundle's one link unit finds: two members defining it are refused."""
+    MODS = {"a": {"_elek": {"contribute": [{"to": "core_params", "relocs": [[0, "abs32", "sym:my_entry", 0]]}]}},
+            "b": {}}
+
+    def test_contribute_name_defined_twice_refused(self):
+        with self.assertRaises(SystemExit) as cm:
+            build.check_bundle_names(["a", "b"], self.MODS, [], [], {"a": {"my_entry"}, "b": {"my_entry"}})
+        self.assertIn("a's my_entry is also defined by ['b']", str(cm.exception))
+
+    def test_contribute_name_defined_once_passes(self):
+        build.check_bundle_names(["a", "b"], self.MODS, [], [], {"a": {"my_entry"}, "b": {"other"}})
+
+    def test_second_first_in_line_core_params_refused(self):
+        mods = {"a": {"_elek": {"contribute": [{"to": "core_params", "order": 0,
+                                                "relocs": [[0, "abs32", "sym:a_param", 0]]}]}},
+                "b": {"_elek": {"contribute": [{"to": "core_params", "order": -5,
+                                                "relocs": [[0, "abs32", "sym:b_param", 0]]}]}}}
+        with self.assertRaises(SystemExit) as cm:
+            build.check_bundle_names(["a", "b"], mods, [], [], {"a": {"a_param"}, "b": {"b_param"}})
+        self.assertIn("only one core_params entry may have order <= 0", str(cm.exception))
+
+    def test_one_first_in_line_core_params_passes(self):
+        mods = {"a": {"_elek": {"contribute": [{"to": "core_params", "order": 0,
+                                                "relocs": [[0, "abs32", "sym:a_param", 0]]}]}},
+                "b": {"_elek": {"contribute": [{"to": "core_params", "order": 10,
+                                                "relocs": [[0, "abs32", "sym:b_param", 0]]},
+                                               {"to": "ev_tick", "order": 0,
+                                                "relocs": [[0, "abs32", "sym:b_tick", 0]]}]}}}
+        build.check_bundle_names(["a", "b"], mods, [], [], {"a": {"a_param"}, "b": {"b_param", "b_tick"}})
+
+
+class DevBundle(unittest.TestCase):
+    """A bundle that holds 0031 is named, versioned and titled as a dev build."""
+
+    def test_release_bundle_unchanged(self):
+        v, title, dev = build.bundle_identity(["0021-ext", "0026-remote-ui"], "0.5.0")
+        self.assertEqual((v, title, dev), ("0.5.0", build.BUNDLE_META["title"], ""))
+
+    def test_bundle_with_0031(self):
+        v, title, dev = build.bundle_identity(["0021-ext", "0031-remote-keys"], "0.5.0")
+        self.assertEqual(v, "0.5.0-rkdev")
+        self.assertTrue(title.startswith("DEV BUILD") and "DEV" in dev, (title, dev))
+        self.assertIn("0031-remote-keys", dev)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -44,7 +44,7 @@ These never bend. If a task seems to need one broken, stop and ask your human.
 
 Mods in the Sidecar build: 0014 hidden machines, 0021 external voices and user slots, 0022 looper and shared
 switches, 0023 SD folder in the sample browser, 0025 send FX reporter, 0026 remote UI (the Rytm as a terminal), 0027
-elekloader's core, 0029 AMPLITUDE 2 / SEND FX pages, 0030 FX in. The build set is in `Makefile` (`RELEASE_MODS`) and
+elekloader's core, 0029 AMPLITUDE 2 / SEND FX pages, 0030 FX in, 0032 DIN MIDI OUT fix. The build set is in `Makefile` (`RELEASE_MODS`) and
 `tools/build_rui.sh`.
 
 **The two repos meet over SysEx.** The Rytm mods and the Sidecar engine talk on the Rytm's USB MIDI port with
@@ -123,8 +123,7 @@ baseline build -> failing emulator test -> fix -> regenerate stub.s -> build -> 
 
 **Where to run things.** Edit the sources in the repo root. Build and test in the 1.74 port: run
 `python3 tools/ostarget.py port 1.74` after every edit, then `cd build/os/1.74` and run Steps 1 to 5 there
-(`tools/build_rui.sh`, `us_base.sh`, the `*_emu.py` tests, `suites.py`). Run from the repo root, the same commands build
-for OS 1.73, which the emulator tests no longer use.
+(`tools/build_rui.sh`, `us_base.sh`, the `*_emu.py` tests, `suites.py`). `make` builds OS 1.74 only; `OS=1.73` is refused.
 
 ### Step 0. Branch
 
@@ -235,7 +234,7 @@ Not part of a contributor's pull request:
 
 - `tools/emu/suites.py <tag> --full` (every suite) and the flash rehearsals both ways (stock to new, new to stock,
   previous release to new, per OS) are for **release candidates**.
-- The 1.74 crosscheck (`tools/ostarget.py crosscheck`), `make release OS=1.74` and `make release-check OS=1.74`.
+- `make release OS=1.74` and `make release-check OS=1.74` (the 1.73/1.74 crosscheck is retired: no 1.73 image is built).
 - The decision to flash, and the flash.
 
 If your change is risky, say so in the PR and say which of these you think it needs. Do not run `--full` as a habit.

@@ -146,8 +146,101 @@ try_send:
 	mov3q.l #1,%d0
 	jra .L8
 	.size	try_send, .-try_send
+	.align	2
+	.globl	fxin_sysex
+	.type	fxin_sysex, @function
+fxin_sysex:
+	move.l %d2,-(%sp)
+	move.l 12(%sp),%a1
+	mov3q.l #6,%d1
+	move.l 8(%sp),%a0
+	move.l 16(%sp),%d0
+	cmp.l %a1,%d1
+	jge .L25
+	mvz.b (%a0),%d1
+	cmp.l #240,%d1
+	jeq .L26
+.L25:
+	clr.l %d0
+.L24:
+	move.l (%sp)+,%d2
+	rts
+.L26:
+	mvz.b 1(%a0),%d1
+	moveq #125,%d2
+	cmp.l %d1,%d2
+	jne .L25
+	mvz.b 2(%a0),%d1
+	moveq #82,%d2
+	cmp.l %d1,%d2
+	jne .L25
+	mvz.b 3(%a0),%d1
+	moveq #84,%d2
+	cmp.l %d1,%d2
+	jne .L25
+	mvz.b 4(%a0),%d1
+	moveq #60,%d2
+	cmp.l %d1,%d2
+	jne .L28
+	mov3q.l #7,%d1
+	cmp.l %a1,%d1
+	jeq .L25
+	mvz.b 5(%a0),%d1
+	subq.l #1,%d1
+	tst.l %d1
+	jne .L25
+	move.b 6(%a0),%d1
+	btst #0,%d1
+	jeq .L25
+	mov3q.l #2,%d1
+	cmp.l %d0,%d1
+	jeq .L29
+	subq.l #4,%d0
+	tst.l %d0
+	jne .L25
+.L29:
+	move.l #-349537232,%d0
+	move.l %d0,fxin_gain
+	jra .L25
+.L28:
+	moveq #91,%d2
+	cmp.l %d1,%d2
+	jne .L25
+	mov3q.l #2,%d1
+	cmp.l %d0,%d1
+	jeq .L30
+	subq.l #4,%d0
+	tst.l %d0
+	jeq .L30
+.L33:
+	mov3q.l #1,%d0
+	jra .L24
+.L30:
+	mov3q.l #1,%d0
+	cmp.l 1094562388.l,%d0
+	jne .L31
+	move.b 5(%a0),%d0
+	mvz.b %d0,%d1
+	lsr.l #1,%d1
+	jne .L31
+	tst.b %d0
+	jeq .L34
+	move.l #-1398148928,%d0
+.L32:
+	move.l %d0,fxin_gain
+.L31:
+	move.w gain_req,%d0
+	addq.l #1,%d0
+	move.w %d0,gain_req
+	jra .L33
+.L34:
+	move.l #-349537232,%d0
+	jra .L32
+	.size	fxin_sysex, .-fxin_sysex
 	.text
 .LC0:
+	.base64	"8H1SVFwA9w=="
+.LC1:
 	.string	"\360}RT'"
 	.ascii	"\367"
 	.text
@@ -155,48 +248,98 @@ try_send:
 	.globl	fxin_tick
 	.type	fxin_tick, @function
 fxin_tick:
-	link.w %fp,#-44
-	addq.l #1,st+16
-	movem.l #1036,(%sp)
+	link.w %fp,#-56
+	mov3q.l #1,%d0
+	movem.l #3100,(%sp)
 	move.w 1075551848,%d2
+	lea st,%a2
 	move.l 1094562388,%d1
-	move.l %d1,-32(%fp)
-	mov3q.l #1,%d1
-	cmp.l -32(%fp),%d1
-	seq %d0
-	neg.l %d0
-	tst.b st+2.l
-	jne .L25
-	move.w %d2,st
-	move.b %d1,st+2
-.L25:
-	mov3q.l #1,%d1
-	tst.b st+3.l
-	jne .L26
-	cmp.l -32(%fp),%d1
-	jne .L28
-	moveq #1,%d1
-	move.b %d1,st+4
-	jra .L28
-.L26:
-	cmp.l -32(%fp),%d1
-	jeq .L28
-	move.l #1180191025,%a0
-	cmp.l 1075551844.l,%a0
-	jne .L28
-	move.l #1180191024,%a1
-	move.l %a1,1075551844
-.L28:
-	move.b %d0,st+3
-	mvz.w st,%d1
-	mvz.w %d2,%d0
+	addq.l #1,st+16
 	cmp.l %d1,%d0
-	jne .L29
-	tst.b st+4.l
-	jeq .L30
-.L29:
+	seq %d3
+	move.l %d1,-34(%fp)
+	neg.l %d3
+	tst.b st+2.l
+	jne .L51
+	moveq #1,%d1
+	move.w %d2,(%a2)
+	move.b %d1,st+2
+.L51:
+	mov3q.l #1,%d0
+	tst.b st+3.l
+	jeq .L52
+	cmp.l -34(%fp),%d0
+	jeq .L53
+	move.l #1180191025,%d1
+	cmp.l 1075551844.l,%d1
+	jne .L54
+	move.l #1180191024,%a0
+	move.l %a0,1075551844
+.L54:
+	move.l #-349537232,%d1
+	cmp.l fxin_gain.l,%d1
+	jeq .L55
+	move.l %d1,fxin_gain
+.L55:
+	lea gain_req,%a0
+	move.w (%a0),st+32
+	jra .L53
+.L52:
+	cmp.l -34(%fp),%d0
+	jne .L54
+.L53:
+	tst.b st+34.l
+	jne .L56
+	moveq #1,%d0
+	lea gain_req,%a3
+	move.w (%a3),st+32
+	move.b %d0,st+34
+.L56:
+	mvz.w st+32,%d1
+	mvz.w gain_req,%d0
+	cmp.l %d1,%d0
+	jeq .L57
+	move.w gain_req,%d1
 	mov3q.l #7,-(%sp)
 	pea .LC0
+	move.l %fp,%d4
+	add.l #-16,%d4
+	move.l %d4,-(%sp)
+	move.w %d1,-30(%fp)
+	jsr memcpy
+	lea (12,%sp),%sp
+	mov3q.l #7,-(%sp)
+	move.l %d4,-(%sp)
+	move.l #-1398148928,%a0
+	cmp.l fxin_gain.l,%a0
+	seq %d0
+	neg.l %d0
+	move.b %d0,-11(%fp)
+	jsr try_send
+	addq.l #8,%sp
+	tst.l %d0
+	jeq .L57
+	move.w -30(%fp),%a3
+	move.w %a3,st+32
+.L57:
+	tst.b st+3.l
+	jne .L59
+	mov3q.l #1,%d0
+	cmp.l -34(%fp),%d0
+	jne .L59
+	moveq #1,%d1
+	move.b %d1,st+4
+.L59:
+	mvz.w (%a2),%d1
+	mvz.w %d2,%d0
+	move.b %d3,st+3
+	cmp.l %d1,%d0
+	jne .L60
+	tst.b st+4.l
+	jeq .L61
+.L60:
+	mov3q.l #7,-(%sp)
+	pea .LC1
 	move.l %fp,%d3
 	add.l #-16,%d3
 	move.l %d3,-(%sp)
@@ -212,55 +355,55 @@ fxin_tick:
 	jsr try_send
 	addq.l #8,%sp
 	tst.l %d0
-	jeq .L30
+	jeq .L61
 	clr.b %d0
-	move.w %d2,st
+	move.w %d2,(%a2)
 	move.b %d0,st+4
-.L30:
+.L61:
 	mov3q.l #1,%d1
-	cmp.l -32(%fp),%d1
-	jne .L24
-	move.b st+5,%d2
-	mvz.b %d2,%d0
-	move.w %d2,%a1
+	cmp.l -34(%fp),%d1
+	jne .L50
+	move.b st+5,%d3
 	moveq #19,%d2
-	move.l %d0,-32(%fp)
-	cmp.l %d0,%d2
-	jcs .L33
+	mvz.b %d3,%d4
+	cmp.l %d4,%d2
+	jcs .L64
 	clr.l %d1
-.L33:
+.L64:
 	sub.l %a0,%a0
-	move.l #stem_voice,%d2
-.L36:
-	mvz.b (%a0,%d2.l),%d0
-	add.l #1076432344,%d0
-	move.l %d0,%a2
-	mvz.b (%a2),%d0
-	lea lfo_track_array,%a2
+	lea stem_voice,%a2
+	lea lfo_track_array,%a1
+.L67:
+	mvz.b (%a2,%a0.l),%d0
+	move.l %d0,%a3
+	add.l #1076432344,%a3
+	mvz.b (%a3),%d0
 	muls.w #42,%d0
-	mvs.w 76(%a2,%d0.l*2),%d0
+	mvs.w 76(%a1,%d0.l*2),%d0
 	tst.l %d0
-	jlt .L41
+	jlt .L72
 	add.l #128,%d0
 	asr.l #8,%d0
 	cmp.l #128,%d0
-	jne .L35
+	jne .L66
 	moveq #127,%d0
-	jra .L35
-.L41:
+	jra .L66
+.L72:
 	clr.l %d0
-.L35:
+.L66:
 	move.b %d0,-26(%fp,%a0.l)
 	addq.l #1,%a0
 	moveq #8,%d0
 	cmp.l %a0,%d0
-	jne .L36
-	mvz.b -2147457946,%d0
+	jne .L67
+	move.l #-2147457946,%a0
 	moveq #127,%d2
-	move.l #-260222380,%a0
+	mvz.b (%a0),%d0
+	lea st+6,%a2
 	lsr.l #7,%d0
 	move.b %d0,-18(%fp)
-	move.b -2147457946,%d0
+	move.b (%a0),%d0
+	move.l #-260222380,%a0
 	move.l %a0,-16(%fp)
 	sub.l %a0,%a0
 	and.l %d2,%d0
@@ -268,14 +411,13 @@ fxin_tick:
 	move.b %d0,-17(%fp)
 	moveq #80,%d0
 	move.b %d2,-1(%fp)
-	move.l #st+6,%d2
 	move.b %d0,-12(%fp)
-.L37:
-	move.b -26(%fp,%a0.l),%d3
-	move.b (%a0,%d2.l),%d0
+.L68:
+	move.b -26(%fp,%a0.l),%d2
+	move.b (%a2,%a0.l),%d0
 	addq.l #1,%a0
-	move.b %d3,-12(%a0,%fp.l)
-	eor.l %d3,%d0
+	move.b %d2,-12(%a0,%fp.l)
+	eor.l %d2,%d0
 	tst.b %d0
 	sne %d0
 	mvs.b %d0,%d0
@@ -283,35 +425,33 @@ fxin_tick:
 	or.l %d0,%d1
 	moveq #10,%d0
 	cmp.l %a0,%d0
-	jne .L37
-	move.l -32(%fp),%d0
-	cmp.l #255,%d0
-	jeq .L38
-	move.l %a1,%d0
+	jne .L68
+	cmp.l #255,%d4
+	jeq .L69
+	move.l %d3,%d0
 	addq.l #1,%d0
 	move.b %d0,st+5
-.L38:
+.L69:
 	tst.l %d1
-	jeq .L24
+	jeq .L50
 	pea 16.w
 	pea -16(%fp)
 	jsr try_send
 	addq.l #8,%sp
 	tst.l %d0
-	jeq .L24
+	jeq .L50
 	clr.l %d0
-.L40:
-	lea -26(%fp,%d0.l),%a1
-	move.l %d2,%a0
+.L71:
+	lea -26(%fp,%d0.l),%a0
 	moveq #10,%d1
-	move.b (%a1),(%a0,%d0.l)
+	move.b (%a0),(%a2,%d0.l)
 	addq.l #1,%d0
 	cmp.l %d0,%d1
-	jne .L40
+	jne .L71
 	clr.b %d2
 	move.b %d2,st+5
-.L24:
-	movem.l -44(%fp),#1036
+.L50:
+	movem.l -56(%fp),#3100
 	unlk %fp
 	rts
 	.size	fxin_tick, .-fxin_tick
@@ -328,8 +468,21 @@ stem_voice:
 fxin_txsx_gap:
 	.zero	4
 	.align	2
+	.type	gain_req, @object
+	.size	gain_req, 2
+gain_req:
+	.zero	2
+	.globl	fxin_gain
+	.text
+	.align	4
+	.type	fxin_gain, @object
+	.size	fxin_gain, 4
+fxin_gain:
+	.long	-349537232
+	.section	.bss
+	.align	2
 	.type	st, @object
-	.size	st, 32
+	.size	st, 36
 st:
-	.zero	32
+	.zero	36
 	.ident	"GCC: (GNU) 16.2.0"

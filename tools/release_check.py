@@ -18,14 +18,18 @@ at the pinned vendor/elekloader:
 Each image must have our build's MAIN OS byte for byte (--expect), and sections 1, 2 (the bootstrap,
 also by its pinned sha256, docs/HAZARDS.md), 5 and 8 as stock. Then the refusals: the bundle without a
 core, and with each core of re/os/<os>.toml refuse_cores (core-ar2 0.2 from upstream's 92a99c9, the last 1.73 core;
-on 1.74 also 0.6, 0.13 and the pinned elekloader's own, 0.19) are refused, by the storage guard.
+on 1.74 also 0.6, 0.13 and the pinned elekloader's own, 0.19) are refused (an overlap, or a core older than the
+storage fields ask for).
 
 The OS is the tree's (re/symbols.toml [meta] target): run it in build/os/1.74 for the 1.74 release (make release-check
 OS=1.74 does).
 
+A build with the FX gate on fails unless --fxgate-signoff (registry/fxgate-signoff) has a line for the .syx's own sha256.
+
 Writes only under --work (default build/release_check). Exit status 0: every check passed.
 """
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -33,6 +37,10 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+if os.environ.get("ELEK_CORE_ELEMOD"):
+    # build.py's TEST-ONLY core (the core-ar2 port): nothing built with it is checked for a release
+    sys.exit("release_check: ELEK_CORE_ELEMOD is set: a build on a test-only core is never released; unset it")
 
 ROOT = Path(__file__).resolve().parent.parent
 ELEK_DIR = Path(os.environ.get("ELEK_DIR") or ROOT / "vendor" / "elekloader").resolve()   # as build.py
@@ -51,12 +59,66 @@ MAIN_SECTION = 3
 
 failures = []
 
-from build import CORE_STORE_GUARD                       # noqa: E402  the guard's addresses
-GUARD_ADDRS = {f"0x{a:08x}" for sites in CORE_STORE_GUARD.values() for a, _n in sites}
 
 
 def sha256(b):
     return hashlib.sha256(b).hexdigest()
+
+
+def refusal_reason(out):
+    """The lines of elekloader.patch's output that say why a core is refused: an overlap, or a core older than the
+    bundle needs (tools/test_core_env.py)."""
+    return [l for l in out.splitlines() if "overlap" in l or "needs core" in l]
+
+
+def layout_problem(syx):
+    """Step 3b: None when the storage lockfile the .syx carries (elekloader.patch.lock_from_build) is the committed
+    one (build.LOCKFILE), else what differs (tools/test_lockfile.py)."""
+    if str(ELEK_DIR) not in sys.path:
+        sys.path.insert(0, str(ELEK_DIR))
+    from elekloader.patch import lock_from_build
+    from build import lock_moved
+    return lock_moved(lock_from_build(str(syx)))
+
+
+# Dev-only mods: never in a release (0031-remote-keys, REMOTE KEYS: decided 2026-10-29 and 2026-11-19; built only
+# by RUI_DEV=1 tools/build_rui.sh). Checked on what is published and on our build's MAIN OS.
+DEV_ONLY = ("0031-remote-keys",)
+
+
+def dev_only_claims(root=ROOT):
+    """The registry's claims (detours, patches, caves) owned by a dev-only mod: [(owner, addr, len, stock sha256)]."""
+    import tomllib
+    reg = tomllib.loads((root / "registry" / "allocations.toml").read_text())
+    return [(c["owner"], c["addr"], c.get("expect_len", c.get("size")), c.get("expect_sha256"))
+            for v in reg.values() if isinstance(v, list) for c in v
+            if isinstance(c, dict) and c.get("owner") in DEV_ONLY]
+
+
+DEV_MARK = "rkdev"      # tools/build.py: a bundle with a dev-only mod in it carries this in its version and file name
+
+
+def dev_only_problems(bundle, main, claims, base=ostarget.BASE, names=()):
+    """What of a dev-only mod is in a release: its source in the bundle's build or its name in the description, the
+    dev marker (tools/build.py's -rkdev) in the bundle's version or in a file name of `names`, a bundle site on one
+    of its claims, or a claim's bytes in the MAIN OS (`main`, loaded at `base`; None: not checked, as
+    combine_release has none) not stock. A claim with no stock hash cannot be checked: that is a problem."""
+    bad = [f"bundle built from {s}" for s in bundle.get("build", {}).get("sources", {})
+           if any(s.startswith(m) for m in DEV_ONLY)]
+    bad += [f"bundle description names {m}" for m in DEV_ONLY if m in bundle.get("description", "")]
+    bad += [f"{what} carries the dev marker {DEV_MARK}" for what in
+            [f"bundle version {bundle.get('version')!r}"] + [f"file {n}" for n in names]
+            if DEV_MARK in what]
+    sites = [(int(s["addr"], 16), s["len"]) for s in bundle.get("sites", [])]
+    for owner, addr, n, want in claims:
+        bad += [f"bundle site 0x{a:08x} on {owner}'s claim 0x{addr:08x}" for a, ln in sites if a < addr + n and addr < a + ln]
+        if main is None:
+            continue
+        if not want:
+            bad.append(f"{owner}'s claim 0x{addr:08x} has no stock hash: the MAIN OS cannot be checked there")
+        elif sha256(main[addr - base:addr - base + n]) != want:
+            bad.append(f"MAIN OS at {owner}'s claim 0x{addr:08x} ({n} B) is not stock")
+    return bad
 
 
 def check(ok, what):
@@ -66,15 +128,59 @@ def check(ok, what):
     return ok
 
 
-# Build params that exist for tests only: a release image must carry every one at 0 (0021 idleaudit: the idle sample
-# skip audits instead of skipping; 0021 diag; 0014 test).
-TEST_ONLY_PARAMS = (("0021-ext", "idleaudit"), ("0021-ext", "diag"), ("0014-hidden-machines", "test"))
+# Build params that exist for tests only: a release image must carry every one at 0 (0021 diag; 0014 test). (0.5.3's
+# 0021 idleaudit left with 0021's idle sample skip: on this line the skip is core-ar2's.)
+TEST_ONLY_PARAMS = (("0021-ext", "diag"), ("0014-hidden-machines", "test"))
 
 
 def test_only_params(manifest):
     """the test-only params a build manifest carries with a value other than 0: [(mod, param, value)]"""
     params = manifest.get("params", {})
     return [(m, p, params[m][p]) for m, p in TEST_ONLY_PARAMS if params.get(m, {}).get(p, 0) != 0]
+
+
+# The FX gate (0026-remote-ui, param fxgate; docs/HAZARDS.md): a release with the gate on needs a sign-off for that
+# exact image, written only after the unit checks the docs name were done on a real unit with that build.
+FXGATE_SIGNOFF = ROOT / "registry" / "fxgate-signoff"      # one line per signed image: <sha256 of the .syx> <YYYY-MM-DD>
+FXGATE_DEFAULT = 1                                         # mods/0026-remote-ui/mod.toml, when a manifest does not list it
+
+
+def fxgate_on(manifest):
+    """True when a build manifest's 0026-remote-ui params have the FX gate on (fxgate absent: the mod's default, on)."""
+    return manifest.get("params", {}).get("0026-remote-ui", {}).get("fxgate", FXGATE_DEFAULT) != 0
+
+
+def valid_date(text):
+    """True when text is a real calendar date written YYYY-MM-DD."""
+    if len(text) != 10:
+        return False
+    try:
+        datetime.date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
+def fxgate_problem(manifest, image_sha256, signoff_text):
+    """None when the build is fine for a release: the gate is off, or signoff_text (the sign-off file's text, None when
+    there is no file) holds a line for exactly this image's sha256 with a date. Else what is missing. The gate's state
+    comes from the build manifest next to the .syx (build.py's record of that build), not from the image itself."""
+    if manifest is None:
+        return "no build manifest beside --expect: the FX gate's state cannot be read"
+    if not fxgate_on(manifest):
+        return None
+    signed = []
+    for line in (signoff_text or "").splitlines():
+        f = line.split("#", 1)[0].split()
+        if len(f) == 2 and len(f[0]) == 64 and valid_date(f[1]):
+            signed.append(f[0].lower())
+    if image_sha256.lower() in signed:
+        return None
+    if not signed:
+        return ("the FX gate is on and there is no sign-off for this image (" + image_sha256[:16] + "...): "
+                "the unit checks of docs/HAZARDS.md come first, then a line <sha256> <date> in registry/fxgate-signoff")
+    return (f"the FX gate is on and the sign-off is for another image (this one is {image_sha256[:16]}...): "
+            "a sign-off does not carry over to another build")
 
 
 def elek(*args, ok_codes=(0,)):
@@ -127,19 +233,21 @@ out["check"] = c("check", {"enabled": enabled})
 out["builds"] = {}
 for v in VERSIONS:
     out["version_" + v] = c("version", {"version": v, "enabled": enabled})
-    b = json.loads(call("build", json.dumps({"enabled": enabled, "version": v, "name": "web-" + v}), None))
+    b = json.loads(call("build", json.dumps({"enabled": enabled, "version": v, "name": "web-" + v, "store": STORE}), None))
     out["builds"][v] = {k: b.get(k) for k in ("ok", "error", "sha256", "version", "mods", "untouched",
                                               "gap", "flash_end", "files")}
 print(json.dumps(out))
 '''
 
 
-def web_build(work, files, bundle, versions):
-    """Run the web page's code path; -> its result, and {version: built .syx path}."""
+def web_build(work, files, bundle, versions, lock):
+    """Run the web page's code path with the storage lockfile `lock` as its `store`; -> its result, and
+    {version: built .syx path}."""
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     pre = (f"ELEK = {str(ELEK_DIR)!r}\nWORK = {str(work / 'work')!r}\nSTOCK = {str(STOCK_SYX)!r}\n"
-           f"FILES = {[str(f) for f in files]!r}\nBUNDLE = {str(bundle)!r}\nVERSIONS = {versions!r}\n")
+           f"FILES = {[str(f) for f in files]!r}\nBUNDLE = {str(bundle)!r}\nVERSIONS = {versions!r}\n"
+           f"STORE = {json.loads(Path(lock).read_text())!r}\n")
     p = subprocess.run([sys.executable, "-I", "-c", pre + WEB], cwd=work, capture_output=True, text=True)
     if p.returncode != 0:
         check(False, "web page path ran: " + (p.stdout + p.stderr)[-2000:])
@@ -174,9 +282,20 @@ def main():
     ap.add_argument("--expect", required=True, type=Path, help="our build's MAIN OS (build/mainos_<tag>.bin)")
     ap.add_argument("--expect-syx", required=True, type=Path,
                     help="the .syx build.py wrote for the release (the one the emulator suites run)")
+    ap.add_argument("--fxgate-signoff", type=Path, default=FXGATE_SIGNOFF,
+                    help="the FX gate's sign-off file: a build with the gate on passes only with a line for its "
+                         "exact .syx sha256 (default registry/fxgate-signoff)")
     ap.add_argument("--doc", type=Path, help="the user guide whose hashes must be this release's")
     ap.add_argument("--work", type=Path, default=ROOT / "build" / "release_check")
     args = ap.parse_args()
+    # build.py's TEST-ONLY core (the core-ar2 port) is never released: its manifest says test_core, its core elemod "TEST ONLY"
+    man = args.expect.parent / (args.expect.name.replace("mainos_", "manifest_", 1).rsplit(".", 1)[0] + ".json")
+    if man.exists() and json.loads(man.read_text()).get("elek", {}).get("test_core"):
+        sys.exit(f"release_check: {man.name} was built on a test-only core (test_core): never released")
+    for p in args.dir.glob("*.elemod"):
+        d = json.loads(p.read_text())
+        if "TEST ONLY" in d.get("title", "") + d.get("description", ""):
+            sys.exit(f"release_check: {p.name} is a test-only core: never released")
 
     work = args.work.resolve()
     shutil.rmtree(work, ignore_errors=True)
@@ -197,6 +316,20 @@ def main():
         check(sums.get(n) == sha256(raw), f"{n}: sha256 {sha256(raw)} as SHA256SUMS")
         shutil.copy(args.dir / n, work / "in" / n)
     core, bundle = work / "in" / cores[0], work / "in" / bundles[0]
+    # the storage lockfile the bundle was linked with is published too, and is the committed one: a link of the two
+    # elemods without it packs the fields and gives the lock codes afresh (another layout ID), so every link below
+    # takes it, as the user guide's own-link path says to
+    from build import LOCKFILE
+    pub_lock = args.dir / LOCKFILE.name
+    have = pub_lock.exists()
+    check(have and sums.get(LOCKFILE.name) == sha256(pub_lock.read_bytes()),
+          f"published: the storage lockfile {LOCKFILE.name}, as SHA256SUMS")
+    check(have and json.loads(pub_lock.read_text()) == json.loads(LOCKFILE.read_text()),
+          f"published: {LOCKFILE.name} is the committed one (registry/)")
+    if failures:
+        return 1
+    lock = work / "in" / LOCKFILE.name          # a copy: elekloader.patch rewrites the file it is given
+    shutil.copy(pub_lock, lock)
     doc = json.loads(bundle.read_text())
     cdoc = json.loads(core.read_text())
     check(sha256(core.read_bytes()) == CORE_SHA256, f"core: sha256 is the pinned {CORE_SHA256[:16]}...")
@@ -208,11 +341,36 @@ def main():
           f"bundle: {doc['id']} {doc['version']}, {doc['license']}, by {doc['author']}, requires "
           f"{doc['requires']}, core >= {doc.get('resources', {}).get('core')}")
 
-    pool = ostarget.load(OSV)["pool"]["sidecar_buffers"]
-    region = [{"name": "sidecar buffers", "lo": f"0x{pool['start']:08x}", "hi": f"0x{pool['end']:08x}"}]
-    check(doc.get("resources", {}).get("regions") == region,
-          f"bundle: declares the region {region[0]['name']} {region[0]['lo']}-{region[0]['hi']} "
-          f"({pool['status']} on OS {OSV})")
+    # the rebuild check: the published core source archive, built with the pinned builder and this toolchain, gives
+    # the published core, byte for byte (the same commit and toolchain rebuild it: TOOLCHAIN.txt names both)
+    srcs = sorted(p.name for p in args.dir.glob("elekloader-*-core-ar2-src.tar.gz"))
+    if check(len(srcs) == 1, f"published: one core source archive ({', '.join(srcs)})"):
+        csrc = work / "core-src"
+        csrc.mkdir()
+        subprocess.run(["tar", "-xzf", str(args.dir / srcs[0]), "-C", str(csrc)], check=True)
+        top = next(csrc.iterdir())
+        rc, out = elek("elekloader.sdk.build", top / "mods" / "core-ar2", "--stock", STOCK_SYX,
+                       "--out", work / "core-rebuilt")
+        made = next((work / "core-rebuilt").glob("core-*.elemod"), None) if rc == 0 else None
+        got = sha256(made.read_bytes()) if made else "no file (" + out.strip()[-200:] + ")"
+        check(made is not None and got == sha256(core.read_bytes()),
+              f"core: the published source archive rebuilds the published core ({got[:16]}...)")
+    # with core 0.21+ the area holds the bundle's region: the bundle must refuse a +Drive loader beside it
+    import build as _build
+    need = _build.region_conflicts(cdoc["version"]) if doc.get("resources", {}).get("regions") else []
+    check(set(need) <= set(doc.get("conflicts", [])),
+          f"bundle: conflicts with {need or 'nothing (no region, or a core whose area does not hold it)'}")
+
+    # the buffers are plain .bss since core-ar2 0.23: the bundle reserves no DDR block of its own (a region inside the
+    # core's area would lie in a +Drive loader's way)
+    check(not doc.get("resources", {}).get("regions"),
+          f"bundle: declares no region ({doc.get('resources', {}).get('regions') or 'none'})")
+    # the eight SEND FX lock codes are the seeded ones: 42..45 the hi halves, 46..49 the lo halves, as 0.5.x's lock
+    # types (the conversion of older projects' FX locks depends on it; a link without the lockfile numbers by offset)
+    codes = {c["sym"]: c["code"] for c in json.loads(pub_lock.read_text()).get("codes", [])}
+    seeded = {f"sc_fx{38 + k}{h}": 42 + k + 4 * (h == "l") for k in range(4) for h in "hl"}
+    check({k: codes.get(k) for k in seeded} == seeded,      # (a later lockable field has a code of its own)
+          f"lockfile: the SEND FX lock codes are 42..45 (hi) and 46..49 (lo) ({sorted(codes.items())[:2]} ...)")
 
     want = {l.split()[1]: l.split()[0] for l in (ROOT / "stock" / "SHA256SUMS").read_text().splitlines() if l}
     check(sha256(STOCK_SYX.read_bytes()) == want[STOCK_SYX.name], f"stock: {STOCK_SYX.name} as stock/SHA256SUMS")
@@ -222,7 +380,13 @@ def main():
     bad = test_only_params(json.loads(man.read_text())) if man.exists() else None
     check(bad == [], f"{man.name}: no test-only build param is set ({', '.join('%s:%s' % x for x in TEST_ONLY_PARAMS)})"
           + (f": {bad}" if bad else "" if bad == [] else ": no manifest beside --expect"))
+    why = fxgate_problem(json.loads(man.read_text()) if man.exists() else None, sha256(args.expect_syx.read_bytes()),
+                         args.fxgate_signoff.read_text() if args.fxgate_signoff.exists() else None)
+    check(why is None, "FX gate: off, or signed off for this exact image" + (f": {why}" if why else ""))
     results = {"files": {n: sums[n] for n in elemods}}
+    dev = dev_only_problems(doc, expect_main, dev_only_claims(), names=sorted(elemods))
+    check(not dev, f"no dev-only mod ({', '.join(DEV_ONLY)}) in the bundle or the MAIN OS" +
+          (": " + "; ".join(dev[:6]) if dev else ""))
 
     # 2. the command line
     rc, out = elek("elekloader.lint", bundle, "--stock", STOCK_SYX, "--with", core)
@@ -234,17 +398,17 @@ def main():
     check(rc == 0 and "OK: the mods combine" in out, "patch --check: " + out.strip().splitlines()[-1])
     cli = work / "cli.syx"
     rc, out = elek("elekloader.patch", "--stock", STOCK_SYX, "--mod", core, "--mod", bundle,
-                   "--out", cli, "--version", OSV)
+                   "--out", cli, "--version", OSV, "--lockfile", lock)
     if check(rc == 0 and cli.exists(), f"patch --out (version {OSV})"):
         print("     " + " | ".join(l.strip() for l in out.splitlines() if l.startswith(("linked", "verified"))))
         results["cli"] = image_checks("cli", cli, expect_main, stock_secs, work)
 
     # 3. the web page's code path
-    res, built = web_build(work / "web", [core, bundle], bundle, [OSV])
+    res, built = web_build(work / "web", [core, bundle], bundle, [OSV], pub_lock)
     if res:
         dv = res["default_version"]
         if dv != OSV:
-            res2, built2 = web_build(work / "web-default", [core, bundle], bundle, [dv])
+            res2, built2 = web_build(work / "web-default", [core, bundle], bundle, [dv], pub_lock)
             if res2:
                 res["builds"].update(res2["builds"])
                 built.update(built2)
@@ -265,6 +429,10 @@ def main():
     for k in ("cli", "web-" + OSV):
         check(results.get(k) == ours, f"{k} .syx is build.py's {args.expect_syx.name} ({ours[:16]}...)")
 
+    # 3b. the storage layout: the lockfile build.py's .syx carries is the committed one (build.LOCKFILE)
+    why = layout_problem(args.expect_syx)
+    check(why is None, "the .syx's storage lockfile is the committed one" + (f": {why}" if why else ""))
+
     # 4. what must be refused
     rc, out = elek("elekloader.patch", "--stock", STOCK_SYX, "--mod", bundle, "--check")
     check(rc != 0, "refused without a core: " + out.strip().splitlines()[-1][:200])
@@ -274,20 +442,18 @@ def main():
         arc = subprocess.run(["git", "-C", ELEK_DIR, "archive", rev, "mods/core", "mods/core-ar2"],
                              check=True, capture_output=True).stdout
         subprocess.run(["tar", "-x", "-C", cw / "src"], input=arc, check=True)
-        # the compiler's default C standard is newer than the one these sources were written for (GCC 15 and later:
-        # C23, where f() takes no arguments): the flag is the toolchain's, the hooks (the refusal) are the source's
-        mj = cw / "src" / "mods" / "core-ar2" / "mod.json"
-        doc = json.loads(mj.read_text())
-        doc["cflags"] = doc.get("cflags", []) + ["-std=gnu17"]
-        mj.write_text(json.dumps(doc))
+        # the old sources build on GCC 15 and later (C23 default) because the pinned builder's device flags carry
+        # -std=gnu17 (upstream 247d316, #431): no flag of ours
         rc, out = elek("elekloader.sdk.build", cw / "src" / "mods" / "core-ar2", "--stock", STOCK_SYX,
                        "--out", cw / "out")
         cnew = next((cw / "out").glob(f"core-{ver}*.elemod"), None)
         if check(rc == 0 and cnew is not None, f"core-ar2 {ver} built from {rev[:7]} (for the refusal)"):
             rc, out = elek("elekloader.patch", "--stock", STOCK_SYX, "--mod", cnew, "--mod", bundle, "--check")
-            # the refusal must come from the guard: an overlap at one of its addresses
-            why = [l for l in out.splitlines() if "overlap" in l and any(a in l for a in GUARD_ADDRS)]
-            check(rc != 0 and bool(why), f"refused with core {ver} by the guard: " +
+            # the bundle asks for the core it was linked with (build.STORE_CORE): an older core is refused by the
+            # linker (resources.core: "needs core X or newer", on the line after REFUSED); a newer one must still be
+            # refused by an overlap
+            why = refusal_reason(out)
+            check(rc != 0 and bool(why), f"refused with core {ver}: " +
                   (why[0].strip() if why else out[-300:]))
 
     # 5. the user guide's hashes are this release's

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Emulator tests of the arpeggiator's Rytm half (backlog 7ae; rytm-teensy core/arp/arp.h): the code in the sound (0021's load and save, stored slot 46, live +0x6d and the
-two bits above the tag), 45 both ways (0026, 0022's router), UP + FLTR's 30 page 4, no Sidecar.
+"""Emulator tests of the arpeggiator's Rytm half (the Sidecar firmware's core/arp/arp.h): the code in the sound (since the core storage step core field sc_arp: stored slot 46, live +0x71 low 2
+bits and +0x74), 45 both ways (0026, 0022's router), UP + FLTR's 30 page 4, no Sidecar.
 
     RYTM_EMU=... RYTM_TEENSY=... .venv/bin/python tools/emu/ar_emu.py TAG TEST [TEST ...]|all
 
@@ -8,6 +8,7 @@ TAG: a rui build with its base from tools/emu/us_base.sh TAG.
 """
 import os
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import us_emu as US   # noqa: E402
@@ -17,7 +18,7 @@ def check(what, ok, detail=""):
 
 
 SX = bytes.fromhex("f07d5254")
-KIT = 0x4125597a          # kit 0, track 0: live +0x6d
+KIT = 0x4125590d          # kit 0, track 0: the live sound (the code, core field sc_arp: +0x71 low 2 bits, +0x74)
 KIT_STEP, SND = 2531, 152
 PROJ = 0x4076598b         # the project copy, track 0: stored slot 46
 PROJ_SND = 162
@@ -29,13 +30,26 @@ def msg45(t, c):
 
 
 def live(e, s, t=0, k=0):
-    b = e.peek(s, KIT + KIT_STEP * k + SND * t, 2)
-    return (b[1] >> 6) << 8 | b[0]
+    return US.arp_at(e, s, KIT + KIT_STEP * k + SND * t)
 
 
 def proj(e, s, t=0):
     b = e.peek(s, PROJ + PROJ_SND * t, 2)
     return b[0] << 8 | b[1]
+
+
+def unswept(e):
+    """The 45s and 04s the Rytm sent, as (op, track or 0), without the 45s of full 12-track sweeps (a hello or an open
+    reports every track: tc0 shows such sweeps repeated), so a lone 45 before a trig stays visible."""
+    seq = [(m[4], m[6] if m[4] == 0x45 else 0) for m in e.sent if m[4] in (0x45, 0x04)]
+    out, i = [], 0
+    while i < len(seq):
+        if seq[i:i + 12] == [(0x45, t) for t in range(12)]:
+            i += 12
+            continue
+        out.append(seq[i])
+        i += 1
+    return out
 
 
 def reports(e):
@@ -114,7 +128,7 @@ def t_power(e):
     """Power off and a cold boot: the code from the project copy. The switch of kit between (A02's kit 1) reports that kit's, 0, and back."""
     s, t = setcode(e, "ar-pw0", 0, A)
     c = US.card_copy(e, "ar-power")
-    e.run("ar-power-off", 1100, [], snap=s, start=e.clock + t, card=c, extra=["--power-off", f"{e.clock + t + 1000}M"])
+    e.run("ar-power-off", 1100, [], snap=s, start=e.clock + t, card=c, extra=["--power-off", f"{e.clock + t + 1000 + e.lead(s)}M"])
     s2 = e.run("ar-power", 4400, cold=True, card=c, save=True)
     check("power: after the cold boot", live(e, s2) == A, hex(live(e, s2)))
 
@@ -122,7 +136,7 @@ def t_power(e):
 def t_fresh(e):
     """No kit of the base reads a code: the old and fresh sounds are 0 (the load's slot 46, sound_init_defaults' clear)."""
     b = e.peek(e.snap, KIT, KIT_STEP * 128)
-    bad = [(k, t) for k in range(128) for t in range(12) if b[KIT_STEP * k + SND * t] or b[KIT_STEP * k + SND * t + 1] >> 6]
+    bad = [(k, t) for k in range(128) for t in range(12) if b[KIT_STEP * k + SND * t + 0x71] & 3 or b[KIT_STEP * k + SND * t + 0x74]]
     check("fresh: every kit's every sound 0", not bad, bad[:6])
 
 
@@ -136,7 +150,7 @@ def t_old(e):
     US.shutil.copy(old, c)
     s = e.run("ar-old", 4400, cold=True, card=c, save=True)
     b = e.peek(s, KIT, KIT_STEP * 128)
-    bad = [(k, t) for k in range(128) for t in range(12) if b[KIT_STEP * k + SND * t] or b[KIT_STEP * k + SND * t + 1] >> 6]
+    bad = [(k, t) for k in range(128) for t in range(12) if b[KIT_STEP * k + SND * t + 0x71] & 3 or b[KIT_STEP * k + SND * t + 0x74]]
     check("old: every kit's every sound 0", not bad, bad[:6])
     check("old: no 45 says otherwise", all(c == 0 for t, c in reports(e)), reports(e))
 
@@ -171,9 +185,31 @@ def t_trig(e):
     check("trig: 45 then 04", i > 0 and seq[i - 1] == 0x45, seq)
     check("trig: its code", any(m[4] == 0x45 and m[6:9] == bytes([0, A & 0x7F, A >> 7]) for m in e.sent))
     check("trig: the next trig has none before it", seq.count(0x04) >= 2 and seq[i + 1:].count(0x45) == 0, seq)
+    u = unswept(e)
+    j = u.index((0x04, 0)) if (0x04, 0) in u else -1
+    check("trig: outside full sweeps, no 45 for track 0 after its first 04 (no re-send on every trig)",
+          j >= 0 and [x for x in u[j + 1:] if x == (0x45, 0)] == [] and u.count((0x04, 0)) >= 2, u)
     s4 = e.run("ar-trig2", 400, [(50, "usb", msg45(0, B)), (52, "press", "BD")], snap=s3, start=e.clock + t + 700)
     seq = [(m[4], m[7] | m[8] << 7 if m[4] == 0x45 else 0) for m in e.sent if m[4] in (0x45, 0x04)]
     check("trig: an edit said before the trig, or by the tick: the host hears B", (0x45, B) in seq, seq)
+
+
+def t_israrp(e):
+    """(the core-ar2 port, audio interrupt) ext_render reads the code of the kit a trig plays from the sc_arp field's live home (+0x71 low 2 bits,
+    +0x74), not from the old +0x6d/+0x6e: BD on U1, the field poked to A with +0x71's top bits set (not the code's) and the old bytes
+    poked to B (a read of the old home would say B, not 0); after the trig ext_render's own record us_ar[0] (0021's, only ext_render writes it) is A and a 45 with A went before the 04."""
+    s, t = US.chosen(e, "ar-isr-chosen")
+    snd = US.snd_of(0, e.peek(s, 0x800067b8, 4)[3])
+    poke = US.arp_poke(e, s, snd, A, top=0x3f)
+    o = e.peek(s, snd + 0x6d, 4)
+    old = f"{snd + 0x6d:x}={B & 0xff:02x}{(B >> 8) << 6 | (o[1] & 0x3f):02x}{o[2]:02x}{o[3]:02x}"   # 0.5.x's home: B
+    s2 = e.run("ar-isr", 500, [(250, "press", "BD")], snap=s, start=e.clock + t, save=True,
+               extra=["--poke", poke, "--poke", old])
+    seq = [(m[4], m[7] | m[8] << 7 if m[4] == 0x45 else 0) for m in e.sent if m[4] in (0x45, 0x04)]
+    i = [x[0] for x in seq].index(0x04) if any(x[0] == 0x04 for x in seq) else -1
+    ar0 = int.from_bytes(e.peek(s2, US.sym("us_ar"), 2), "big")
+    check("israrp: us_ar[0] (ext_render's) is A", ar0 == A, hex(ar0))
+    check("israrp: a 45 with A just before the trig's 04", i > 0 and seq[i - 1] == (0x45, A), seq)
 
 
 def t_kitmove(e):
@@ -184,7 +220,12 @@ def t_kitmove(e):
     other = bytes([kit[0], kit[1], kit[2], kit[3] ^ 1])
     was = live(e, s, 0, other[3])
     n = 0
-    for end in range(10, 40):
+    # the scan starts at 6 M, just past the 45's send (5 M): the window is about 5.25 .. 10 M before the parameter
+    # gates and 5.25 .. 9.75 M with them (a quarter-M scan, both checks passing in each, 2026-12-05), and a scan from
+    # 10 M fell off its edge once the audio interrupt got shorter. Three hits are enough.
+    for end in range(6, 40):
+        if n >= 3:
+            break
         s2 = e.run(f"ar-km1{end}", end, [(5, "usb", msg45(0, B))], snap=s, start=e.clock + t, save=True)
         if live(e, s2) == B:
             continue                     # the tick ran: too late
@@ -198,13 +239,24 @@ def t_kitmove(e):
     check("kitmove: the window was hit", n > 0, n)
 
 
-TESTS = dict(kitmove=t_kitmove, trig=t_trig, wire=t_wire, bad=t_bad, tag=t_tag, kit=t_kit, pool=t_pool, power=t_power, fresh=t_fresh, old=t_old, up=t_up, hello=t_hello)
+TESTS = dict(israrp=t_israrp, kitmove=t_kitmove, trig=t_trig, wire=t_wire, bad=t_bad, tag=t_tag, kit=t_kit, pool=t_pool, power=t_power, fresh=t_fresh, old=t_old, up=t_up, hello=t_hello)
+
+
+def restart_check(name, sent):
+    """us_emu's restart wait may hold a port drop's hello with its one sweep of 45s: a trig's 04 in it, or a track's 45
+    twice, is not that drop's and fails the run."""
+    n04 = sum(m[4] == 0x04 for m in sent)
+    per = [sum(m[4] == 0x45 and m[6] == t for m in sent) for t in range(12)]
+    if n04 or max(per) > 1:
+        check(f"{name}: the restart wait holds no 04 and no track's 45 twice", False, (n04, per))
 
 
 def main():
     tag = sys.argv[1]
     names = sys.argv[2:]
     e = US.Emu(tag)
+    e.restart_wait = 400   # (us_emu: a run from a saved snapshot waits out the restart's port drop; 2 s)
+    e.restart_check = restart_check
     for n in (list(TESTS) if not names or names == ["all"] else names):
         print(f"== {n}")
         TESTS[n](e)

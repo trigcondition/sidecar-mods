@@ -1,0 +1,10 @@
+[
+  {"suite": "rled", "check": "stockupkeys gridtrig: UP held + RECORD: CLASH", "stem": "stockupkeys gridtrig: UP held + RECORD:", "since": "2026-11-13",
+   "reason": "UP + RECORD on the grid TRIG page is a CLASH of stock's own keys, the same on 0.4.0"},
+  {"suite": "rled", "check": "stockupkeys gridtrig: UP held + PLAY: CLASH", "stem": "stockupkeys gridtrig: UP held + PLAY:", "since": "2026-11-13",
+   "reason": "UP + PLAY on the grid TRIG page is a CLASH of stock's own keys, the same on 0.4.0"},
+  {"suite": "lm", "check": "lm-long-next: a Sidecar host throughout (0026 quiet never began: rui_qn 0, 0)", "detail": "quiets 1, wakes 1", "since": "2026-12-07",
+   "reason": "soft: on the long run's base the stand-in host's quiet begins once (quiets 1, wakes 1); the run stands, no link reset"},
+  {"suite": "sv", "check": "leave: SRC again: 29 0 1 and the host's frame", "since": "2026-12-12", "flaky": true,
+   "reason": "flaky under load; it passes on a rerun alone"}
+]

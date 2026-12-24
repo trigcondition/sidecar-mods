@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pc_emu as PC   # noqa: E402
@@ -331,7 +332,7 @@ def t_cp(e):
 
 # 0.5.0 SAMPLER (43, FUNC. GEN.'s slot; voice flag 0x20 as DSP SAMPLE, the sound tag 0x29C1 in its reports, P1..P8 0).
 # Its SRC page: SMP on DSP SAMPLE's 441 (word 19), the rest the shared sample-word records (us_p2rec) as words 17..24.
-# Knob order (owner, 2026-11-12 hardware test): SMP STRT END PLAY / TUNE FINE LOOP LEV (STRT / END by the waveform, TUNE /
+# Knob order (2026-11-12 hardware test): SMP STRT END PLAY / TUNE FINE LOOP LEV (STRT / END by the waveform, TUNE /
 # FINE where the display shows their values); the words (P9..P16) are unchanged, only the knobs that show them moved.
 SA_ROW = [441, 460, 403, 459, 438, 457, 404, 405]
 SA_LABELS = ["SMP", "STRT", "END", "PLAY", "TUNE", "FINE", "LOOP", "LEV"]
@@ -410,7 +411,7 @@ def t_saknobs(e):
 
 
 def t_sakeep(e):
-    """0.5.0 (owner): choosing SAMPLER keeps word 19 (SMP) when the track came from a machine with a host sample there
+    """0.5.0 : choosing SAMPLER keeps word 19 (SMP) when the track came from a machine with a host sample there
     (DSP SAMPLE 45, SAMPLER itself), the other words 17..24 SAMPLER's defaults (64 64 . 0 0 120 0 100); from any other
     machine SMP is 0 (OFF): from BD PLASTIC, whose word 19 is stock's own sample, too."""
     keys = ["SRC", "SRC"] + ["DOWN"] * 25 + ["YES"]

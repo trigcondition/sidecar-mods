@@ -255,6 +255,18 @@ def validate(reg: dict, enabled: set[str] | None = None, params: dict | None = N
                     f"patch by {a['owner']} at 0x{a['addr']:08x} overlaps detour by "
                     f"{b['owner']} at 0x{b['addr']:08x}"
                 )
+    # A patch inside another mod's cave claim: the cave's code or data and the patched word would share bytes (as a
+    # mailbox of patched words in a pool where a later mod claims a cave).
+    caves = [c for c in reg.get("cave", []) if active(c)]
+    for a in patches:
+        for b in caves:
+            if a["owner"] == b["owner"] or exclusive(a, b):
+                continue
+            if _overlaps(a["addr"], a["size"], b["addr"], b["size"]):
+                errors.append(
+                    f"patch by {a['owner']} at 0x{a['addr']:08x} lies in the cave claim of "
+                    f"{b['owner']} (0x{b['addr']:08x}+0x{b['size']:x})"
+                )
     for i, a in enumerate(detours):
         for b in detours[i + 1:]:
             # Mutually exclusive mods may share a host: they are never in one image, so

@@ -8,6 +8,7 @@ the host's reports (the 04 messages of a trig) are the same, no tag, DIGIDRUM's 
 """
 import os
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import us_emu as U     # noqa: E402

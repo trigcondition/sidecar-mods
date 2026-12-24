@@ -104,8 +104,8 @@ applied to the trig array [measured], but with no kit slot and no lock type. Wor
 | `sfx_lock_load` | 0x40009040 (`cmpl %d4,%d6` / `bltw`, reimplemented: pc-relative; rejoin 0x40009046) | types 0..41 as stock; 42..49 on track 12 merged into live FX index 38 + (type - 42) % 4, hi (42..45, bits 8..14) or lo (46..49, bits 1..7, sets the index's fine flag), the step's lock count bumped once; then the next slot with no continuation context (d0 = d1 = -1); other types skipped as stock skips them |
 | `sfx_rebuild` | 0x400092aa (the rebuild's track test `moveq #12,%d4` / `cmpl %d1,%d4` / `bnew`, reimplemented; rejoin 0x400092b2) | track 12, k >= 38: writes {42 + k - 38, 12, msb[64]} and with the fine flag {46 + k - 38, 12, lsb[64]} into exactly the slots stock reserved, then 0x4000932c. Not 0x400092b2 itself: tracks 0..11 branch back to 0x400092b6 |
 | `sfx_incr` | 0x40009454 (`movel %a1@(0,%a0:l:4),%d5` / `clrl %d4`, re-emitted) | track 12, index >= 38: the incremental save's own tail call into the full rebuild (0x40009572) |
-| `sfx_kload` | 0x40007f42 (`lsll #8,%d0` / `movew %d0,%a0@(8)`, re-emitted) | kit FX loader: storage +0x50..+0x57 (kit 0x816..0x81D) -> live FX 38..41 |
-| `sfx_ksave` | 0x40007f8c (`lsll #8,%d0` / `movew %d0,%a2@(68)`, re-emitted) | kit FX saver: live FX 38..41 -> storage 0x816..0x81D |
+| ~~`sfx_kload`~~ | 0x40007f42 | until core-ar2 0.20's kit fields: kit FX loader, storage +0x50..+0x57 (kit 0x816..0x81D) -> live FX 38..41. Removed: core-ar2's kit fields sc_fx38..41 (declared by 0029) load them |
+| ~~`sfx_ksave`~~ | 0x40007f8c | until core-ar2 0.20's kit fields: kit FX saver, live FX 38..41 -> storage 0x816..0x81D. Removed: core saves the kit fields (and writes them through on every core_store_set) |
 
 - Never a `0x80 0x80` continuation after our types (stock would OR it into the previous valid slot).
 - Capacity (corrected 2026-11-25, fxfull): the stored pool has 72 slots but stock's full rebuild writes at most **71**
@@ -114,7 +114,7 @@ applied to the trig array [measured], but with no kit slot and no lock type. Wor
   the track's fine flag for the index (+5632), and a row pair that would pass 71 is skipped whole (pair-atomic) while
   later, smaller rows can still fit. FX 38..41 come last, and via 0029 every FX lock has the fine flag (2 rows), so a
   full pattern drops them first. Up to 8 of the 71 rows are ours. Since 0.5.2 0029 refuses every new lock that would
-  pass 71 with stock's LOCK MEM FULL! (round 2, owner 2026-11-25): a Send FX or stock lock of any track and page, live
+  pass 71 with stock's LOCK MEM FULL! (2026-11-25): a Send FX or stock lock of any track and page, live
   record, FREEZE TRACK (all at stock's one lock-set, track_lock_set), and a track, page or trig paste as a whole
   (nothing pasted); a lock that adds no row is made as before. A pasted Send FX lock gets the FX track's fine flag (the
   pastes left it 0: the lo half's row was lost). Not checked in 0.5.2: UNDO (track / page) and RELOAD TRACK put locks
@@ -202,6 +202,20 @@ pool sound, 0x401205e2 stores -1 in trig_kit_copied [code, not run].
 (kit 0's values again), a switch while playing (A02 queued), BD's trigs after PLAY on A02 (lock 7700, then kit 1's
 4400) and UI edits of FX 38 / 40 (SEND FX 1 knob 3, SEND FX 2 knob 4) after a switch, reported with no revert.
 
+## The locks of FX 38..41 are core-ar2's (2026-11-29)
+
+0029 declares FX words 38..41 as 8 lockable kit fields of 7 bits (a hi and a lo half a word, codes 42..45 hi and
+46..49 lo), so a lock on one is a core-ar2 row, never a stock lock in the live arrays. The three row hooks of M1b-b
+(lock load 0x40009040, full rebuild 0x400092aa, incremental save 0x40009454) and lock types 42..49 are gone: core
+loads, saves, copies and pastes the rows. The reporter's one change in the audio interrupt (approved): on the
+trig-array path of the FX track, each half of words 38..41 with a lock on the trig playing reports the lock
+(`core_lock_value_code(12, code)`, a plain read of core's `core_lock_now`, which the trig loop sets in this same
+interrupt), else the trig array's (the kit's). A half whose base was edited since the trig is the trig array's even
+with a lock (2026-11-30, as stock's own FX knobs): 0029 marks it in the trig array's word (bit 15 hi, bit 0
+lo, bits the word never uses), and 0029 clears them at the FX track's next trig (`ev_seq_step`). A lock's value is masked to
+7 bits (a SysEx data byte). Both are byte reads of the word already read; a marked half skips core's call. The codes come from 0029's `sfu_codes` (worked out with
+`core_lock_code` in the UI task, as its first call builds core's hash; 1 = none until then). The kit-change path
+(`km`) reads the live kit as before: no trig has played there yet.
 ## The dirty gate (slots=1 builds, emulator only)
 
 Until here `sfx_block` compared all 13 tracks every audio block (2755 cycles a call in the cycle model). Now the stub
@@ -303,3 +317,169 @@ to be sent whatever was sent before (as at a port-up), and 0026's wake hello ask
 full report, each track's current value, then the gate (a track is reported when it changes). Tests: `sfx quiet`
 (no SysEx and no per-block loop while quiet), `sfx quietwake` (the full report at once at the wake; after it no
 report repeats its track's last value), `quietback`, `quietlate`.
+
+## Core's FX lock values looked at in the sweep's block (2026-12-04)
+
+On the core-ar2 port line words 38..41 of the FX track report core's locks of the playing trig (`core_lock_now`, through
+`core_lock_value_code`) over the trig array. Core writes them where no stock writer's marker is: `core_rows_trig` while
+the sequencer clock makes a trig record (level 2; playing, 0029's `ev_seq_step` mark comes at the clock's end, after
+it) and `core_rows_now_reset` (a project load, CREATE NEW, a kit change while stopped). The merge's first answer was
+0029's `lock_watch`, a look at the 8 values from the UI task at 20 Hz; the sweep (every 16th block, about 11 ms) came
+first most of the time and counted the change in `sfx_missed` (review M2).
+
+Now `sfx_block` looks at the 8 values itself in each block where the sweep's count runs out, before its compare
+(`lock_look`): a change marks the FX track, so it is reported as a marked change. The look and the compare are in the
+same level-5 interrupt, and neither core writer can come between them (`core_rows_trig` runs at level 2,
+`core_rows_now_reset` masks interrupts), so a core lock change is never the sweep's alone. Cost: 8
+`core_lock_value_code` calls and compares every 16th block, none in the other blocks (no per-block cost; the stub is
+unchanged). The look runs with the sweep off too (`sfx_st.nosweep`, tests only), so a test without the sweep still
+sees core's changes. 0029's `lock_watch` is gone. `sfx_st.lk` (appended) holds the last look.
+Tests: `sfx dirtystop` (LOAD PROJECT while stopped after step 1's locks played: reported, `sfx_missed` unchanged, at
+8 phases 2 blocks apart against the sweep) and `sfx dirtycore` (now also `sfx_missed` 0 from the cold boot on).
+
+## SFX1 / SFX2 from their own fields (2026-12-13, sidecar-mods#29)
+
+A drum track's 0x20 report (wire unchanged: hi = SFX1, lo = SFX2) is no longer sound index 0 of the trig array. It is
+0029's `sc_sfx1` / `sc_sfx2` of the sound the trig plays (`core_track_sound(t)`; live +0x6d / +0x6e: SFX1 = +0x6d >> 1,
+SFX2 = (+0x6d & 1) << 6 | +0x6e >> 2), or of the active kit's live sound (0x412558e3 + 2531 k + 42 + 152 t, + 0x6d)
+after a kit change until the track's trig copied it, or while core has filed none. Over it core's lock of the playing
+trig (`core_lock_value_code(t, sfu_codes[8 / 9])`), unless 0029 marked a base edit (trig-array word 0 bit 15 / bit 0).
+`sfu_codes` is 10 entries now. `lock_look` (every 16th block) also looks at the 24 drum-track values (`lks[12][2]`,
+appended to the state) and marks a changed track.
+Timing (owner 2026-12-13: keep rc1's): core's values change when the sequencer files the trig (`core_rows_trig`,
+level 2), about one step (24M at 127 BPM) before the trig loop plays it. So the drum tracks' values are latched: 0029's
+`latch()` (`sfu_seq_step`, IRQs masked) records SFX1 / SFX2's core lock (+1, 0 none) per trig-queue slot as the clock
+files it (0x800067a4 + t, bits 0..3: the slots in use; `sfu_lt`: mirror, done, seq, sq, v). A fifth marker,
+`sfx_play_det` (registry 0x4012046e in 1.73 / 0x401204da in 1.74: the trig loop's `lea 0x800067a4,%a3` where it
+empties the slot it plays, d2 = the track), sets the track in the gate and in `sfx_cp`; the block's `sfx_take` copies the
+latest filed emptied slot's values into `lks[t]` (a slot seen emptied by the next filing first: `done`). `bytes()` uses
+`lks` for drum tracks (`lock_look` is FX only again). The sfx `report` test's first-gap check is the original one again
+(85..105M): it fails on sfs3 / sfx1 ([70, 95, ...]) and passes on sfx2. Edges: at the PLAY tick the clock files steps
+1 and 2 together, so step 1 of a track that trigs on both may take step 2's values; a trigless SFX-only lock is not
+reported (no slot is played); `lks` is not cleared at a project load (the next trig sets it). FX words 38..41's core
+locks keep their one-step lead (unchanged since 0.22).
+Fix round (2026-12-13, review M1 / M2): the PLAY tick's two slots (0029 sets step 1's values in both and holds step 2's
+in `sfu_lt.p2 / pv`): `sfx_take`, after taking a slot of such a track, gives the slots still filed the held values. A
+played slot the latch never saw (`gone` 0: a pad, after STOP) sets `lks[t]` to 0 (the sound's own values, as rc1).
+`sfu_lt.clr` (0029: STOP, a project load) zeroes all `lks` at the block's start and marks the drum tracks in the gate.
+The edges above are gone but one: a slot the audio interrupt plays before the clock's latch ran (review L6) is taken
+as not latched. A trigless lock trig is reported (its slot is filed and played: test sfu `trigless`).
+
+## Scene locks (#71 option B, 0.6.1, 2026-12-18 / 19)
+
+Until 0.6.0 the reporter sent the kit's values and the playing trig's locks only. core-ar2 keeps a scene lock and a
+performance depth of a lockable field as an entry in the active kit's lists (scenes.c: 48 entries of {value 8.8, track,
+code, scene / performance}, the live kit + 2190 and + 1950), and nothing read the Sidecar fields' entries: on rc2 a scene
+or a PERF move of SEND FX P2..P5 or SFX1 / SFX2 made an entry that played nothing (0.6.0 refused P2..P5's: 0029 design.md
+"No scene / PERF lock on TYPE, ROUT, BASE, WIDTH"). Since 0.6.1 **the active scene's lock** (kit + 0x97e, 0..11, 0xff
+none) replaces the value in `bytes()` (the kit's, or the playing trig's lock; a base edit's mark does not keep it out: a
+scene wins as stock's does), as core_scene_value and stock do. **A performance's depth on these fields does not play here** (it plays on the host since
+2026-12-22: "PERF: a kit change's begin and end" below)
+(option 2, below): 0029 refuses those entries, as 0.6.0 did for P2..P5 (now for SFX1 / SFX2 too).
+
+The fields are 0029's 10 (`sfu_codes`): FX P2..P5's hi / lo halves (codes 0..7, track 12: report bytes 4..11) and SFX1 /
+SFX2 (8 / 9, the drum tracks: bytes 0 / 1). All 7-bit. A code under 42 is never ours (`sfu_codes` are 1 until 0029's
+first tick).
+
+**The interrupt never walks the list.** The UI task builds a compact table of our entries (`sfx_sp_build`, here, called by
+0029's tick at ~20 Hz and at once by its scene set hook): {track, slot, scene, value}, each track's entries' signature,
+the tracks with an entry (`spt`) and the kit it was built for. Double-buffered (`sp_tabs[2]`, built in the other one,
+then `sp_cur` flipped); a track whose signature changed is marked (`or.l` into the gate) *before* the flip, so a block
+in between finds no change and holds the track (HOT): never the sweep's alone. `bytes()` (`sp_on` / `sp_apply`) uses the
+table only when its kit is the active one. A clear, paste, copy or kit load is seen at the next tick (<= 50 ms).
+
+**The scene watch is in the stub.** `sp_wt.scn` is the scene byte's address while a scene entry of ours exists (else 0);
+`sfx_hook`'s fast path compares that byte with `sp_wt.sc` and calls `sfx_block` only on a change. There, `sp_watch`
+takes the new scene and returns the table's tracks: looked at once in that block (`spd`, in `scan`), with no mark and
+no hold (the value is read right there; no store follows). When the block's send budget runs out (`maxb`, or a busy
+sender) the watch's tracks not yet examined are marked (`left`, review M1), so they go out in the next blocks, never on
+the sweep alone (test `scenemany`: 9 tracks, the sweep off). Known limits (review, LOW): after a kit change to a kit
+with an active scene, the base can go out for up to one tick (<= 50 ms) before the table of the new kit; the per-track
+signature is 16 bits (a collision leaves a change to the sweep); a scene entry's 8.8 fraction is dropped (whole steps,
+as the knob makes them). The host takes a 0x20 as it comes (rytm-teensy
+`fx::take_sendfx`): no change there.
+
+State: `sp_tabs`, `sp_cur`, `sp_wt` (own symbols), `sfx_st.spwatch` (the watch's calls that found a change).
+
+Tests: `sfx_emu.py scenepf` (scene on / off from the panel: the scene's values in place of the base, then the base; the
+QUICK PERF pot swept with performance entries poked in past 0029: the base throughout; each with the sweep off too;
+sfx_missed 0). `sfu_emu.py perfoff` (named: PERF + pad held, P4 / SFX1 turned: no entry, the report does not move),
+`scenebox` (named: the lock box, 0029), `perfsfx` / `fxfull71s` (P2..P5 take scene entries, no PERF entries).
+
+**Cost** (`sfx_emu.py spcost`, named, timing emulator, 2 s windows, the whole interrupt a block against p71a = 0.6.0's
+code). Bars (2026-12-18): rest <= +1 us; a scene active <= +3 us mean; the PERF sweep <= +5 us mean and its worst block
+<= p71a's worst + 8 us.
+
+| Build | rest | scene active (4 entries) | PERF sweep, mean | PERF sweep, worst block |
+|---|---|---|---|---|
+| p71b (round 1: the ISR walks both lists, watch every block) | -0.3 | +10.9 | +33.1 | - |
+| p71d (round 2: UI-task table, stub watch, amounts every 4th block, no hold) | -0.9 | +0.7 | +7.5 | +45.4 |
+| p71e (option 2: scene only) | -0.4 | +0.4 | +0.1 | +0.3 |
+| p71f (review fixes M1 / M2) | -1.0 | -0.3 | -0.7 | -0.05 |
+
+Why PERF misses: a moving amount changes the reported step every few blocks, and each such block calls `sfx_block`
+(code in the DDR area: ~30-40 us a call with the compare and the send, against the 5 us mean / 8 us worst-block
+budget). Round 2 is commit e3417cc (kept for the record). Following a moving amount within the bar would need the
+call itself out of the interrupt (the UI task sending the PERF-moved values at its own rate, or the Pi applying the
+depths from a table it is sent): a later release.
+
+## The owner of a shared voice (2026-12-22)
+
+RS/CP, MT/HT, CH/OH and CY/CB each share a voice, and so one stem on the USB stream. The host sends each stem into its effects at a
+track's own levels, so it has to know which of the two played. While a host asked for it (0026: `5A 01 0F`, docs/HELLO-OPS.md), every
+change of an owner is told as `2D 01 1A <owners> <block hi7> <block lo7>`.
+
+**What is read.** `voice_owner_track` (0x40290dd8, 1.74 0x40291138): stock's byte a voice, written by the voice loop of the audio
+interrupt (1.74 0x401210b2) when a trig takes the voice, whatever made the trig (the sequencer, a pad, live record). Voices 4..7 are CH/OH,
+MT/HT, CY/CB, RS/CP and sit in one long; an owner's low bit says which of the pair. A muted track takes no voice; a retrig or a second
+hit of the same track changes nothing. `voice_start_mask` (0x8000586c): the voices whose sample started in the running block (trigs with flag bit 8 only; another
+trig takes the voice without being in it), 0x80005868 the block before. `audio_block_count` (0x419ca2ac) goes up at the interrupt's end, so at our site it is the running block's number.
+
+**The stub** (`sfx_hook`) compares the long with `vo.raw`, the owners last told, first of all and in every block (a load and a compare;
+before the sweep's branch, or a change in a sweep's block would be stamped one late). On a difference:
+- the first block of it is noted (`vo.at`); one more change within the wait keeps that block (at the host early is better than late). An
+  owner that comes back within the wait ends it (`vo.seen`: the wait did not run in the block before), so the next change has its own block;
+- 2 blocks later at the earliest, and never in a block a sample starts in, `vo_send` runs. Until the 5th block it also waits after a
+  block with a start and while a track is marked for a `0x20`. So the message never adds to a hit's block, the longest already, nor
+  to a `0x20`'s. The wait has to end before the stem comes: on a unit a note-on reached the host 3.26 ms before its drum's onset (not 6 ms, as
+  first thought), and 5 blocks are 3.3 ms. So 2 and 3 blocks are in time, 4 about with the stem, 5 up to 0.7 ms into the hit;
+- the sender busy (`can_send`): tried again each block; from the 8th on it is left to 0026's UI tick (`vo.owe`);
+- not asked: the change is taken and nothing sent (one short call a change). The port down: the same, and owed to the UI tick
+  (a drop shorter than a tick is seen only here);
+
+`vo_send` is a function of its own at the reporter's side, so `sfx_block` is as it was.
+
+**The states** are 0026's (rui.c "vo"): the same message with 40h in the owners, from the UI task, stamped with the last block that ended. After
+an on, a state ask, a hello, the port's return: at once, 50, 100 and 250 ms later; after a change: 20 ms (the next tick then) and 250 ms.
+They repair what a port drop of a few ms swallows in the sender's ring, which neither side sees. One is sent only while no change
+waits and the last one told is 10 blocks old; a host drops one whose block is less than 8 after the last change's, so a state read before a
+change cannot undo it, whichever arrives first.
+
+**Cost** (OS 1.74, the timing emulator, every block of 2 to 4 windows of 2 s, `tools/emu/own_dist.py`; the twin: this build with the old `sfx_hook`, padded, so
+that all other code sits at the same addresses):
+
+| us a block | blocks | mean | the twin's 40 longest | the single longest | over 667 us |
+|---|---|---|---|---|---|
+| idle playing, not asked | 9000 | +0.37 | +0.44 | 660.3 -> 660.2 | 0 -> 0 |
+| A playing, not asked | 12000 | +0.40 | +0.66 | 702.7 -> 705.2 | 19 -> 21 |
+| B playing, not asked | 11900 | +0.40 | +0.64 | 704.6 -> 705.2 | 18 -> 19 |
+| A playing, told (29 changes) | 12000 | +0.49 | +1.00 | 702.7 -> 705.3 | 19 -> 21 |
+| B playing, told (29 changes) | 11900 | +0.48 | +0.42 | 704.6 -> 705.9 | 18 -> 18 |
+| 12 tracks at 200 BPM, the pairs in turn, told (55 changes) | 6000 | +0.69 | +0.82 | 739.1 -> 740.1 | 56 -> 56 |
+
+Bars: rest +1, told +3 mean, the 40 longest +8. The model's longest blocks were over a block's 667 us before this.
+
+**Tests** `tools/emu/own_emu.py` (suite `own`): `owner`, `ownerroll`, `ownerlate`, `ownerback`, `ownergap`, `ownerload`, `ownerdrop`, `owneroff`. On the build before, the op is refused and
+all but the controls fail. `sfx_emu.py`'s `always_slow` finds the sweep's branch by its code now.
+
+## PERF: a kit change's begin and end (2026-12-22)
+
+A performance's depths on the Sidecar's fields play on the host: it gets the macros' final amounts and each kit's depths from 0026 (its design.md "PERF on the
+Sidecar's parameters") and adds them to the words reported here. So nothing of it runs in this interrupt, but for one thing: at a kit change
+the host must take the new values and the new depths at once, and only `sfx_block` knows which `0x20` is the first and which the last of the
+new kit. While a host asked (`prf[0]`), a kit change seen here, the port's return and a request of 0026's (`prf_kx.want`: a kit copy, an on, a hello) set `st.kx`:
+- 1: before anything is compared, `2D 01 1B <kit> <num> <0>`; the sender busy: nothing is sent in this block, the marks stay;
+- 2: after the loop, once no track is marked, the kit change's first look at each is over and 0026 let go (`prf_kx.hold`, a kit copy under way), the same with
+  the end's flag and the kit's QUICK PERF mute.
+Both count in the block's `maxb` messages, and `G_HOLD` keeps the stub coming here until the end is out. `prf_kx.n` / `.ended` tell 0026 (its repeat).
+Not asked: two compares in `sfx_block`, nothing in the stub's fast path. `prf_emu.py prfkit prfkitplay prfreload prfkitdrop`.

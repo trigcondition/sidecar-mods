@@ -716,6 +716,16 @@ addr = 0x8000e5b0
 status = "verified"
 note = "Per track, 84 B (42 words, sound indices 0..41): the unmodulated live sound a trig plays, copied from the kit by the trig loop (memcpy from 0x4011da62) and written word by word by 0x4011f3fa (a knob). A sound lock copies the pool sound here at its step. 0021's ext_render reads word 0 (the user slots' sound tag) here (0021 user-slots-research bug 2)."
 
+[data.perf_amounts]
+addr = 0x8000e57c
+status = "verified"
+note = "u16 x 12: a PERF macro's final amount, 0..0x7fff (the pot's top 0x7f80, a CC's 0x7f00), whatever moved it; the last source to write wins. Written by 0x4011f698 (macro, value) alone, whose only caller is perf_amount 0x400b90a4 (the call at 0x400b90b2: its target is 0026's prf_amount), from macro_set 0x400b2bfe (pads, QUICK PERF: the UI task), the CC path 0x400b0498 and the NRPN path 0x400b056c (the MIDI task) and the Overbridge path 0x40103590 [code; the values measured: prf_emu.py]. The audio interrupt smooths them (3 % a block) into 0x8000f774 and adds depth x amount / 0x8000 to the 48 routed words, clamped after each, while the kit's mute 0x8000ed74 is 0 (1.74 0x40120fc0) [code]."
+
+[data.voice_start_mask]
+addr = 0x8000586c
+status = "verified"
+note = "u32, bit v: the voices whose SAMPLE the audio block just run started: only the trigs with flag bit 8 (1.73 0x4012107c, `btst #8`) are in it; a trig without it still takes the voice, and is not here. The block before's is at 0x80005868. Both are written by 0x4011c174, called by the voice loop right after it took the block's trigs and their owners [code, read in 1.74: 0x401210e8, 0x4011c1e0]. At 0025's site in the same interrupt it is the running block's; 0 in a block without such a trig [measured: own_emu.py owner]."
+
 [data.audio_block_count]
 addr = 0x419ca2ac
 status = "verified"
@@ -967,6 +977,11 @@ addr = 0x80007c44
 status = "verified"
 note = "The first effect processor's stereo output, 32 frames, read by BOTH return mixers. Verified as the source multiplied by the bank slot-0 gain in fx_return_mix_pre; that the first effect is the delay is inferred from re/subsystems/compressor-hardware.md, not re-derived here."
 
+[data.fx_delay_offset]
+addr = 0x8000e1c4
+status = "verified"
+note = "The delay's time as the pre-block's smoother leaves it each block (the write position 0x8000e1c8 minus it is where the delay reads): stored by fx_pre_block (move.l %d2,0x8000e1c4; 1.73 0x4010e5a0, 1.74 0x4010e60c) and read back by it the next block. 0026's FX gate follows it during a flush: the flush may end once it has held still 16 blocks."
+
 [data.fx_reverb_out]
 addr = 0x80007b44
 status = "verified"
@@ -1021,6 +1036,12 @@ addr = 0x4010ea30
 sig = "void(..., long *out_frames)"
 status = "verified"
 note = "Per-voice output mixer. Walks voice_channel_map, and for each voice mixes sources at 0x800067f8/0x80006bf8/0x80007000/0x80007040 - or, when the map entry is non-negative, the fx_mix_ring channel it names - into the output ring on a 64-byte frame stride, EMAC fractional mode with macsr = 160. Runs immediately before fx_return_mix_pre."
+
+[fn.fx_pre_block]
+addr = 0x4010e3b4
+sig = "void(void)"
+status = "verified"
+note = "The FX stage's pre-block, for both effects: the reverb's LFO and first tap position, the delay's time smoother and read offset (0x8000e1c4), and the eDMA set-up that fetches the delay's and the reverb's line windows into SRAM for this block; fx_generate's tail is its partner (advances the line positions, starts the write-back). Called only from the audio interrupt, once a block, ahead of fx_generate on the same path: jsr at 0x40120c88 (the normal path) and at 0x4011fd9e (the short path, taken when 0x8000e578 is not 0). 441 instructions, two loops, no branch out; stock enters with MACSR 0x28 and leaves 0x20, ACC0..3 0 before and after. Skipping it is only sound together with fx_generate in the same block (the stage would process stale windows). 0026's FX gate points both jsr operands at fxg_pre [code; measured in rytm-emu on OS 1.74]."
 
 [fn.fx_generate]
 addr = 0x4010e650
@@ -1363,7 +1384,45 @@ note = "13 bytes, track t: the step that starts at the current step boundary (cu
 [data.seq_next_pattern]
 addr = 0x412f3e91
 status = "verified"
-note = "Big-endian word (odd address): the pattern after the current one - the current one when nothing is queued, the queued pattern after BANK + Tn while playing (A01 + T2 queued: 1, + T5: 4), the new current one after the switch [measured]. Inside the table the next-pattern provider 0x40099e70 walks (0x412f3e7f + 20 row)."
+note = "Big-endian word (odd address): the pattern after the current one - the current one when nothing is queued, the queued pattern after BANK + Tn while playing (A01 + T2 queued: 1, + T5: 4), the new current one after the switch [measured]. Inside the table the next-pattern provider 0x40099e70 walks (0x412f3e7f + 20 row): row 0's pattern, so right only while stock is on row 0 (after a chain it is not); 0026 reads the row since sqn."
+
+[data.seq_chain_rows]
+addr = 0x412f3e7f
+status = "verified"
+note = "The chain / song table, 256 rows of 20 B: +0 the row after it (BE word, negative: the section's last), +4 the section, +18 the pattern [code: the provider 0x40099e70; measured, rytm-emu: sq_emu.py nextpat]. The sections: 0x412f5281 + 30 s (+0 the next section, +2 the first row, +6 repeats)."
+
+[data.seq_chain_row]
+addr = 0x412f59ff
+status = "verified"
+note = "Long (odd address): the row of seq_chain_rows stock is on; it stays there after a chain, also in pattern mode, where a pick writes its pattern into that row [measured]. The row queued over it: 0x412f5a03 (negative: none)."
+
+[data.seq_chain_mode]
+addr = 0x413189a3
+status = "verified"
+note = "Long (odd address): 0 pattern, 1 chain, 2 song [measured]."
+
+[data.seq_next_scheduled]
+addr = 0x405c8dd8
+status = "verified"
+note = "Long: 1 from the clock's call of the provider (the third tick of the loop's last step) to the loop's end; the provider's answer is the byte 0x405c8d05 (-1 none), the row has moved on already [code, measured]."
+
+[fn.seq_next_pattern_get]
+addr = 0x40099e70
+sig = "int32_t(void)"
+status = "verified"
+note = "The next-pattern provider: moves seq_chain_row on (the queued row; in pattern mode the same row; else the row after, a section's repeats, the next section) and returns that row's pattern, -1 none. Called by the clock. 0026's sq_next says the same ahead of it without moving anything."
+
+[fn.grid_rec_toggle]
+addr = 0x40036304
+sig = "void(void *grid_rec_object)"
+status = "verified"
+note = "GRID REC on / off as RECORD does it (its handler's call at 0x400418ea): step record (+362) off, +360 toggled through 0x400362da, which lets held trigs go and tells the object's views. 0026's rec_off (3A 1 0) after live_rec_set(obj, 0); in step record RECORD then also calls 0x40036040 (+76 back to 0)."
+
+[fn.live_rec_set]
+addr = 0x4003638a
+sig = "void(void *grid_rec_object, int32_t on)"
+status = "verified"
+note = "Live record (+361) on / off, and the object's views told."
 
 [data.grid_rec_object]
 addr = 0x419f28d8
@@ -1673,3 +1732,40 @@ addr = 0x40001dea
 sig = "void(int len, const uint8_t *data)"
 status = "inferred"
 note = "The DIN MIDI sender [code]: a 4 KB DMA ring; spins while (used + pending + len) would not fit, then writes with interrupts masked (SR 0x2700) and kicks the DMA. Pending 0x413da678, head 0x413da670, its start 0x413da67c, DMA counters 0xfc0454b4 / 0xfc0454bc. Task callers need no lock. 1.74: not looked up."
+
+# the DIN transmitter's words (0032-din-tx; UART9, eDMA channel 37). The set-up at 0x4000201c clears
+# the state, the tail and pending and stores the buffers' addresses; not the saved state, not done [code].
+[data.din_tx_saved]
+addr = 0x413da660
+status = "verified"
+note = "RAM, long: the state (0x413da65c: 0 idle, 1 a DMA transfer runs, 2 real-time bytes wait for the UART) the UART interrupt puts back when the real-time bytes are out: written by the one-byte writer (0x40001f96) and, 0, by the DMA interrupt during state 2 (0x4000196c); read at 0x400017d6 [code]. The transmitter's set-up (0x4000201c) does not write it."
+
+[data.din_tx_base]
+addr = 0x413da664
+status = "verified"
+note = "RAM, long: the 4096-byte ring's address, 0x4b809000 (4096-aligned: channel 37's source modulo is 12 bits) [code: 0x4000209a]."
+
+[data.din_tx_tail]
+addr = 0x413da670
+status = "verified"
+note = "RAM, long: where the next DMA transfer starts in the ring, 0..4095: moved past a transfer when it is set up [code]."
+
+[data.din_tx_pending]
+addr = 0x413da678
+status = "verified"
+note = "RAM, long: bytes in the ring that no transfer has yet [code]."
+
+[data.din_tx_done]
+addr = 0x413da67c
+status = "verified"
+note = "RAM, long: the tail as the DMA interrupt last read it (0x400018ea): all before it has gone. din_send's room is 4096 - ((tail - done + CITER - BITER) & 4095) [code: 0x40001dfa..0x40001e34]. The set-up (0x4000201c) does not write it: 0 at boot is zeroed memory [inferred]."
+
+[data.din_tx_saddr]
+addr = 0xfc0454a0
+status = "verified"
+note = "I/O, long: eDMA channel 37's (UART9 transmit) source address, TCD + 0: the next byte the channel reads. Written base + tail at each transfer's set-up (0x4000180e, 0x4000187a, 0x40001914, 0x40001ec6) [code]."
+
+[data.edma_cint]
+addr = 0xfc04401c
+status = "verified"
+note = "I/O, byte: eDMA's clear-interrupt-request register: a channel's number clears that channel's request (0x400018e4 writes 37) [code]."

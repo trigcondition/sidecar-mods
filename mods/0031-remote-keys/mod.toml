@@ -1,0 +1,43 @@
+[mod]
+id      = "0031-remote-keys"
+title   = "Remote keys: analoghealth's USB diagnostics, remote keys, encoder turns and pads, on OS 1.74 (dev builds only)"
+
+enabled = false
+
+# code in elekloader's DDR area (needs 0027-elekloader)
+area    = "elek"
+
+# re-only | built | hardware-verified | retracted
+status  = "built"
+
+summary = """
+Iced-Cream's analoghealth (after irpina's digihealth), GPL-2.0-or-later, ported to OS 1.74 so that its own
+client (tools/analogusb.py, analogrun.py, elkbench) drives this Rytm: the USB SysEx channel F0 00 20 3C 7D 00
+(USB only). Always on, read-only: HELLO, STATS (its header alone since Phase 2: DEV BUILD, no figures) and PEEK
+(DDR and the SRAM). With SETTINGS > REMOTE KEYS ticked (ON at every power-on in dev builds, as analoghealth's;
+unticked, the button, panel and tick entries take a stock-only off path): key revision 5 -
+press, release and tap of the 78 panel keys by their OS names, TURN of encoders A..H and LEVEL, held keys on a
+2 s lease, 128-bit key maps - and pad revision 2 (pad strikes, pressure and release as the panel sends them,
+the panel log). Remote keys go through the stock button driver as panel presses do (0026's ev_key catches see
+them); a key held on the panel always wins. Unticking, a cancel or an expired lease lets go of every remote key.
+CAPABILITIES names OS 1.74 (analoghealth's client runs unmodified; built in tools/ostarget.py's 1.74 port only).
+PEEK only while REMOTE KEYS is ticked; a pad script expires when its host goes quiet for 2 s. Dev builds only
+(RUI_DEV=1 tools/build_rui.sh; release_check.py refuses it in a release). Emulator only. design.md, NOTICE.
+"""
+
+[sources]
+stub = "stub.s"      # generated from diag.s, rk.c and ah/ by build.sh
+
+[elek]
+subscribe = [
+  { event = "ev_settings",   fn = "rk_settings",   order = 30 },
+  { event = "ev_tick",       fn = "rk_lease_tick", order = 85 },
+  { event = "ev_render_in",  fn = "rp_render",     order = 40 },
+]
+
+[requires]
+shared = false
+symbols = ["button_driver", "panel_encoder_input", "panel_receiver", "panel_rx_idle", "pad_threshold",
+           "panel_key_table_ptr", "panel_key_state", "ui_event_queue", "std_string_ctor", "view_invalidate",
+           "bitmap_blit", "settings_checkboxes", "sysex_send", "sysex_router_hdr",
+           "memcpy"]   # memcpy: the C's struct copy in let_go

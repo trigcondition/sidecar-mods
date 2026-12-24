@@ -1,0 +1,20 @@
+Sidecar patch on elekloader's core-ar2 0.23 (a3b106f), the core trim, second trim (one of the three files that were
+core-ar2-0.23-no-idle-sites.patch; applied in the order no-fx-sites, no-intake-site, no-render-out; each of the three
+applies with either of the others left out, so this hunk has one line of context: the FX sites' lines follow it): the
+sample intake's site in the audio interrupt is not installed. Drop this file (and its entry in re/os/1.74.toml
+core_patches) to put it back: the build that first subscribes a handler to ev_sample_intake does that.
+
+- The sample intake's site (0x40121134, core_sample_intake_s; 0.23's ev_sample_intake). With no handler it is one
+  test and stock's call. No Sidecar mod subscribes. Without the site the render calls 0x4011c1e0 itself.
+
+Nothing else in the core calls core_sample_intake_s (grep: its site was the only use). The Sidecar's tools/build.py
+refuses a mod that subscribes to ev_sample_intake while this file is in core_patches.
+
+diff --git a/mods/core-ar2/mod.json b/mods/core-ar2/mod.json
+index 8ea56f5..d250c2f 100644
+--- a/mods/core-ar2/mod.json
++++ b/mods/core-ar2/mod.json
+@@ -75,3 +75,2 @@
+   {"addr": "0x4011cd46", "stock": "41eb002c2f08", "op": "jsr", "target": "core_sample_h2"},
+-  {"addr": "0x40121134", "stock": "4eb94011c1e0", "op": "jsr", "target": "core_sample_intake_s"},
+   {"addr": "0x4010e75e", "stock": "22032003ed89", "op": "jmp", "target": "core_fx_send_site"},

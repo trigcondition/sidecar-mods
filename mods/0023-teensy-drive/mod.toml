@@ -1,11 +1,16 @@
 [mod]
 id      = "0023-teensy-drive"
-title   = "TEENSY: the Teensy's SD card as a folder in the Rytm's own file browser"
+title   = "SIDECAR: the Sidecar's SD card as a folder in the Rytm's own file browser"
 
 enabled = false
 
-# 0020-dmach and 0023 never share an image with 0021's DAISYSP builds that use
-# 0020's caves; 0023 uses cave16's rest after 0021.
+# code in elekloader's DDR area (needs 0027-elekloader): the folder is core-ar2's
+# (core_drive_folders below); only the slot list's calls and the mailbox are
+# registry patches
+area    = "elek"
+
+# 0020-dmach and 0023 never shared an image with 0021's DAISYSP builds that used
+# 0020's caves.
 excludes = ["0020-dmach"]
 
 # linked with 0021-ext's slots (build.py refuses a mismatch; --param slots=N sets all).
@@ -15,16 +20,21 @@ linked_params = ["slots"]
 status  = "built"
 
 summary = """
-GLOBAL > SAMPLES (and the other +Drive browsers) list a folder TEENSY after the
-+Drive's own. Milestone 1: a fixed test listing (two folders, five files) served
-by wrapping the filesystem's readdir, node resolve, exists and the two size
-functions for ids 0x7E......; the +Drive's own entries untouched. Later: the
-Teensy's real listings over SysEx, and LOAD TO PROJ adding to a Teensy pool.
-Reads only; writes inside TEENSY refused (milestone 4). Emulator only (rytm-emu, 2026-10-08).
+GLOBAL > SAMPLES and the slot browser list a folder SIDECAR after the +Drive's
+own (core-ar2's mod folders): the Sidecar's listings over SysEx, cached, never
+waited for; LOAD TO PROJ adds to the Sidecar's pool. Read-only (core's guards).
 """
 
 [sources]
 stub = "stub.s"      # generated from teensy_drive.c by build.sh
+
+[elek]
+# The SIDECAR folder through core-ar2's mod folders (analog-rytm-mk2/drive.h, core 0.15+): core owns the
+# +Drive sites 0023 had wrapped (readdir, resolve, exists, the sizes, id -> path, a reference's check, the load, a
+# root entry's name, mkdir, CREATE DIR, LOAD TO PROJ's reference) and calls td_folder's list / entry / parent / load
+contribute = [
+  { to = "core_drive_folders", order = 50, data = "00000000", relocs = [[0, "abs32", "sym:td_folder", 0]] },
+]
 
 [requires]
 shared = false

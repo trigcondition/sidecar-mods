@@ -1740,7 +1740,7 @@ test modes, and the OS upgrade.
 # ------------------------------------------------------- the Sidecar's DDR block
 #
 # A `kind = "ddr"` pool is not in the image: it is RAM the bundle reserves with `resources.regions` (tools/build.py
-# bundle_regions), and its claims are [[buffer]] tables (owner, name, addr, size, optional gate): a buffer of a mod's UI
+# bundle_regions), and its claims are [[buffer]] tables (name, owner, addr, size, optional gate): a buffer of a mod's UI
 # or MIDI task, zeroed by that mod in its first tick. The build gives the mod the assembler symbols RAM_<NAME> (the
 # address) and RAM_<NAME>_SIZE; name is lower case and unique, address and size are multiples of 16 and the size is
 # above 0 (tools/layout.py). Its addresses are the same on every OS, so tools/ostarget.py does not translate them: each
@@ -1779,77 +1779,17 @@ probably eDMA) access, canary intact.
 # (ux: the MIDI task writes them, the UI task's key handler, the value text and wr_tick read them) and 0029's sfu_x and sfu_p (the
 # parameter-set wrappers, the page key's handler and the UI tick; the MIDI task writes the label lists and the names). None is read by the audio interrupt:
 # pmo, the interrupt's modulation state, stays in elekloader's .bss, with every init flag. Each mod zeroes its buffers in
-# its first UI tick (mods/0026-remote-ui/design.md and 0029-sendfx-ui/design.md, "big-ram"). Based on twwwy's #34.
+# its first UI tick (mods/0026-remote-ui/design.md and 0029-sendfx-ui/design.md, "big-ram"). Based on a community pull request (#34).
 
-[[buffer]]
-owner = "0026-remote-ui"
-name  = "rui_shadow"
-addr  = 0x47c00000
-size  = 0x400
-note  = "shadow: the committed frame (1024 B, 128 x 64 bits)"
 
-[[buffer]]
-owner = "0026-remote-ui"
-name  = "rui_staging"
-addr  = 0x47c00400
-size  = 0x400
-note  = "staging: the frame being received (MIDI task)"
 
-[[buffer]]
-owner = "0026-remote-ui"
-name  = "rui_comp"
-addr  = 0x47c00800
-size  = 0x400
-note  = "comp: the shadow with the text drawn over it (UI task); the bitmap st.bm is built over it"
 
-[[buffer]]
-owner = "0026-remote-ui"
-name  = "rui_comp_in"
-addr  = 0x47c00c00
-size  = 0x400
-note  = "comp_in: the shadow's copy, taken when the seqlock held (UI task)"
 
-[[buffer]]
-owner = "0026-remote-ui"
-name  = "rui_txt_st"
-addr  = 0x47c01000
-size  = 0xb00
-note  = "txt_st: the text slots being received, 64 x 44 B (MIDI task)"
 
-[[buffer]]
-owner = "0026-remote-ui"
-name  = "rui_txt_sh"
-addr  = 0x47c01b00
-size  = 0xb00
-note  = "txt_sh: the committed text slots, with the shadow (same seqlock)"
 
-[[buffer]]
-owner = "0026-remote-ui"
-name  = "rui_txt_tl"
-addr  = 0x47c02600
-size  = 0xb00
-note  = "txt_tl: compose's copy of the committed text slots (UI task; it was a static in compose)"
 
-[[buffer]]
-owner = "0026-remote-ui"
-name  = "rui_ux"
-addr  = 0x47c03100
-size  = 0xf80
-note  = "ux: the SRC view's source names and the write queue (MIDI task writes, UI task reads)"
 
-[[buffer]]
-owner = "0029-sendfx-ui"
-name  = "sfu_x"
-addr  = 0x47c04080
-size  = 0x1f10
-note  = "sfu_x: the label lists, caches, full names and counters of the send FX pages (7940 B used)"
 
-[[buffer]]
-owner = "0029-sendfx-ui"
-name  = "sfu_p"
-addr  = 0x47c05f90
-size  = 0x1280
-note  = "sfu_p: the names and state of the extra send FX pages (4736 B: P5..P16's short and full names for 16 TYPEs, the page, the values; its ovl word at +4704 = 0x47c071f0 is written by 0026-remote-ui (its SFU_OVL): its page or splash is the screen; tools/build.py check_buffer_ties fails a build in which the two disagree)"
 
 # ------------------------------------------------------------ 0012-slice-loop
 
@@ -4358,41 +4298,11 @@ from_symbol = "looper_sel"
 gate        = "keys"
 note        = "the LED selector callback pointer: looper_sel, which holds back the pads' groups (18..20) in looper mode and calls the stock sender otherwise"
 
-[[patch]]
-owner       = "0022-looper"
-addr        = 0x40083d6c
-size        = 2
-expect_len  = 2
-expect_sha256 = "5e5be2db18c49bd9863ac94af1ee2a6b6fbe6df2a2033e188c545979a0148880"
-replace     = "4ef9"
-note        = "the SysEx router's entry (lea %sp@(-16),%sp): jmp.l looper_router (address below)"
+# (the core-ar2 port: 0022's two patches at the SysEx router's entry 0x40083d6c, `jmp.l looper_router`, are gone: core-ar2's
+# core_sysex_site is there and calls 0022's looper_sysex through ev_sysex_in.)
 
-[[patch]]
-owner       = "0022-looper"
-addr        = 0x40083d6e
-size        = 4
-expect_len  = 4
-expect_sha256 = "fff6f049fe88a259746dd396a65f00be240348cbad38803f7d811db0c06dcdd7"
-from_symbol = "looper_router"
-note        = "looper_router: takes F0 7D 52 54 (slot states from the host), else redoes lea/moveml and goes on at 0x40083d74"
-
-[[patch]]
-owner       = "0021-ext"
-addr        = 0x400a85e0
-size        = 2
-expect_len  = 2
-expect_sha256 = "5e5be2db18c49bd9863ac94af1ee2a6b6fbe6df2a2033e188c545979a0148880"
-replace     = "4ef9"
-note        = "param_value_text's entry (lea %sp@(-20),%sp): jmp.l ext_pvt (address below)"
-
-[[patch]]
-owner       = "0021-ext"
-addr        = 0x400a85e2
-size        = 4
-expect_len  = 4
-expect_sha256 = "695af9582e13e10a1de25040e80563d7c8ce8c7e49fea0e278fa90e45c62c149"
-from_symbol = "ext_pvt"
-note        = "ext_pvt: once, rewrites EXT's parameter descriptors (their widgets and P1's model-name text), then redoes lea/moveml and goes on at 0x400a85e8"
+# (the core-ar2 port: 0021's two patches at param_value_text's entry 0x400a85e0, `jmp.l ext_pvt`, are gone: core-ar2's
+# core_param_text is there and runs 0021's ext_ui_tick from its core_params text entry, ext_pvt_param.)
 
 # ---- 0021-ext page 2: RS TEST's records 422..429 become the sample words
 # 17..24 of an EXT sound (machine field 0x36 and ids 0x32.. as stock's SMPL
@@ -4601,12 +4511,63 @@ from_symbol = "ext_s16"
 
 [[detour]]
 owner  = "0021-ext"
+gate   = "!slots"   # the pre-slot image (c127fe8), byte for byte
 addr   = 0x4003795a
 size   = 6
 expect_len = 6
 expect_sha256 = "beb3a5a3849eae6631f6963fe9adda8dd61a9173df7420bdb7eb71b2cfaeda61"
 entry  = "ext_page_record"
 elek_size = 8   # the 6-byte jmp ends mid-instruction in the area build; the whole function is replaced
+rejoin = "none"
+reemit = false
+
+# slots=1: the page-record lookup (0x4003795a, stock asks it for every knob of every page, and about 770 times a
+# second for each trig held on the TRIG page) keeps stock's code path in the OS for every page but ids 4 / 5: its
+# body is rewritten in place to test the id right after stock's own page-id fetch, and only those two ids go to the
+# area (ext_page_record_id). Each visit to the area costs the UI task more than the lookup itself (the OS code's lines
+# evicted every frame), so a detour at the entry, even one that answered most pages at once, made the UI miss its
+# frames with a few trigs held. The two short exits sit in the page-title lookup's body (0x40037942..0x40037952),
+# dead since 0021's ext_page_title detour replaces that function whole (0x4003793c, below). design.md,
+# "Page records: the gate".
+[[patch]]
+owner   = "0021-ext"
+gate    = "slots"
+addr    = 0x4003795a
+size    = 50
+expect_len = 50
+expect_sha256 = "33b8230311444b7934aeb5d049e34a222413238dfb03c92db65738bb9028ed8b"
+# moveq #7,%d0; cmp.l 8(%sp),%d0; bcs.s 0x40037942 (k > 7: 0); the view's page id (its vtable +104, as stock);
+# move.l %d0,(%sp) (the id replaces the pushed view as page_info's argument); subq.l #4,%d0; lsr.l #1,%d0;
+# beq.s 0x4003794a (ids 4, 5); jsr page_info; addq.l #4,%sp; movea.l %d0,%a0; move.l 8(%sp),%d1;
+# move.l 4(%a0,%d1.l*4),%d0; rts. %d2 is no longer used (stock saved it).
+replace = "7007b0af000865e0206f000422502f08206900684e902e805980e28867d24eb9400ff574588f2040222f000820301c044e75"
+
+[[patch]]
+owner   = "0021-ext"
+gate    = "slots"
+addr    = 0x40037942
+size    = 4
+expect_len = 4
+expect_sha256 = "e7f8dfad73880de5600cecfeec5b2bcc20e0dbcffff97aaa0e298d3e9d28005f"
+replace = "42804e75"   # clr.l %d0; rts: the lookup's k > 7
+
+[[patch]]
+owner   = "0021-ext"
+gate    = "slots"
+addr    = 0x4003794a
+size    = 2
+expect_len = 2
+expect_sha256 = "ade0274f84b828b0980112609bb51775d0a4e39bf4728f21dcdd04a627abb92a"
+replace = "4e71"       # nop: ids 4, 5 keep the fetched id on the stack for the jmp below (ext_page_record_id)
+
+[[detour]]
+owner  = "0021-ext"
+gate   = "slots"
+addr   = 0x4003794c
+size   = 6
+expect_len = 6
+expect_sha256 = "d4c62a39ef87f1b3daf1e5ea18323c8cf842923a1c071a6749d6f3d4a4c0ce90"
+entry  = "ext_page_record_id"   # {id, return, view, k}: the id passed on
 rejoin = "none"
 reemit = false
 
@@ -6131,230 +6092,41 @@ section = ".us8"
 note    = "cave7's rest (0010-kit-ab's; 0021 excludes 0010 since fix-1020): us_pend (moved from .us3), us_choose and us_untag."
 
 # ---- 0023-teensy-drive ----
-# The Teensy's card as a folder TEENSY in the Rytm's file browser (design.md).
-# Five filesystem functions wrapped for ids 0x7E......; reads only.
-[[cave]]
-owner   = "0023-teensy-drive"
-addr    = 0x400b1df0
-size    = 900
-section = ".td"
-note    = "cave16 after 0021's .ext8 (0020-dmach's cave; 0023 excludes 0020): the wrappers (readdir, resolve, exists, sizes) and the stock re-entries."
-
-[[cave]]
-owner   = "0023-teensy-drive"
-addr    = 0x400b2174
-size    = 20
-section = ".tdd"
-note    = "cave16 after .td: the names \".\", \"..\", \"TEENSY\"."
-
-[[cave]]
-owner   = "0023-teensy-drive"
-addr    = 0x400b2188
-size    = 64
-section = ".tds"
-note    = "cave16 after .tdd: the listing cache's state (its 16 KB of entries come from the firmware's allocator)."
-
-[[cave]]
-owner   = "0023-teensy-drive"
-addr    = 0x40028584
-size    = 256
-section = ".tdn"
-note    = "cave12 after 0021's last (0020-dmach's part; 0023 excludes 0020): the two fake nodes, 128 B each like the real ones."
-
-[[cave]]
-owner   = "0023-teensy-drive"
-addr    = 0x4013600e
-size    = 120
-section = ".td3"
-note    = "cave19 after 0021's .extp (0020-dmach's part): the milestone 4 guards - id -> path, a reference's check, CREATE DIR."
-
-[[cave]]
-owner   = "0023-teensy-drive"
-addr    = 0x401babd8
-size    = 152
-section = ".td4"
-note    = "cave24 after 0021's .exts: td_project (10 <name> to the Teensy before a pool add)."
-
-[[cave]]
-owner   = "0023-teensy-drive"
-gate    = "slots"
-addr    = 0x401b9a74
-size    = 12
-section = ".tdm"
-note    = "cave23 (0020-dmach's): the mailbox at a fixed address - magic 'TDRV', td_hook, td_pool_tab (for 0021's pool knobs) - which 0022's router calls with the Teensy's 0E listings and 14 tables. With slots=1 (0021's user slots); slots=0 is the 8 B mailbox below."
-
-[[cave]]
-owner   = "0023-teensy-drive"
-gate    = "slots"
-addr    = 0x401b9a80
-size    = 980
-section = ".td2"
-note    = "cave23 after .tdm: asking the Teensy (0D), waiting (sleep_us 0x40098c18), serving the cached listing, the 0E handler. With slots=1."
-
-[[cave]]
-owner   = "0023-teensy-drive"
-gate    = "!slots"
-addr    = 0x401b9a74
-size    = 8
-section = ".tdm"
-note    = "slots=0 (the pre-slot image, c127fe8 byte for byte): the 8 B mailbox - magic 'TDRV', td_hook."
-
-[[cave]]
-owner   = "0023-teensy-drive"
-gate    = "!slots"
-addr    = 0x401b9a7c
-size    = 980
-section = ".td2"
-note    = "slots=0: cave23 after the 8 B .tdm (c127fe8's placement)."
-
-[[detour]]
-owner  = "0023-teensy-drive"
-addr   = 0x4007c048
-size   = 6
-expect_len = 8
-expect_sha256 = "3df2a4fe58f85e06d5e747d7222e4f771af0e1b77b0543ac228c30636a57aecc"
-entry  = "td_readdir_entry"
-# readdir(dir handle, record): Teensy folders served by the stub; TEENSY added
-# after the +Drive root's last entry. td_readdir_stock re-emits lea/moveml.
-
-[[detour]]
-owner  = "0023-teensy-drive"
-addr   = 0x40080498
-size   = 6
-expect_len = 8
-expect_sha256 = "9b78b6778f56449ca9429e734d2140df96316ae0e9eea0b9d6eea089f82ddbd0"
-entry  = "td_resolve_entry"
-# node resolve(id): Teensy ids -> a fake node outside the cache (release ignores
-# it). td_resolve_stock re-emits lea/moveml.
-
-[[detour]]
-owner  = "0023-teensy-drive"
-addr   = 0x40080766
-size   = 6
-expect_len = 6
-expect_sha256 = "d6c9f1f60272197a17511f496fc19dd21ddd7df5f1f1ec0cab7a16cad60b0609"
-entry  = "td_exists_entry"
-# exists(id): Teensy ids exist. td_exists_stock re-emits both moves.
-
-[[detour]]
-owner  = "0023-teensy-drive"
-addr   = 0x400808a4
-size   = 6
-expect_len = 8
-expect_sha256 = "c4533982bf7c72bb812f4f41fee87a7d9252197b0aaa6c908063bcb12425d8b3"
-entry  = "td_size_entry"
-# size(id) (walks the node's extents): Teensy files answer their size.
-
-[[detour]]
-owner  = "0023-teensy-drive"
-addr   = 0x4008084a
-size   = 6
-expect_len = 10
-expect_sha256 = "eae56bbb82b819f07dcec48ade5498dc4ff35ae85ee2270b15a9737e95317202"
-entry  = "td_count_entry"
-# the node's +4 value: Teensy files answer their size. td_count_stock re-emits
-# both pushes and the tstl.
-
-# LOAD TO PROJ's job only (the lambda at 0x400ea710): its two calls are pointed
-# at 0023's wrappers. Not the functions themselves - the browser calls
-# 0x4007e62c for every visible row on each redraw [measured: a detour there
-# added all seven visible files to the pool, over and over].
+# The Sidecar's card as a folder SIDECAR in the Rytm's file browser (design.md). Code in elekloader's area (mod.toml
+# area = "elek"); the folder is core-ar2's (core_drive_folders): core owns the +Drive sites 0023 once wrapped
+# (readdir, resolve, exists, the two sizes, LOAD TO PROJ's reference and the load, id -> path, a reference's check, a
+# root entry's name, mkdir, CREATE DIR). Here: the mailbox 0022's router calls, and the slot list's calls below.
 [[patch]]
 owner       = "0023-teensy-drive"
-addr        = 0x400ea7b6
+addr        = 0x401b9a74
 size        = 4
 expect_len  = 4
-expect_sha256 = "667c67cc43c4094237f6666b86de47e6a9f708258dc83be9ab9da14c0088efa9"
-from_symbol = "td_ref_entry"
-note        = "the load job's jsr 0x4007e62c (entry -> file reference): Teensy files get a marked reference and a 0F pool add"
-
-# Milestone 4 guards (design.md, "Safety"): the load function itself, id ->
-# path, a reference's check, and CREATE DIR inside TEENSY.
-[[detour]]
-owner  = "0023-teensy-drive"
-addr   = 0x400b712e
-size   = 6
-expect_len = 8
-expect_sha256 = "ef357f93f8cca2f2e1a60a032d4132c96e6be1df4357eff41e0165d1845ea0e4"
-entry  = "td_load_entry"
-# load(manager, &ref, slot): a marked reference (the load job's, td_ref) counts
-# as loaded; another Teensy reference fails before the stock code copies it
-# into the slot. td_load_entry re-emits link/moveml.
-
-[[detour]]
-owner  = "0023-teensy-drive"
-addr   = 0x4007c5d4
-size   = 6
-expect_len = 8
-expect_sha256 = "3d2d3d9114a450a928247e265452d5e117807a133aba81804d4f1a9e7b2456c8"
-entry  = "td_path_entry"
-# id -> path: Teensy ids have none (0) at once. Re-emits lea/moveml.
-
-[[detour]]
-owner  = "0023-teensy-drive"
-addr   = 0x4007fff4
-size   = 6
-expect_len = 8
-expect_sha256 = "784938370f9fb15c505636fe4e5a94b5efb1d9276ec09a27de55484f781bed1f"
-entry  = "td_check_entry"
-# a reference's check (1..4 found, -1 not): Teensy ids are not found, so the
-# stock loaders pass them over. Re-emits lea/moveml.
-
-[[detour]]
-owner  = "0023-teensy-drive"
-addr   = 0x4007b3b0
-size   = 6
-expect_len = 8
-expect_sha256 = "af4f568eeb9318ab8f13f58caf9a702396a3e356920226dfa75c2ccc8eaff2f5"
-entry  = "td_link_entry"
-# add an entry to a folder (parent, name, node, ..) -> 0 / -1, under mkdir,
-# file create, rename, move, format and Transfer's FS requests [read
-# 2026-10-09: called from 0x4007b8fc, 0x4007b922 (mkdir 0x4007c170, create
-# 0x4007d628, format 0x4007f1ac), 0x40080c60/74, 0x40080d4a, 0x40080dba; all
-# treat < 0 as failure]: no entry named TEENSY (any case) in the root (id 2) -
-# a real one listed as a second TEENSY (Transfer's mkdir /TEENSY/x made one).
-# Re-emits lea/moveml.
-
-[[detour]]
-owner  = "0023-teensy-drive"
-addr   = 0x4007c170
-size   = 6
-expect_len = 8
-expect_sha256 = "3b2f3af192e5eed76cdcd18c0e57437bb27c57b9176cd44a27abbc2aea49abc9"
-entry  = "td_mkdir_entry"
-# mkdir(path) -> 0 / -1: refused for /TEENSY and below (any case). Transfer's
-# mkdir makes each level in turn and goes on when one fails; stock mkdir reads
-# the name at a stale stack offset when the parent is missing [measured
-# 2026-10-09, rytm-emu strict: stock 1.73 with Transfer's mkdir /factory/x/y,
-# a read at 0x8351e2e8 from 0x4007c1d2] - so /TEENSY/x must fail before stock's
-# code, not at its last level. Re-emits link/moveml.
+expect_sha256 = "19110b63378c533a9150b664412270a0dc0d2d32d16f46bb9e7bf2d5e2afbd06"
+replace     = "54445256"
+note        = "the mailbox's magic 'TDRV' (cave23, a fixed address), read by 0022's router"
 
 [[patch]]
 owner       = "0023-teensy-drive"
-addr        = 0x400ea648
+addr        = 0x401b9a78
 size        = 4
 expect_len  = 4
-expect_sha256 = "ad600a3a0445323c19e00f0271931ef9abdf50077fe5fae9bea723c75cc97f6d"
-from_symbol = "td_mkdir_guard"
-note        = "CREATE DIR's jsr 0x4007c170 (mkdir): refused when the folder's path is \"\" (inside TEENSY), else it made the folder in the +Drive's root"
+expect_sha256 = "3233e5be4b17851046434f39454612156cfcc125f0a1a13c05d688bed9cd1352"
+from_symbol = "td_hook"
+note        = "the mailbox's hook, called by 0022's router with the Sidecar's 0E listings and 14 pool tables"
+
+[[patch]]
+owner       = "0023-teensy-drive"
+gate        = "slots"
+addr        = 0x401b9a7c
+size        = 4
+expect_len  = 4
+expect_sha256 = "3a412226833a7c3285f948841b019dd8192592a9aa874177c46b5d3ef6bfdf2b"
+from_symbol = "td_pool_tab"
+note        = "the mailbox's third word (slots=1): td_pool_tab, which 0021's pool knobs call for the project's pool table"
 
 # 0023's pool in the stock slot list (2026-10-09; rytm-emu
 # docs/smpl-slot-list-research.md): on a DSP SAMPLE track the SMP list shows the
 # project's Teensy pool and FUNC+YES / YES on an empty slot assigns a TEENSY file.
-[[cave]]
-owner   = "0023-teensy-drive"
-addr    = 0x40026c8c
-size    = 1792
-section = ".td5"
-note    = "cave11 (0020-dmach's; freed by 0021's folder-walk names, 2026-10-09): the pool list's hooks, the 14 table handler, td_assign and the load entry (1320 B as built 2026-10-09)."
-
-[[cave]]
-owner   = "0023-teensy-drive"
-addr    = 0x400279c4
-size    = 64
-section = ".td6"
-note    = "cave12's start (freed by 0021's name mailbox, 2026-10-09): the pool table's state (pointer to 128 x 18 B from the allocator, valid, ask wait, project)."
-
 [[patch]]
 owner       = "0023-teensy-drive"
 addr        = 0x400e3c56
@@ -6407,7 +6179,16 @@ size        = 4
 expect_len  = 4
 expect_sha256 = "ac4597f4618f104b1f0ec5ac9f357e86bd7f13e93438519a4373193766528d86"
 from_symbol = "td_mark_entry"
-note        = "jsr operand: the browser row drawer: a TEENSY file's >N pool slot mark"
+note        = "jsr operand: the browser row drawer: a SIDECAR file's >N pool slot mark"
+
+[[patch]]
+owner       = "0023-teensy-drive"
+addr        = 0x400e3ab6
+size        = 4
+expect_len  = 4
+expect_sha256 = "622dcb162fa7c4281333adf93a920b4cc53a3930ccee1d010544964dbf2b1009"
+from_symbol = "td_pick_entry"
+note        = "jsr operand: the slot browser's pick, its load call (0x400b712e, core's site): a pool slot's pick (slot | 0x1000) goes to td_assign"
 
 # ======================================================================
 # elekloader (vendor/elekloader, GPL-2.0-or-later, pinned in the Makefile): mods
@@ -6486,13 +6267,19 @@ expect_len = 6
 expect_sha256 = "0682088f8b8f8b0760d2f195d03bf17728bc872575efaf90dff0ac96d30db5ba"
 foreign = "core-ar2 ev_render_in: jsr core_render_in (audio ISR entry)"
 
+# The render's exit is NOT a core site on OS 1.74 while core-ar2-0.23-no-render-out.patch is in core_patches
+# (re/os/1.74.toml): the core leaves it out and the image keeps stock's bytes there (skips_emu.py costsites). The claim
+# stays as a reservation: the day that patch is dropped the core writes its jsr here again, and only this entry keeps
+# every other detour and patch off the six bytes (the core's own sites are not known to the overlap checks otherwise).
+# A mod that needs the audio interrupt's exit subscribes to ev_render_out (the build refuses that while the patch is
+# in: tools/build.py CORE_TRIM_GUARDS); it does not patch this address itself.
 [[patch]]
 owner   = "0027-elekloader"
 addr    = 0x40121656
 size    = 6
 expect_len = 6
 expect_sha256 = "f0c3947f32ea557bb99695da0660a5c85f3d391a76b3b7accec7dd1143704004"
-foreign = "core-ar2 ev_render_out: jsr core_render_out (audio ISR exit)"
+foreign = "reserved for core-ar2 ev_render_out (audio ISR exit): not installed with no-render-out.patch, stock's bytes stay"
 
 # 0028-elek-hello: a detour from the image into the blob area. The UI task's message loop,
 # `pea 0x41943f54` (6 B; re-entered by the bcs at 0x400a469a, nothing branches into its
@@ -6517,7 +6304,7 @@ elek   = true
 owner = "0025-sendfx-report"
 addr  = 0x402cc920
 size  = 0x45c
-note  = "sfx_block (the per-block compare and send), sfx_hook (the detour's stub) and their state; the FX 38..41 storage hooks (lock merge, rebuild, incremental, kit load/save) and their stubs. Up to 0x402ccd7c, where 0021's .ust starts."
+note  = "sfx_block (the per-block compare and send; core-ar2 0.22: core's locks of FX 38..41 read on top) and sfx_hook (the detour's stub) and their state. Up to 0x402ccd7c, where 0021's .ust starts."
 
 # The audio interrupt just after fx_generate returns (0006's site, free without 0006): six
 # bytes of jmp land across `addql #4,%sp`, `clrl %d1` and the first half of
@@ -6547,6 +6334,21 @@ expect_sha256 = "b629a72ea64dbd66e20af23de0b811fc379074c0195c598356516633d83bc97
 entry  = "sfx_copy_det"
 rejoin = 0x4011da68
 
+# A received pattern dump's load (0x4000d776 (live, buffer, size)), right after core-ar2's site 0x4000d79c (core_dump_in,
+# which ends in a jmp here): `move.l (%sp)+,%d2; move.l (%sp)+,%d3; bra.w 0x40009146`, the tail call of the pattern load.
+# 0029 relabels an old dump's half-word SFX1 / SFX2 locks (type 41 + its fine row) in the buffer to sc_sfx1 / sc_sfx2's
+# rows (2026-12-13, sidecar-mods#29), then re-emits the two pops and jumps to the load itself.
+[[detour]]
+owner  = "0029-sendfx-ui"
+addr   = 0x4000d7a4
+size   = 6
+elek_size = 8               # the jmp ends inside the bra.w: elekloader's site covers both whole instructions
+expect_len = 8
+expect_sha256 = "9103ab64024e0ba3b925bb63fde376f4e4642a5fc1a54b1e5d997ba3623c88d2"
+entry  = "sfu_dump_det"
+rejoin = "none"             # the stub jumps to the pattern load (0x40009146) itself
+reemit = false              # the two pops are re-emitted, the bra.w as a jmp to its target (pc-relative)
+
 # The trig loop's p-lock overlay, per lock record (loop 0x40120960..0x401209b8): `move.w (%a0),%d6; move.w 4(%a0),%d4`.
 # The loop branches back to 0x40120960, before the site.
 [[detour]]
@@ -6557,6 +6359,18 @@ expect_len = 6
 expect_sha256 = "a037881271c306709f58bc01b116af48199400e0571c6a1e4e413e3d2e61fb91"
 entry  = "sfx_lock_det"
 rejoin = 0x4012096e
+
+# The trig loop (audio interrupt) where it empties the queue slot it plays (0x800067a4 + track, the bit cleared next):
+# `lea 0x800067a4,%a3`, d2 = the track. 0025 marks the track for sfx_take (2026-12-13: a drum track's SFX1 / SFX2 locks
+# reported with the trig that plays, rc1's timing), then the lea, verbatim.
+[[detour]]
+owner  = "0025-sendfx-report"
+addr   = 0x4012046e
+size   = 6
+expect_len = 6
+expect_sha256 = "c3d2128683d18280560f56449427784b68ed90880b463d380a98495b119f6f11"
+entry  = "sfx_play_det"
+rejoin = 0x40120474
 
 # The knob word writer (value, track, index), its entry: `move.l 8(%sp),%d0; moveq #42,%d1`. A knob, a CC, an NRPN.
 [[detour]]
@@ -6571,7 +6385,7 @@ rejoin = 0x4011f400
 # ---------------------------------------------------------------- 0021-ext: the sound tag out of sound index 0
 # (2026-10-16; rytm-teensy docs/superpowers/specs/2026-10-16-sidecar-send-fx-storage.md). Sound index 0 is the
 # Sidecar's SEND FX 1/2 on every track; the tag moves to the sound's spare bytes +0x6e/+0x6f (live) and stored slot
-# 47 (+0x7a). 0013-voice-dac's two sound load/save sites, free without 0013 (0021 excludes it). Code in .ust, at the
+# 47 (+0x7a); since the core storage step a core-ar2 storage field (0021 mod.toml [elek]), loaded and saved by core. Code in .ust, at the
 # end of 0002-euclid-accents' block in `cave` (0021 excludes 0002; 0025 holds the block's head).
 [[cave]]
 owner   = "0021-ext"
@@ -6579,120 +6393,15 @@ addr    = 0x402ccd7c
 size    = 0x140
 section = ".ust"
 gate    = "slots"
-note    = "The sound tag's hooks: us_tag_load_c / us_tag_save_c / us_tag_copy_c and their three detour stubs; 7ae's arpeggiator code rides in the first two, us_snd_init beside them."
+note    = "The sound tag's code: us_adopt (ev_store_adopt) and us_track_tag (the tag of the sound core filed for a track; until the core-ar2 port us_tag_copy_c and its detour stub). Since the core storage step core-ar2 loads, saves and clears the tag and the arp code."
 
-# sound_save after its memset of the stored parameter block: `lea 0x401c59cc,%a0`, exactly six bytes, a2 the stored
-# record and a3 the live sound; us_tag_save writes slot 47 from +0x6e (machines 35..39 only).
-[[detour]]
-owner  = "0021-ext"
-addr   = 0x40008492
-size   = 6
-expect_len = 6
-expect_sha256 = "2cea51506c26acea0317eac9872a09f0553d49f218f43b381dcd5fb9b329e9c8"
-entry  = "us_tag_save"
-gate   = "slots"
-
-# sound_load after it clears the live parameter array: `lea 0x401c5a74,%a0`, exactly six bytes, a2 the live sound and
-# a3 the stored record; us_tag_load sets +0x6e from slot 47 (0 for other machines) and migrates an old-style tag from
-# slot 41 (clearing it in the record before stock reads it).
-[[detour]]
-owner  = "0021-ext"
-addr   = 0x4000826a
-size   = 6
-expect_len = 6
-expect_sha256 = "d3f41fad71a6d4378324ace3b8857b659a202f5b1d505251c478a142c3a07950"
-entry  = "us_tag_load"
-gate   = "slots"
-
-# sound_init_defaults, a2 the sound: `lea 0x40007028,%a4`, exactly six bytes. us_snd_init clears the spare bytes +0x6d..+0x6f first
-# (7ae): a fresh sound's are the allocator's, and +0x6d and the bits above the tag now hold the arpeggiator's code.
-[[detour]]
-owner  = "0021-ext"
-addr   = 0x400122e6
-size   = 6
-expect_len = 6
-expect_sha256 = "a880d3984223ae8e9891b56aafbfeb6c8e545b31166f258ffe97067b9da02a75"
-entry  = "us_snd_init"
-gate   = "slots"
-
-# 0x4011f558 (sound a2 -> track d2's live array; the trig loop's kit copy and sound lock, kit loads) on its copy path:
-# `movel %d2,%sp@-` and `pea %a2@(20)`, six bytes, both re-emitted, rejoin 0x4011f590 (the jsr 0x4011da62).
-# us_tag_copy stores the sound's tag in us_tag[t]; d0/d1/a0/a1 are clobbered by that jsr anyway.
-[[detour]]
-owner  = "0021-ext"
-addr   = 0x4011f58a
-size   = 6
-expect_len = 6
-expect_sha256 = "2e0e1ccb39c7af27b359deffd59ce31350ead580e1e40fa97910c264404a9683"
-entry  = "us_tag_copy"
-gate   = "slots"
+# (the core-ar2 port: 0021's us_tag_copy detour at 0x4011f58a, on 0x4011f558's copy path, is gone: core-ar2's
+# core_trig_sound is there and files the sound item per track; ext_render reads the tag from it, core_track_sound.)
 
 # ---------------------------------------------------------------- 0025-sendfx-report: persistent FX words 38..41
-# (2026-10-16, M1b-b; rytm-teensy 2026-10-16-sidecar-send-fx-storage.md). Lock types 42..45 / 46..49 on track 12
-# (hi / lo halves of FX 38..41) and kit storage 0x816..0x81D.
-
-# The lock loader's type check (0x40008f98): `cmpl %d4,%d6` (d6 = 41) and `bltw 0x40009128`. The branch is
-# pc-relative, so the stub reimplements both rather than replaying them: types 0..41 continue at 0x40009046 as
-# stock does, 42..49 on track 12 are merged into live FX index 38..41, anything else goes to 0x40009128 as stock's
-# skip does.
-[[detour]]
-owner  = "0025-sendfx-report"
-addr   = 0x40009040
-size   = 6
-expect_len = 6
-expect_sha256 = "d88822d1d38d0f903c34d1f387aa6f716cbb319f873f726f1867a996d5f50a54"
-entry  = "sfx_lock_load"
-rejoin = 0x40009046
-reemit = false
-
-# The full rebuild (0x40009216), per index and track: its track test `moveq #12,%d4`, `cmpl %d1,%d4` and the first
-# half of `bnew 0x40009354` (pc-relative: reimplemented; its displacement word is left dead, nothing branches into
-# 0x400092ac..0x400092b1). Not 0x400092b2: tracks 0..11 branch back to 0x400092b6 (0x4000935e). Track 12 with k < 38
-# goes on to 0x400092b2 as stock; k >= 38 (stock would read past the FX reverse map, 38 entries, and write types
-# 9..12) gets types 42..49 and goes on at 0x4000932c (d0 = the slot count stock reserved).
-[[detour]]
-owner  = "0025-sendfx-report"
-addr   = 0x400092aa
-size   = 6
-expect_len = 6
-expect_sha256 = "8f30da99eae20fd17b205a306e2f5b8e6fbeb33501f551a5c97a296d915dbc24"
-entry  = "sfx_rebuild"
-rejoin = 0x400092b2
-elek_size = 8         # in elekloader's area: the whole bnew (+ 1 nop)
-reemit = false
-
-# The incremental lock save (0x4000940c): `movel %a1@(0,%a0:l:4),%d5` (the same map) and `clrl %d4`, re-emitted;
-# FX index >= 38 takes the save's own tail call into the full rebuild (0x40009572).
-[[detour]]
-owner  = "0025-sendfx-report"
-addr   = 0x40009454
-size   = 6
-expect_len = 6
-expect_sha256 = "c9ca4496371162bd36e4eda10f2920366440a1015328f95a79d3508c262457b7"
-entry  = "sfx_incr"
-rejoin = 0x4000945a
-
-# The kit FX loader 0x40007f02 after its map loop: `lsll #8,%d0` and `movew %d0,%a0@(8)`, re-emitted, then storage
-# +0x50..+0x57 (kit 0x816..0x81D) into live FX words 38..41.
-[[detour]]
-owner  = "0025-sendfx-report"
-addr   = 0x40007f42
-size   = 6
-expect_len = 6
-expect_sha256 = "ddc761c915e800f684d4dad49189752e8716a52302e0a0e60e1752d81c5c615c"
-entry  = "sfx_kload"
-rejoin = 0x40007f48
-
-# The kit FX saver 0x40007f58 after its map loop: `lsll #8,%d0` and `movew %d0,%a2@(68)`, re-emitted, then live FX
-# words 38..41 (a1 = live + 76 after the loop) into storage +0x50..+0x57.
-[[detour]]
-owner  = "0025-sendfx-report"
-addr   = 0x40007f8c
-size   = 6
-expect_len = 6
-expect_sha256 = "943f22d52d02aa79e51b3c1928fb1f7503821b7f48bb76ffd9bb0cf88b7badc2"
-entry  = "sfx_ksave"
-rejoin = 0x40007f92
+# (2026-10-16, M1b-b). Kit storage 0x816..0x81D (core-ar2 kit fields, 0029). Since core-ar2 0.22
+# (2026-11-29) the p-locks of words 38..41 are core-ar2's rows (0029's lockable fields), so 0025's three row hooks
+# (lock load 0x40009040, full rebuild 0x400092aa, incremental save 0x40009454; lock types 42..49) are gone.
 
 # ---------------------------------------------------------------- 0029-sendfx-ui
 # The Sidecar send FX pages (mods/0029-sendfx-ui/design.md). Code in elekloader's area: every detour
@@ -6777,19 +6486,8 @@ entry     = "sq_fire_det"
 rejoin    = 0x4009a9c4
 elek_size = 8
 
-# 1032: the sequencer clock's only exit, `moveml %sp@,%d0-%fp; lea %sp@(76),%sp` then rte at 0x4009bfa6 (no branch
-# targets 0x4009bfa0..0x4009bfa5 [code]): 203 calls/s at 127 BPM, stopped or playing [measured, rytm-emu rui1031:
-# 610 in 3 s]. sq_end_det polls transport and pattern, sends the queued ticks (0021's interrupt rules), re-emits the
-# two instructions and rejoins the rte.
-[[detour]]
-owner     = "0026-remote-ui"
-addr      = 0x4009bf9e
-size      = 6
-expect_len = 8
-expect_sha256 = "6f3f2b5774382e7432bc4d2f581f1a4920f081225dc1673069f3ad63193ad38a"
-entry     = "sq_end_det"
-rejoin    = 0x4009bfa6
-elek_size = 8
+# (the core-ar2 port: 0026's sq_end_det at the sequencer clock's exit 0x4009bf9e is gone: core-ar2's core_seq_exit_site is
+# there and calls 0026's sq_end as its ev_seq_tick.)
 
 # 1033: the analog pin (Mod B). The transport entry 0x4007a538, `lea %sp@(-20),%sp; moveq #1,%d0` (6 B, nothing
 # pc-relative): the control frame's sender, called with the voices' frame 0x800063c0 by every block path after the
@@ -7178,16 +6876,8 @@ entry     = "pj_copy_det"
 rejoin    = 0x40035034
 elek_size = 8
 
-# 1052: save (project, slot, cb), SAVE / SAVE AS / SAVE TO: `lea %sp@(-48),%sp; moveml %d2-%d4/%a2-%fp,%sp@` (8 B).
-[[detour]]
-owner     = "0026-remote-ui"
-addr      = 0x400b0738
-size      = 6
-expect_len = 8
-expect_sha256 = "3637a4a24bbaa1fed7a0d33212cb843b64576c085b1121fa1be80bca77fbc54f"
-entry     = "pj_save_det"
-rejoin    = 0x400b0740
-elek_size = 8
+# (the core-ar2 port: 0026's pj_save_det at save's entry 0x400b0738 is gone: core-ar2's st_proj_save is there and calls
+# 0026's pj_save as its ev_project_save, pre 1 before the save.)
 
 # 1052b: the active-slot setter (slot), its one setter [the research]: `mvsb 0x405c8e4d,%d1` (6 B, an absolute address,
 # nothing pc-relative). Called by a LOAD (the same slot too) and inside save (SAVE AS: with the new slot) [measured,
@@ -7253,7 +6943,7 @@ expect_sha256 = "d873d650b04387286cced72cc37d746a941154014abc97e9e2584b1d73558b0
 entry     = "pmo_lfo_det"
 rejoin    = 0x40120fb4
 
-# ms (morph v2, P2 Task 9): param_apply_delta at +0x1c, `moveal %a2@,%a0; pea 0xffffffff` (6 B, nothing pc-relative),
+# ms (scene morph): param_apply_delta at +0x1c, `moveal %a2@,%a0; pea 0xffffffff` (6 B, nothing pc-relative),
 # where 0013's hpf_delta rejoins (DELTA_RESUME): the track resolved in d0, the lookup's argument still pushed
 # [code; P0 padword]. ms_pad_det: ms_pad(view, id, track, delta, func) - with PAGE + T15 / T16 held a lockable turn is
 # reported to the host (2D 01 12) and param_apply_delta returns through its own epilogue (no kit write, no lock);
@@ -7313,121 +7003,104 @@ expect_sha256 = "b64dbe9d8c379576ddddf76e532de231f115f4bc084860e54e9eb90ed1c315c
 entry     = "pmo_vel_det"
 rejoin    = 0x4009afa6
 
-# The view factory 0x400ca9b2: AMPLITUDE (key 0x36), DELAY and REVERB views get two pages, as 0004
-# grows the LFO view's (0x400cb02a): count 1 -> 2 and a two-entry source vector.
-[[patch]]
-owner   = "0029-sendfx-ui"
-addr    = 0x400cafd4
-size    = 2
-expect_len = 2
-expect_sha256 = "4153001a2df16384a120a448b481570b50a834ac872b61e53c505e804a3c1524"
-replace = "7202"
-note    = "AMPLITUDE view: page count 1 -> 2 (moveq #1,%d1 before the source vector push)"
+# (core-ar2 0.22: the AMPLITUDE / DELAY / REVERB views' second page and page_info for ids 12..14 are core-ar2's: 0029's
+# core_view_pages and core_pages entries, mod.toml [elek] contribute. Were 3 page-count patches and 3 page-vector ptr
+# patches in the view factory 0x400ca9b2 (core's core_view_3/5/6 sites) and the page_info detour 0x400ff574 (core's
+# core_page_info).)
 
-[[patch]]
-owner       = "0029-sendfx-ui"
-addr        = 0x400cafda
-size        = 4
-expect_len  = 4
-expect_sha256 = "603a0db0bd3a2346bd276085116c68fe87c3e8ba865ab1d6b3f358bd2c617691"
-from_symbol = "sfu_vec_amp"
-note        = "AMPLITUDE view: source vector {7} -> {7, 12}"
-
-[[patch]]
-owner   = "0029-sendfx-ui"
-addr    = 0x400cb07c
-size    = 2
-expect_len = 2
-expect_sha256 = "4153001a2df16384a120a448b481570b50a834ac872b61e53c505e804a3c1524"
-replace = "7202"
-note    = "DELAY view: page count 1 -> 2"
-
-[[patch]]
-owner       = "0029-sendfx-ui"
-addr        = 0x400cb082
-size        = 4
-expect_len  = 4
-expect_sha256 = "c8c85edccb4d5df594f8eb81b81e45e0a4cd5b47ae87ad73f61a6a454f82d743"
-from_symbol = "sfu_vec_del"
-note        = "DELAY view: source vector {8} -> {8, 13}"
-
-[[patch]]
-owner   = "0029-sendfx-ui"
-addr    = 0x400cb0d8
-size    = 2
-expect_len = 2
-expect_sha256 = "4153001a2df16384a120a448b481570b50a834ac872b61e53c505e804a3c1524"
-replace = "7202"
-note    = "REVERB view: page count 1 -> 2"
-
-[[patch]]
-owner       = "0029-sendfx-ui"
-addr        = 0x400cb0de
-size        = 4
-expect_len  = 4
-expect_sha256 = "9f608a60ffbd743bc2cb08013b2c650710d5ca82e0343e0aabc81addee36c0ed"
-from_symbol = "sfu_vec_rev"
-note        = "REVERB view: source vector {9} -> {9, 14}"
-
-# page_info: ids 12..14 answered from sfu_pages, else the displaced pair and the range compare.
-[[detour]]
-owner  = "0029-sendfx-ui"
-addr   = 0x400ff574
-size   = 6
-expect_len = 6
-expect_sha256 = "b1a513b4f05a032b8428ab4b2639b2520bd2e1b43e09e9e9127f0049657961fd"
-entry  = "sfu_pinfo"
-rejoin = 0x400ff57a
-
-# page_get_value's entry: records 14..27 read through the set (a step's lock first), so the half shows.
+# page_get_value: records 14..27 read through the set (a step's lock first), so the half shows. Its entry 0x40038462
+# is core-ar2's core_param_get, which resumes stock at 0x4003846a with stock's frame made; sfu_getv sits there, past
+# core's site: `movea.l 16(%sp),%a2; move.l 20(%sp),%d2` (8 B, nothing pc-relative, no branch into it [code, 1.73 /
+# 1.74]), re-emitted for other ids, rejoin 0x40038472.
 [[detour]]
 owner     = "0029-sendfx-ui"
-addr      = 0x40038462
+addr      = 0x4003846a
 size      = 6
 expect_len = 8
-expect_sha256 = "d43e64e0210fdd98e9dd8476d7cea57c93492ec611d50eddcbf6fd90ea80cef7"
+expect_sha256 = "bfaeb6ad240cc0ed2d40215cb281c17620a497160bbb0f4810a62373a37648ca"
 entry     = "sfu_getv"
-rejoin    = 0x4003846a
+rejoin    = 0x40038472
 elek_size = 8
 
-# 0.5.2 (F9): the page key's cycle, the site 0013's hpf_cycle claims (the same six bytes; the two are never in one build,
-# 0026 excludes 0013): `movel %a2@(140),%d1; addql #1,%d1` before the remsl. smpl_cycle_det makes d1 0 on the SamplePageView
-# of a Sidecar machine's track, so the SMPL key's second press does not cycle to SMPL WAVEFORM there. Nothing branches
-# into 0x4003ab88..0x4003ab8b (0013's note); 0029's title detour (0x4003ab94) is after the remsl and does not overlap.
-[[detour]]
-owner     = "0026-remote-ui"
-addr      = 0x4003ab86
-size      = 6
-expect_len = 6
-expect_sha256 = "d11e9d52863c6ceead4047bb65f0a7f4c8f43dc883d5b4e35a6842349f960866"
-entry     = "smpl_cycle_det"
-rejoin    = 0x4003ab8c
+# (core-ar2 0.22: 0026's smpl_cycle_det at the page key's cycle 0x4003ab86 and 0029's sfu_title after it, 0x4003ab94,
+# are gone: core-ar2's core_cycle covers both, 0x4003ab86..0x4003ab9b; it asks each page's shown (0026's
+# smpl_view_page for SMPL WAVEFORM) and pushes the new page's title to the header.)
 
-# The page key's cycle (index + 1 % count): push the new page's title, as 0004 did.
-[[detour]]
-owner     = "0029-sendfx-ui"
-addr      = 0x4003ab94
-size      = 6
-expect_len = 8
-expect_sha256 = "97460265e256e92dd5434e4764e9521f99e9f9e2e268a7a3b8cf53ec96b268d8"
-entry     = "sfu_title"
-rejoin    = 0x4003ab9c
-elek_size = 8
-
-# 0.5.2 fxfull-refuse round 2 (owner 2026-11-25): any new lock the save would drop (past stock's 71 rows) is refused.
+# 0.5.2 fxfull-refuse (2026-11-25): any new lock the save would drop (past stock's 71 rows) is refused.
 # track_lock_set (0x400c0520; its only callee lock_pool_set 0x400ac670 has no other caller) is the one lock-set of the
 # sound / FX parameter sets (0x400a9938 / 0x400a9a90), live record (0x400af7ca), trig paste (0x400c3b94) and FREEZE TRACK
-# (0x400c4036) [disasm 1.73 / 1.74]: its entry `lea %sp@(-12),%sp; moveml %d2-%d3/%a2,%sp@` (8 B, nothing pc-relative,
-# the bytes of page_get_value's entry above); sfu_tls_det re-emits them and rejoins 0x400c0528.
+# (0x400c4036) [disasm 1.73 / 1.74]. Its entry is core-ar2's core_lock_paste (an index above 41 is a core lock code and
+# goes to core's rows; 0..41 resume stock at 0x400c0528 with stock's frame made): sfu_tls_det sits there, past core's
+# site, over `movea.l 16(%sp),%a2; move.l 20(%sp),%d2` (8 B, nothing pc-relative, no branch into it), and rejoins
+# 0x400c0530.
 [[detour]]
 owner     = "0029-sendfx-ui"
-addr      = 0x400c0520
+addr      = 0x400c0528
 size      = 6
 expect_len = 8
-expect_sha256 = "d43e64e0210fdd98e9dd8476d7cea57c93492ec611d50eddcbf6fd90ea80cef7"
+expect_sha256 = "bfaeb6ad240cc0ed2d40215cb281c17620a497160bbb0f4810a62373a37648ca"
 entry     = "sfu_tls_det"
-rejoin    = 0x400c0528
+rejoin    = 0x400c0530
 elek_size = 8
+
+# perf-sendfx (2026-12-16): a knob's turn (0x400385f8) and push (0x400387ba) on a parameter view are core-ar2's
+# core_scene_turn / core_scene_push sites (a mod parameter with a scene's or a performance's pad held); every other id
+# resumes stock past them with stock's frame made, at 0x40038600 / 0x400387c2. sfu_hturn_det / sfu_hpush_det sit there
+# and refuse, with such a pad held, 0029's knobs whose container index is not their own (TYPE / ROUT / BASE / WIDTH, the
+# paged host knobs). Turn: `movea.l 52(%sp),%a3; move.l 56(%sp),%d4`; push: `movea.l 52(%sp),%a2; move.l 56(%sp),%d3`
+# (8 B each, nothing pc-relative, no branch into them, only core's jmp to their first byte [code, 1.73 / 1.74]),
+# re-emitted, rejoin + 8.
+[[detour]]
+owner     = "0029-sendfx-ui"
+addr      = 0x40038600
+size      = 6
+expect_len = 8
+expect_sha256 = "0f1e6fd32dfbd81fe05ec2a2b53bd43449eda9f558141d7cf95a330c31ab76e2"
+entry     = "sfu_hturn_det"
+rejoin    = 0x40038608
+elek_size = 8
+
+[[detour]]
+owner     = "0029-sendfx-ui"
+addr      = 0x400387c2
+size      = 6
+expect_len = 8
+expect_sha256 = "86296ca08bfc3ce81cbddf25e711f641b8edabc1844d5d284b57caaa1c993117"
+entry     = "sfu_hpush_det"
+rejoin    = 0x400387ca
+elek_size = 8
+
+# 0.6.0 round 3 (2026-12-23): a pushed knob let go with a scene's or a performance's pad held (the view's +168, 0x40038500):
+# stock takes the entry off the held list, but only for an id its list knows, so a depth or a lock on the Sidecar's fields
+# stayed. sfu_hrel_det sits past stock's frame, over `movea.l 36(%sp),%a2; move.l 40(%sp),%d3` (8 B, nothing pc-relative,
+# no branch into it [code, 1.73 / 1.74: the same address and bytes]), takes ours off itself and leaves by stock's exit
+# 0x400385ec with d2 = 1, else re-emits them, rejoin 0x40038510.
+[[detour]]
+owner     = "0029-sendfx-ui"
+addr      = 0x40038508
+size      = 6
+expect_len = 8
+expect_sha256 = "062caddb6674981cbb106342b1478bb40b03f1566f5179d564456af87ade06ea"
+entry     = "sfu_hrel_det"
+rejoin    = 0x40038510
+elek_size = 8
+
+# #71 (0.6.1): the lock box for a scene's lock on the Sidecar's fields. Stock's knob value with a pad held
+# (0x40039608) asks its held list's has(track, code) at 0x4003967c with the code stock maps the knob's id to (0x7f for a
+# mod parameter's), so no box for ours. sfu_box_det sits after that call, over `lea 20(%sp),%sp; tst.b %d0` (6 B,
+# nothing pc-relative, no branch into it [code, 1.73 / 1.74; the same address in both]): when stock found nothing it asks
+# again with the field's own code (0029's sfu_box, scene list only) and hands stock's rel / get the code and track;
+# rejoin 0x40039684 (the beq.w). After it stock uses d2 / d3 only as get's arguments (0x400396a4..0x400396ae); the
+# function's moveml restores both before its rts [code, 1.74].
+[[detour]]
+owner     = "0029-sendfx-ui"
+addr      = 0x4003967e
+size      = 6
+expect_len = 6
+expect_sha256 = "3a8f431a45b49a194119a3388a444d680c88f47f6586b4a1a69650da105a5001"
+entry     = "sfu_box_det"
+rejoin    = 0x40039684
+elek_size = 6
 
 # PASTE TRIGS (0x400c396a; its entry is 0026's ed_rpaste_det) past its loop that turns the clipboard's steps into the
 # target's: `movel %fp@(-72),%a0; clrl %d2` (6 B, nothing pc-relative; only the loop's own bras returns to 0x400c39c8,
@@ -7469,8 +7142,8 @@ expect_sha256 = "e0b8f4a63b94ccda70bb9e7586dad8aeb88bf2d2535f8ebad42aacc14b7cac4
 entry     = "sfu_tk_det"
 rejoin    = 0x400c4840
 
-# SoundParameterSet (0x401dcb74) and FxParameterSet (0x401dcbf0) vtables: read +0x28, write +0x70,
-# lock get +0x3c, lock set +0x40 wrapped (records 14..27 -> their half of the word; others unchanged).
+# SoundParameterSet (0x401dcb74) and FxParameterSet (0x401dcbf0) vtables: read +0x28 and write +0x70 wrapped (records
+# 14..27 -> their half of the word; others unchanged).
 [[patch]]
 owner       = "0029-sendfx-ui"
 addr        = 0x401dcb9c
@@ -7491,24 +7164,6 @@ note        = "SoundParameterSet +0x70 write"
 
 [[patch]]
 owner       = "0029-sendfx-ui"
-addr        = 0x401dcbb0
-size        = 4
-expect_len  = 4
-expect_sha256 = "67c517eb6396cab211ac80c7341a3dfe2dbc1fc8c1f42b2c02f62ff77e753b9c"
-from_symbol = "sfu_s_lget"
-note        = "SoundParameterSet +0x3c lock get"
-
-[[patch]]
-owner       = "0029-sendfx-ui"
-addr        = 0x401dcbb4
-size        = 4
-expect_len  = 4
-expect_sha256 = "3bb17fa73d2b0ea00ff5e316d544f5b763e9cdb2974518d342dc49dfa74d4e85"
-from_symbol = "sfu_s_lset"
-note        = "SoundParameterSet +0x40 lock set"
-
-[[patch]]
-owner       = "0029-sendfx-ui"
 addr        = 0x401dcc18
 size        = 4
 expect_len  = 4
@@ -7525,27 +7180,79 @@ expect_sha256 = "135ac011e196d82dfdd3ea690a6d075221689b45e40db207912b8425f6315f8
 from_symbol = "sfu_f_write"
 note        = "FxParameterSet +0x70 write"
 
+# perf-sendfx (owner 2026-12-16): the scene list's and the performance list's +20 set (vtables 0x401df6c4 / 0x401ddd38;
+# 1.74 0x401df974 / 0x401ddfe8, core-ar2's SCENE_VT / PERF_VT): their only reference. sfu_scene_set calls stock's set
+# (0x400b88f8) and rebuilds 0025's table for an entry of the Sidecar's 10 fields (#71, 0.6.1: their scene locks play);
+# sfu_perf_set leaves out the 10 fields' entries (their depths do not play; 0.6.0 left out P2..P5's) and calls stock's
+# set (0x400ad1e2) for the rest.
 [[patch]]
 owner       = "0029-sendfx-ui"
-addr        = 0x401dcc2c
+addr        = 0x401df6d8
 size        = 4
 expect_len  = 4
-expect_sha256 = "baf4de567f8eb9f9bbc9bd0da2b3d4d27c9f6c5e7e17959cc050441bbe21a4d9"
-from_symbol = "sfu_f_lget"
-note        = "FxParameterSet +0x3c lock get"
+expect_sha256 = "2d79833e7124b5abc2f07cd5bb71755fa229282c6b36dd82a261e3ac69746a42"
+from_symbol = "sfu_scene_set"
+note        = "scene list +20 set"
 
 [[patch]]
 owner       = "0029-sendfx-ui"
-addr        = 0x401dcc30
+addr        = 0x401ddd4c
 size        = 4
 expect_len  = 4
-expect_sha256 = "f0b55ce157005c129b152965c393a27931cf716a71bea6f43fb6a2bc5b0a4616"
-from_symbol = "sfu_f_lset"
-note        = "FxParameterSet +0x40 lock set"
+expect_sha256 = "ef87a56f951b1c35c006395c3607366698103534f6928e7dd4a96bf1a8894375"
+from_symbol = "sfu_perf_set"
+note        = "performance list +20 set"
+
+# The sets' lock get +0x3c and lock set +0x40 are core-ar2's (core_lock_get_vt / core_lock_set_vt, core_fx_lock_get_vt /
+# core_fx_lock_set_vt): for an id that is neither core's lockable field nor a core_param_locks id they call stock's,
+# whose entries are these detours, the wrappers themselves (records 14..27 -> their half of the word; others unchanged;
+# they call the stock bodies sfu_*0, which re-emit the 8 B and rejoin). Only the two vtables point at these four entries
+# (no call or branch to them or into their first 8 B [code, 1.73 / 1.74]); each is `lea -N(%sp),%sp; movem.l ...,(%sp)`.
+[[detour]]
+owner     = "0029-sendfx-ui"
+addr      = 0x400a9848
+size      = 6
+expect_len = 8
+expect_sha256 = "efa23c0a55aebcd8ffb29c8ba97d3970d8e88ed9c16272d7b5ea0b4e8309ecf5"
+entry     = "sfu_s_lget"
+rejoin    = 0x400a9850
+elek_size = 8
+
+[[detour]]
+owner     = "0029-sendfx-ui"
+addr      = 0x400a98ba
+size      = 6
+expect_len = 8
+expect_sha256 = "ba7573adceae0b4d98e7fca043628b41525f9bf3ec50663e051c89a57a79cb35"
+entry     = "sfu_s_lset"
+rejoin    = 0x400a98c2
+elek_size = 8
+
+[[detour]]
+owner     = "0029-sendfx-ui"
+addr      = 0x400a99ba
+size      = 6
+expect_len = 8
+expect_sha256 = "efa23c0a55aebcd8ffb29c8ba97d3970d8e88ed9c16272d7b5ea0b4e8309ecf5"
+entry     = "sfu_f_lget"
+rejoin    = 0x400a99c2
+elek_size = 8
+
+[[detour]]
+owner     = "0029-sendfx-ui"
+addr      = 0x400a9a2c
+size      = 6
+expect_len = 8
+expect_sha256 = "efa23c0a55aebcd8ffb29c8ba97d3970d8e88ed9c16272d7b5ea0b4e8309ecf5"
+entry     = "sfu_f_lset"
+rejoin    = 0x400a9a34
+elek_size = 8
 
 # Parameter records 14..27 (dead 'Error' records: no CC table maps to them [measured]): kind (AMP 0x35 /
-# DELAY 0x39 / REVERB 0x38 group), container index (sound 0; FX 29 29 38 38 39 39 / 0 0 40 40 41 41), range
-# 0..0x7f00, +0x14 = 1 (stock locks them with the fine slot: 0x400071a6), no CC / NRPN, no modflags. Name pointers
+# DELAY 0x39 / REVERB 0x38 group), container index (FX 29 29 / 0 0 for TYPE / P1; 0x7f for SFX1 / SFX2 (2026-12-13:
+# core-ar2 lockable sound fields sc_sfx1 / sc_sfx2, were sound 0) and P2..P5, off stock's 0..41, so core-ar2 takes their
+# knobs' locks: core-ar2 lockable fields, 0029 reads / writes them, +0x14 = 0), range
+# 0..0x7f00, +0x14 = 1 for TYPE / P1 (stock locks them with the fine slot: 0x400071a6), no CC / NRPN, no modflags. Name pointers
 # stay stock here; sfu_tick points them at 0029's strings at the first ev_tick.
 [[patch]]
 owner   = "0029-sendfx-ui"
@@ -7553,7 +7260,7 @@ addr    = 0x401bfbf0
 size    = 728
 expect_len = 728
 expect_sha256 = "8d328230e6d7c37dd12138018caf3d9d28cfa024a4223c58cbf243eb7e168abf"
-replace = "00000035000000000000000000007f000000000000000001ffffffffffffffff0000000e00000000402405ea4024084f40236f0d00000035000000000000000000007f000000000000000001ffffffffffffffff0000000f00000000402372504024084f40236f0d000000390000001d0000000000007f000000000000000001ffffffffffffffff00000014000000004023725d4024084f4023726b000000390000001d0000000000007f000000000000000001ffffffffffffffff00000015000000004023726f4024084f4023727d00000039000000260000000000007f000000000000000001ffffffffffffffff0000001600000000402372814024084f4023728f00000039000000260000000000007f000000000000000001ffffffffffffffff0000001700000000402372934024084f402372a100000039000000270000000000007f000000000000000001ffffffffffffffff0000001800000000402372a54024084f402372b300000039000000270000000000007f000000000000000001ffffffffffffffff0000001900000000402372b74024084f402372c500000038000000000000000000007f000000000000000001ffffffffffffffff0000001a00000000402372c94024084f402372d700000038000000000000000000007f000000000000000001ffffffffffffffff0000001b00000000402372db4024084f402372e900000038000000280000000000007f000000000000000001ffffffffffffffff0000001c00000000402372ed4024084f402372fb00000038000000280000000000007f000000000000000001ffffffffffffffff0000001d00000000402372ff4024084f4023730e00000038000000290000000000007f000000000000000001ffffffffffffffff0000001e00000000402373134024084f4023732200000038000000290000000000007f000000000000000001ffffffffffffffff0000001f00000000402373274024084f40237336"
+replace = "000000350000007f0000000000007f000000000000000000ffffffffffffffff0000000e00000000402405ea4024084f40236f0d000000350000007f0000000000007f000000000000000000ffffffffffffffff0000000f00000000402372504024084f40236f0d000000390000001d0000000000007f000000000000000001ffffffffffffffff00000014000000004023725d4024084f4023726b000000390000001d0000000000007f000000000000000001ffffffffffffffff00000015000000004023726f4024084f4023727d000000390000007f0000000000007f000000000000000000ffffffffffffffff0000001600000000402372814024084f4023728f000000390000007f0000000000007f000000000000000000ffffffffffffffff0000001700000000402372934024084f402372a1000000390000007f0000000000007f000000000000000000ffffffffffffffff0000001800000000402372a54024084f402372b3000000390000007f0000000000007f000000000000000000ffffffffffffffff0000001900000000402372b74024084f402372c500000038000000000000000000007f000000000000000001ffffffffffffffff0000001a00000000402372c94024084f402372d700000038000000000000000000007f000000000000000001ffffffffffffffff0000001b00000000402372db4024084f402372e9000000380000007f0000000000007f000000000000000000ffffffffffffffff0000001c00000000402372ed4024084f402372fb000000380000007f0000000000007f000000000000000000ffffffffffffffff0000001d00000000402372ff4024084f4023730e000000380000007f0000000000007f000000000000000000ffffffffffffffff0000001e00000000402373134024084f40237322000000380000007f0000000000007f000000000000000000ffffffffffffffff0000001f00000000402373274024084f40237336"
 note    = "records 14..27 become the AMPLITUDE 2 / SEND FX 1 / SEND FX 2 knobs (fields above; names at run time)"
 
 # ---------------------------------------------------------------- 0030-fx-in
@@ -7585,27 +7292,61 @@ expect_sha256 = "ae6aa465aa40b2becc3b631febe33d07e412cba8260e35a28a175fc30c00a90
 from_symbol = "fxin_ob"
 note        = "jsr operand: ob_in_write(rx_buffer, 0, 32), the driver's other path (0x8000e578 != 0; 0024-ob-mix's site)"
 
+# 0.6.0, F3b: the USB return gain (mods/0030-fx-in/design.md "The USB return gain"). Each stock return mixer loads the
+# host's USB coefficient as an immediate, 0xeb2a7c30 (-0.163 Q31): `move.l #imm,Dn` (2a3c / 2c3c + 4 B). Each becomes
+# `move.l (fxin_gain).l,Dn` (2a39 / 2c39 + the word's address): the same 6 bytes, no branch, one long read a block.
+# fxin_gain holds the stock value from load. Not patched: the same immediate at 0x4010ecd4 (movea.l, a third mono
+# source of POST) and 0x4010ed00 (stored at sp+68, unread): fx_return_mix_post's own, not the USB term.
+[[patch]]
+owner   = "0030-fx-in"
+addr    = 0x4010eb6a
+size    = 2
+expect_len = 2
+expect_sha256 = "f9ebe6a19ea1966cc9baad49b9fac7e900cf63a7089d6f08bfb98349fedab742"
+replace = "2a39"
+note    = "fx_return_mix_pre: move.l #imm,d5 -> move.l (abs).l,d5 (the USB 2/3 coefficient; its operand below)"
+
+[[patch]]
+owner       = "0030-fx-in"
+addr        = 0x4010eb6c
+size        = 4
+expect_len  = 4
+expect_sha256 = "2f6918ad10e5c4179069617053274d86ce33557e0c7e9d3280c46be671a0eac4"
+from_symbol = "fxin_gain"
+align       = 4   # a data operand the audio interrupt reads as one long: build.py refuses a target not 4-aligned
+note        = "fx_return_mix_pre: the coefficient's operand, now the address of 0030's gain word"
+
+[[patch]]
+owner   = "0030-fx-in"
+addr    = 0x4010ed42
+size    = 2
+expect_len = 2
+expect_sha256 = "2bb6a22638ab7deb7cc6b6953d0e758e016c49d7b03915df31304acf997932d8"
+replace = "2c39"
+note    = "fx_return_mix_post: move.l #imm,d6 -> move.l (abs).l,d6 (the USB 0/1 coefficient; its operand below)"
+
+[[patch]]
+owner       = "0030-fx-in"
+addr        = 0x4010ed44
+size        = 4
+expect_len  = 4
+expect_sha256 = "2f6918ad10e5c4179069617053274d86ce33557e0c7e9d3280c46be671a0eac4"
+from_symbol = "fxin_gain"
+align       = 4   # a data operand the audio interrupt reads as one long: build.py refuses a target not 4-aligned
+note        = "fx_return_mix_post: the coefficient's operand, now the address of 0030's gain word"
+
 # ---------------------------------------------------------------- 0031-remote-keys (2026-10-27)
-# analoghealth's four sites (Iced-Cream/analoghealth mod.json guarded_sites, OS 1.74), carried to 1.73 by the
+# analoghealth's four sites (Iced-Cream/analoghealth mod.json guarded_sites, OS 1.74; three since Phase 2, which
+# dropped the task-switch site with the STATS figures, 2026-11-19), carried to 1.73 by the
 # measured port map with each 48-byte window identical apart from translated pointers (re/symbols.toml, the
 # 0031-remote-keys block). analoghealth makes the task-switch and SysEx sites elekloader `jsr` sites; here they
 # are registry detours like every other (a `jmp` into the area that re-emits the displaced instruction and
 # rejoins), so the stock bytes are guarded by `expect` and verify.py checks the re-emit and the rejoin. No
 # other claim touches these bytes (layout.py), core-ar2's eight sites included. Code in elekloader's area.
 
-# The context switch (fn.context_switch_mask): `move.l #0xffffdfff,%d0`, inside the exception handler, every
-# context switch; nothing branches into 0x4000043a..3d [code]. ts_det adds the idle task's time.
-[[detour]]
-owner  = "0031-remote-keys"
-addr   = 0x40000438
-size   = 6
-expect_len = 6
-expect_sha256 = "4c8d8bfc24008917e4a62944865404e5a6c3108d6d3488d8efa5667e5efdaefe"
-entry  = "ts_det"
-rejoin = 0x4000043e
-
-# The SysEx router (fn.sysex_router), past 0022's looper_router at its entry (0x40083d6c..0x40083d71, which
-# rejoins 0x40083d74): `lea 0x401d7b6e,%a3`, reached by every SysEx message 0022 does not take; nothing branches
+# The SysEx router (fn.sysex_router), past core-ar2's core_sysex_site at its entry (0x40083d6c..0x40083d73, which
+# rejoins 0x40083d74; 0022's looper_router until the core-ar2 port): `lea 0x401d7b6e,%a3`, reached by every SysEx message no
+# ev_sysex_in handler takes; nothing branches
 # into 0x40083d9a..9d (the loop at 0x40083db6 goes to 0x40083d9e) [code]. sx_det answers F0 00 20 3C 7D 00 ... F7
 # from USB (interfaces 2 and 4) and re-emits the lea.
 [[detour]]
@@ -7618,28 +7359,30 @@ entry  = "sx_det"
 rejoin = 0x40083d9e
 
 # The panel button driver's entry (fn.button_driver), `lea %sp@(-76),%sp; movem.l %d2-%d7/%a2-%fp,%sp@`
-# (8 B, nothing branches into it): core_panel_buttons (analoghealth's input bridge, C) merges the remote keys'
-# bits with the panel's and calls core_stock_buttons, the two instructions and then 0x40081d48.
+# (8 B, nothing branches into it): rk_buttons (rk.c) takes the off path while REMOTE KEYS is unticked (the stock
+# driver alone), else core_panel_buttons (analoghealth's input bridge, C) merges the remote keys' bits with the
+# panel's; both call core_stock_buttons, the two instructions and then 0x40081d48.
 [[detour]]
 owner     = "0031-remote-keys"
 addr      = 0x40081d40
 size      = 6
 expect_len = 8
 expect_sha256 = "82f9c301aead4e1a90d91f8f679ba9cb91d05c1ed69dcc1c270dc59485285f1e"
-entry     = "core_panel_buttons"
+entry     = "rk_buttons"
 rejoin    = 0x40081d48
 elek_size = 8
 
 # The panel receiver's entry (fn.panel_receiver), `lea %sp@(-28),%sp; movem.l %d2-%d6/%a2-%a3,%sp@` (8 B, nothing
-# branches into it): panel_rx logs the byte for CAPTURE and marks the receiver busy for the pad player, then calls
-# rp_stock_parser, the two instructions and then 0x4008208c. The panel UART's interrupt.
+# branches into it): rk_panel_rx (rk.c) calls rp_stock_parser alone while REMOTE KEYS is unticked, CAPTURE is off and
+# the pad player idle; else panel_rx logs the byte for CAPTURE and marks the receiver busy for the pad player, then
+# calls rp_stock_parser, the two instructions and then 0x4008208c. The panel UART's interrupt.
 [[detour]]
 owner     = "0031-remote-keys"
 addr      = 0x40082084
 size      = 6
 expect_len = 8
 expect_sha256 = "8f96d172c43d6e9d5f2d435bd2b96f60df07aaf653786f343036ee418a71b004"
-entry     = "panel_rx"
+entry     = "rk_panel_rx"
 rejoin    = 0x4008208c
 elek_size = 8
 
@@ -7816,43 +7559,113 @@ expect_sha256 = "e7ad781371ea7a327ff1463e377903a8687982eddca6bcc012ff691db0a6ad3
 from_symbol = "cu_sa_short"
 note        = "machine 43 short name: SMPR"
 
-# P2: the Rytm's sample layer under a Sidecar voice. The audio interrupt's call of the voice mixer (voice_output_mix,
-# `jsr 0x4010ea2c`, its argument pushed just before), after sample_render (0x40121218) has written S for every voice:
-# ext_mix_det zeroes S (0x800067f8 + 128 v) of the voices ext_render marked this block, makes the call itself and
-# jumps back after it. Nothing branches into 0x40121230..0x40121233.
-[[detour]]
-owner  = "0021-ext"
-gate    = "slots"
-addr   = 0x4012122e
-size   = 6
-expect_len = 6
-expect_sha256 = "ed4fec70eb8f3226061fe2cfd3c3bfb4fd2cd64f74833b85bed9dd2de032440f"
-entry  = "ext_mix_det"
-rejoin = "none"
+# 0026's FX gate (mods/0026-remote-ui/design.md "fxg"): the four jsr operands of the FX pre-block (fx_pre_block) and the FX
+# block (fx_generate) in the audio interrupt's block driver point at the gate's wrappers in elekloader's area, only with
+# 0026's fxgate = 1. Each wrapper tail-jumps to stock's routine while the gate is open, so the caller's frame and return
+# are untouched; 0025's sfx_hook detour starts right after the normal path's FX block operand (0x401213a0) and runs on.
+[[patch]]
+owner       = "0026-remote-ui"
+addr        = 0x40120c8a
+size        = 4
+expect_len  = 4
+expect_sha256 = "4e65a1c37cdd19c9affe6c060d17ffaecb0116d3d12ad5565dba2ab93767e258"
+from_symbol = "fxg_pre"
+gate        = "fxgate"
+note        = "jsr operand: fx_pre_block, the block driver's normal path (every block)"
 
-# 0.5.2 sample skip: the stock sample player (sample_render 0x4011c64c) skips its per-voice work for the voices
-# ext_render marked this block (ext_smute). Its voice loop (voice = 88(sp), record a3), two sites [disasm 1.73; 1.74
-# +0x6c, the same bytes]: before the resampler (`movel %a3@(12),%d5; movel %d5,%d2`, the beq at 0x4011cba8 lands on
-# its first byte) a marked voice jumps past it to the DMA bookkeeping (0x4011cc56); before the filter (`lea %a3@(44),%a0;
-# movel %a0,%sp@-`, the beqs/bles at 0x4011ccb8/0x4011ccbc land on its first byte) a marked voice's sample is stopped,
-# its filter state cleared and the loop steps to the next voice (0x4011cef2). The stubs re-emit the displaced pairs and
-# jump back themselves. Nothing branches into 0x4011cbb0..0x4011cbb3 or 0x4011ccdc..0x4011ccdf.
+[[patch]]
+owner       = "0026-remote-ui"
+addr        = 0x4011fda0
+size        = 4
+expect_len  = 4
+expect_sha256 = "4e65a1c37cdd19c9affe6c060d17ffaecb0116d3d12ad5565dba2ab93767e258"
+from_symbol = "fxg_pre"
+gate        = "fxgate"
+note        = "jsr operand: fx_pre_block, the driver's short path (0x8000e578 != 0)"
+
+[[patch]]
+owner       = "0026-remote-ui"
+addr        = 0x4012139c
+size        = 4
+expect_len  = 4
+expect_sha256 = "e628a010d2193bd4cb05613dfc86719e6158d4e413da61f56c714eb89d525c11"
+from_symbol = "fxg_stage"
+gate        = "fxgate"
+note        = "jsr operand: fx_generate(block), the block driver's normal path; 0025's sfx_hook detour follows at 0x401213a0"
+
+[[patch]]
+owner       = "0026-remote-ui"
+addr        = 0x4011fdec
+size        = 4
+expect_len  = 4
+expect_sha256 = "e628a010d2193bd4cb05613dfc86719e6158d4e413da61f56c714eb89d525c11"
+from_symbol = "fxg_stage"
+gate        = "fxgate"
+note        = "jsr operand: fx_generate(block), the driver's short path (0x8000e578 != 0)"
+
+# prf (0026 rui.c "prf"): perf_amount's (0x400b90a4) call of the PERF amount's store 0x4011f698, that routine's only caller: its target.
+# 0x4011f698 (macro, value: sp + 4 / + 8; the low word into 0x8000e57c + 2 macro) is what prf_amount does itself.
+[[patch]]
+owner       = "0026-remote-ui"
+addr        = 0x400b90b4
+size        = 4
+expect_len  = 4
+expect_sha256 = "9fd1a5cefc7d954796350d5fc8571203762d01b9cb14ed4cf248fe7b89f00fa0"
+from_symbol = "prf_amount"
+note        = "jsr operand: a PERF macro's final amount stored"
+
+# prf (0026 rui.c "prf"): the UI task's event loop, its call of the queue's receive (0x40001444, after 0028's site): the target
+[[patch]]
+owner       = "0026-remote-ui"
+addr        = 0x400a468e
+size        = 4
+expect_len  = 4
+expect_sha256 = "41dcdf6a9bab4782bc458c816194742093c742e3f7cbeaa7c2af4df4eb5fd0dd"
+from_symbol = "prf_recv"
+note        = "jsr operand: the UI loop waits for its next event; the PERF messages before it"
+
+# prf (0026 rui.c "prf"): the kit copy into the audio tables (kit_push 0x4011f89e: RELOAD KIT, LOAD KIT, LOAD PROJECT) between a begin and an end.
+# Its first 8 bytes are core-ar2's site; the next 6 (`moveal %sp@(28),%a2; clrl %d2`), and 10 after its own last call
+# (`movel %a2,%sp@(52); moveml %sp@(24),%d2-%d3/%a2-%a5`) re-emitted.
 [[detour]]
-owner  = "0021-ext"
-gate    = "slots"
-addr   = 0x4011cbae
+owner  = "0026-remote-ui"
+addr   = 0x4011f8a6
 size   = 6
 expect_len = 6
-expect_sha256 = "4f78e406c4eacfa50fc79bcf93ee1078bc5218814ea4bc6014eb7eaa4a9ba023"
-entry  = "ext_sr_mac"
-rejoin = "none"
+expect_sha256 = "14ee90c9cf20636058624ed453d26d3bccf0df6f4be61e8fb7a0feffe38f472e"
+entry  = "prf_push_a"
+elek   = true
 
 [[detour]]
-owner  = "0021-ext"
-gate    = "slots"
-addr   = 0x4011ccda
+owner  = "0026-remote-ui"
+addr   = 0x4011f920
+size   = 6
+expect_len = 10
+expect_sha256 = "bf9b824b26199c707c2ab05cb9ede005dd3d7f815a7a88d9492ae5d02aefb91d"
+entry  = "prf_push_b"
+elek   = true
+elek_size = 10
+
+# ---------------------------------------------------------------- 0032-din-tx
+# Stock's DIN MIDI transmitter (UART9, eDMA channel 37): a real-time byte at a DMA transfer's end (mods/0032-din-tx/design.md).
+# The UART interrupt's branch "saved state 1, the channel's DONE set": `move.l 0x413da678,%d0`, the flags for the ble after it.
+[[detour]]
+owner  = "0032-din-tx"
+addr   = 0x400017fa
 size   = 6
 expect_len = 6
-expect_sha256 = "65fafa24356ca41b30135033f21e3e99bafdc6aa48560d28bbf3e2cf4da9080b"
-entry  = "ext_sr_filt"
-rejoin = "none"
+expect_sha256 = "6f01f4048b62cee0ab012cfaae4ce21b9ccf8d7fa5c7f52b25dcd3ac2af4eeb2"
+entry  = "din_race"
+rejoin = 0x40001800
+elek   = true
+
+# The one-byte writer, a byte that has to wait: `move.l (%a0),0x413da660`, the state saved before it becomes 2.
+[[detour]]
+owner  = "0032-din-tx"
+addr   = 0x40001f96
+size   = 6
+expect_len = 6
+expect_sha256 = "5dc205191bbf1c30c501b2ba19fe23405f87350e206643b0891ac41c28b9b982"
+entry  = "din_save"
+rejoin = 0x40001f9c
+elek   = true

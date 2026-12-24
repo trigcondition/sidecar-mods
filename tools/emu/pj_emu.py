@@ -20,6 +20,7 @@ import socket
 import struct
 import subprocess
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 import tempfile
 import threading
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -200,8 +201,10 @@ class Emu:
         self.out = os.path.join(os.environ.get("RYTM_OUT_ROOT") or os.path.join(ROOT, "build", "emu"), tag)
         os.makedirs(self.out, exist_ok=True)
 
-    def run(self, name, tokens, tail=600, card=None, snap=None, clock=None, host=True, counts=()):
-        """The tokens from snap (default the base) on a clone of card; returns (the host's 4B list, the card clone)."""
+    def run(self, name, tokens, tail=600, card=None, snap=None, clock=None, host=True, counts=(), peek=(), rehello=False):
+        """The tokens from snap (default the base) on a clone of card; returns (the host's 4B list, the card clone).
+        peek: words (addresses) read at a status line every 2 M -> self.peeks {address: [(clock M, u32)]}.
+        rehello: the host asks for a hello again (3C 01 with its flags byte 01) 400 M before the end, after the tokens."""
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -216,13 +219,18 @@ class Emu:
         cmd = [DTBOOT, self.fw, "--load", snap or self.snap, "--card", img, "--card-save", "--instr", f"{end - start}M",
                "--every", "100000M"] + (["--usb-host", "--usb-midi-real", "--ob-link", f"127.0.0.1:{port}",
                                      *SH.args(start, end - start)] if host else []) + \
+              (["--usb-midi", f"{REHELLO.hex()}@{end - 400:g}M"] if host and rehello else []) + \
               ["--save", save] + p
+        if peek:
+            cmd += ["--every", "2M"]
         for c in counts:   # PCs visited (dtboot --count): the last status line's counts -> self.counts
             cmd += ["--count", f"{c:x}"]
         h = Host(port)
         if host:
             h.start()
         env = dict(os.environ, DTEMU_STRICT="1")
+        if peek:
+            env["DTBOOT_PEEK"] = ",".join(f"{a:x}" for a in peek)
         if os.environ.get("PJ_PNG"):   # the screen after each key (debugging a sequence): build/emu/TAG/pj_NAME/
             d = os.path.join(self.out, f"pj_{name}")
             os.makedirs(d, exist_ok=True)
@@ -233,6 +241,15 @@ class Emu:
         if host:
             h.join(timeout=5)
         out = r.stdout + r.stderr
+        self.peeks, clk = {a: [] for a in peek}, None
+        for line in out.splitlines():
+            m = re.match(r"^\s*(\d+)M pc=", line)
+            if m:
+                clk = int(m.group(1))
+            elif line.lstrip().startswith("peek") and clk is not None:
+                for a, v in re.findall(r"\[([0-9a-f]{8})\]=([0-9a-f]{8})", line):
+                    if int(a, 16) in self.peeks:
+                        self.peeks[int(a, 16)].append((clk, int(v, 16)))
         self.counts = {}
         for m in re.finditer(r"^\s*\d+M pc=.*$", out, re.M):
             self.counts = dict((int(a, 16), int(n)) for a, n in re.findall(r"([0-9a-f]{8}):(\d+)", m.group(0)))
@@ -242,6 +259,9 @@ class Emu:
         got = pj_msgs(h.msgs)
         open(os.path.join(self.out, f"pj_{name}.msgs.txt"), "w").write("\n".join(map(str, got)) + "\n")
         return got, img, save, end
+
+
+REHELLO = bytes.fromhex("f07d52543c0101f7")   # 3C: version 01, flags 01 = a hello again
 
 
 def events(got):   # the slot events (not ACTIVE, the hello, the LIST, nor LOAD - checked on their own)
@@ -445,6 +465,77 @@ def t_createnew(e):
     check("createnew_saveas: ACTIVE 5 at the end", a2 and a2[-1][:2] == ("ACTIVE", 5), a2)
 
 
+def t_loadshort(e):
+    """A project with a shorter name loaded after a longer one: the ACTIVE's name is the slot's own name. Stock's LOAD
+    PROJECT copies the name into RAM (0x407c89d3) without its terminator, so the name before's tail stays behind it
+    (PRESETS then ETS reads ETSSETS); the slot's header (the LIST's name) is the true one. Slot 2 is renamed with its
+    first 4 characters erased (FUNC + NO), then loaded from slot 1 (PRESETS)."""
+    ren = MANAGE + dn(2) + RTOP + ["DOWN*2", "YES", "w:50", "F+NO*4", "YES", "w:300"]
+    got, img, snap, end = e.run("loadshort_rename", ren)
+    new = slots(img).get(2)
+    check("loadshort: slot 2 renamed to a shorter name (PRESETS -> ETS), RENAME 2", new == "ETS" and
+          events(got) == [("RENAME", 0, 2)], (new, events(got)))
+    got, img, _, _ = e.run("loadshort", seq("load", 2), card=img, snap=snap, clock=end,
+                         rehello=True)
+    a = actives(got)
+    li = listed(got)
+    check("loadshort: the last ACTIVE is slot 2 with the card's name, no tail of the name before", bool(a) and
+          a[-1] == ("ACTIVE", 2, new), (a[-1:], new))
+    check("loadshort: the ACTIVE's name is the LIST's name for slot 2", bool(a) and li is not None and
+          li[0].get(2) == a[-1][2], (a[-1:], li))
+    # the forced re-hello makes the Rytm send a fresh ACTIVE, so a[-1] above is the hello's. The load's own ACTIVE must
+    # also have gone out, before that re-hello's HELLO
+    i_h = max((i for i, g in enumerate(got) if g[0] == "HELLO"), default=None)
+    own = [g for g in got[:i_h] if g == ("ACTIVE", 2, new)] if i_h is not None else []
+    check("loadshort: the load's own ACTIVE (slot 2, the new name) went out before the re-hello's HELLO", bool(own),
+          (i_h, [g for g in got[:i_h] if g[0] == "ACTIVE"] if i_h is not None else None))
+    # the load writes the RAM name before it sets the active slot (about 0.5 s apart [measured]): an ACTIVE polled in
+    # between would name the new project on the old slot, which the host reads as a rename of the old slot
+    odd = [x for x in a if x[1] == 1 and x[2] != "PRESETS"]
+    check("loadshort: no ACTIVE carries the old slot with the new project's name (slot and name from one state)",
+          not odd, odd)
+
+
+def first_rise(series):
+    """the first clock at which a peeked word is above its first value (None: never)"""
+    return next((t for t, v in series if series and v > series[0][1]), None)
+
+
+def t_pastenohost(e):
+    """The ACTIVE's hold (the RAM name does not begin with the slot's header name) is bounded and does
+    not hold back the LIST. With no host (the USB port down, so the events go to LOST and no CLEAR / PASTE exception is
+    noted): slot 2 renamed (PRESETS -> ETS), loaded (the RAM name ETSSETS: stock's copy keeps the old tail), then slot
+    1 PASTEd onto it (its header PRESETS, the RAM name still ETSSETS: they never agree). Then a host connects: an
+    ACTIVE (slot 2) and a whole LIST must reach it within 1.5 s (300 M) of the first hello. The hello's clock is
+    0026's st.hellos (offset 968, checked against the hellos the host saw), pj.n_act (+176) and pj.n_list (+184),
+    read every 2 M."""
+    ren = MANAGE + dn(2) + RTOP + ["DOWN*2", "YES", "w:50", "F+NO*4", "YES", "w:300"]
+    got, img, snap, end = e.run("pastenohost_ops", ren + seq("load", 2) + seq("copypaste", 1, 2), host=False)
+    sl = slots(img)
+    check("pastenohost: no host: slot 2 holds slot 1's PRESETS again after the PASTE (renamed ETS, loaded before it)",
+          sl.get(2) == "PRESETS" and not got, (sl, got[:3]))
+    m = json.load(open(os.path.join(e.out, "manifest.json")))["elek"]["symbols"]
+    a_h, pj = m["rytm-0026-remote-ui:st"] + 968, m["rytm-0026-remote-ui:pj"]
+    got2, _, _, _ = e.run("pastenohost_connect", ["w:900"], card=img, snap=snap, clock=end,
+                          peek=(a_h, pj + 176, pj + 184))
+    ph, pa, pl = (e.peeks[a] for a in (a_h, pj + 176, pj + 184))
+    nh = len([g for g in got2 if g[0] == "HELLO"])
+    check("pastenohost: st.hellos read right (its rise = the hellos the host saw)",
+          bool(ph) and nh > 0 and ph[-1][1] - ph[0][1] == nh, (nh, ph[:1], ph[-1:]))
+    t_h, t_a, t_l = first_rise(ph), first_rise(pa), first_rise(pl)
+    a = actives(got2)
+    print(f"  [pastenohost] first hello {t_h} M, first ACTIVE {t_a} M, first LIST END {t_l} M; ACTIVEs {a[:2]}",
+          flush=True)
+    check("pastenohost: an ACTIVE for slot 2 reaches the host", bool(a) and a[0][1] == 2, a[:2])
+    check("pastenohost: the first ACTIVE within 1.5 s (300 M) of the first hello",
+          t_h is not None and t_a is not None and t_a - t_h <= 300, (t_h, t_a))
+    check("pastenohost: a whole LIST (its END) within 1.5 s of the first hello",
+          t_h is not None and t_l is not None and t_l - t_h <= 300, (t_h, t_l))
+    li = listed(got2)
+    check("pastenohost: the LIST = the card now (1 and 2 PRESETS)", li is not None and li[0] == {1: "PRESETS", 2: "PRESETS"},
+          li)
+
+
 def t_reloadactive(e):
     """1052b: slot 2 loaded; MANAGE: slot 1 COPY, PASTE onto slot 2 (the active one): PASTE 1 -> 2; then LOAD slot 2 again
     (the same slot, the same name): LOAD 2 - the host acts on the paste at once (the active-slot setter's report)."""
@@ -559,8 +650,8 @@ def t_lock(e):
 
 TESTS = dict(hello=t_hello, saveas=t_saveas, saveto=t_saveto, saveto_empty=t_saveto_empty, copypaste=t_copypaste,
              clear=t_clear, locked=t_locked, clearactive=t_clearactive, delete=t_delete, init=t_init, rename=t_rename,
-             renameactive=t_renameactive, load=t_load, loadsave=t_loadsave, createnew=t_createnew, lock=t_lock,
-             reloadactive=t_reloadactive, nohost=t_nohost, setters=t_setters, kits=t_kits)
+             renameactive=t_renameactive, load=t_load, loadshort=t_loadshort, loadsave=t_loadsave, createnew=t_createnew, lock=t_lock,
+             reloadactive=t_reloadactive, nohost=t_nohost, pastenohost=t_pastenohost, setters=t_setters, kits=t_kits)
 
 
 def main():

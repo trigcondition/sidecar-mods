@@ -17,6 +17,8 @@ import re
 import socket
 import subprocess
 import sys
+import obclient
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sv_emu as S   # noqa: E402
@@ -40,7 +42,9 @@ class Emu(S.Emu):
         """sv_emu's run, plus extra dtboot arguments, a cold boot on a card (the dialogs answered) and DIN MIDI out."""
         snap = snap or self.base
         start = 0 if cold_card else snap[1]
-        at = lambda t: f"{start + t / 5:g}M"   # noqa: E731
+        wait = 0 if cold_card else S.restart_ms(snap, host)   # sv_emu: the restart's port drop waited out
+        ms += wait
+        at = lambda t: f"{start + (t + wait) / 5:g}M"   # noqa: E731
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -69,30 +73,41 @@ class Emu(S.Emu):
         for f in (log, frame, uo, mo):
             if os.path.exists(f):
                 os.remove(f)
-        hp = None
         sf = os.path.join(self.out, f"bk_{name}.sends.json")
-        json.dump([(t / 1000.0, m.hex()) for t, m in sends], open(sf, "w"))
-        if host:
-            hp = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--host", f"127.0.0.1:{port}", log, frame,
-                                   "1" if answer else "0", "" if stop_at is None else str(stop_at), sf],
-                                  stdout=subprocess.DEVNULL, stderr=open(log + ".err", "w"))
-        r = subprocess.run(cmd, cwd=EMU, env=dict(os.environ, DTEMU_STRICT="1", DTBOOT_OLED="1", DTBOOT_USB_OUT=uo,
-                                                  DTBOOT_END_PNG=os.path.join(self.out, f"bk_{name}.png")),
-                           capture_output=True, text=True)
-        if hp:
-            try:
-                hp.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                hp.kill()
+        json.dump([((t + wait) / 1000.0, m.hex()) for t, m in sends], open(sf, "w"))
+        env = dict(os.environ, DTEMU_STRICT="1", DTBOOT_OLED="1", DTBOOT_USB_OUT=uo,
+                   DTBOOT_END_PNG=os.path.join(self.out, f"bk_{name}.png"))
+
+        def launch(attempt):
+            return subprocess.Popen([sys.executable, os.path.abspath(__file__), "--host", f"127.0.0.1:{port}", log, frame,
+                                     "1" if answer else "0", "" if stop_at is None else str(stop_at + wait / 1000.0), sf],
+                                    env=dict(os.environ, OBLINK_ATTEMPT=str(attempt)), stdout=subprocess.DEVNULL,
+                                    stderr=open(log + ".err", "w"))
+
+        ended = []
+
+        def finish(hp):
+            ended.append(obclient.wait_host(hp))
+        # the link drops the Rytm's MIDI until the host has said hello: a run whose host was late goes again (obclient.py)
+        r, _, _, miss = obclient.run(name, cmd, EMU, env, launch, finish, stays=stop_at is None, timed=bool(sends)) if host else \
+            (subprocess.run(cmd, cwd=EMU, env=env, capture_output=True, text=True), None, 1, 0)
         out = r.stdout + r.stderr
         open(os.path.join(self.out, f"bk_{name}.dt.txt"), "w").write(" ".join(cmd) + "\n" + out)
         bad = r.returncode != 0 or "FAULT" in out or "strict:" in out
         check(f"{name}: dtboot ran clean (strict, no fault)", not bad,
               "" if not bad else str(re.findall(r".*(?:FAULT|strict:).*", out)[:3] or f"rc {r.returncode}"))
+        what, ok, why = obclient.host_check(stop_at, miss, ended)
+        check(f"{name}: {what}", ok, why)
+        if host and sends:   # a host message at a time is only at that time while the host keeps up with the Rytm's clock
+            behind = obclient.short(out)
+            check(f"{name}: the host kept up with the Rytm's clock (its sends landed when sent)", not behind,
+                  f"{behind} frames behind" if behind else "")
         from rui_emu import oled
         res = dict(snap=(save, start + ms // 5), oled=oled(out), events=[], out=out)
         if os.path.exists(log):
-            res["events"] = [json.loads(x) for x in open(log)]
+            res["events"] = obclient.read_events(log)
+        S.restart_split(name, res, wait)
+        S.HOSTED.add(save) if host else S.HOSTED.discard(save)
         res["frame"] = open(frame, "rb").read() if os.path.exists(frame) else None
         res["midi"] = open(mo, "rb").read() if os.path.exists(mo) else b""
         res["usb"] = open(uo, "rb").read() if os.path.exists(uo) else b""
@@ -130,14 +145,9 @@ def host(link, log, frame, answer, stop_at, secs=900, sends=None):
     import protocol as P  # noqa: F811
     h, p = link.rsplit(":", 1)
     t0 = time.time()
-    while True:
-        try:
-            s = socket.create_connection((h, int(p)), timeout=1)
-            break
-        except OSError:
-            if time.time() - t0 > 60:
-                sys.exit("no link")
-            time.sleep(0.2)
+    s = obclient.connect(h, p, timeout=60)
+    if s is None:
+        sys.exit("no link")
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     s.settimeout(0.05)
     s.sendall(bytes([ord("H"), 1, 1 | 2 | 4]))
@@ -552,9 +562,11 @@ def t_browseknob(e):
     check("browseknob: FUNC + YES held in the browser: 31 44 2, its release 31 44 0 (FUNC still held)",
           k == [(0x44, 2), (0x44, 0)], k)
     ev = [(800, "turn", "0:+8", 1, 50), (1000, "press", "FUNC", 150), (1050, "press", "YES", 50),
-          (1700, "turn", "7:+8", 6, 50)]
-    r = e.run("browseknob-off", 2600, ev, snap=sn, answer=True,
-              sends=[(300, w48(5, 5)), (1200, sx(0x4A, 0, 1)), (1500, sx(0x4A, 0, 0))])
+          (1800, "turn", "7:+8", 6, 50)]
+    # the host's clock is the frames it was asked for: it reads about 0.15 s behind the Rytm's even on a quiet machine, and
+    # further when it falls behind (run() goes again then). So the close is sent 350 ms before the turn, not 200.
+    r = e.run("browseknob-off", 2700, ev, snap=sn, answer=True,
+              sends=[(300, w48(5, 5)), (1200, sx(0x4A, 0, 1)), (1450, sx(0x4A, 0, 0))])
     check("browseknob: the browser closed: knob H closes the list (why 3) and edits stock's P8",
           lsev(r)[-1:] == [(0, v0, 3)] and e.kword(r["snap"][0], 0, 7) != h0,
           (lsev(r), h0.hex(), e.kword(r["snap"][0], 0, 7).hex()))
@@ -1233,7 +1245,7 @@ def t_tblbgate(e):
     r = e.run("tblbgate-again", 3800, SMPL + [(2600, "turn", "4:+8", 1, 50)], snap=sn, answer=True,
               sends=[(300, w48b(5, 5)), (350, ANN), (900, sx(0x3C, 1)), (1500, ANN)])
     check("tblbgate: announced again after the re-hello: knob E opens the list", lsev(r)[:1] == [(1, TB0, 0)], lsev(r))
-    base = sn[1]
+    base = sn[1] + S.restart_ms(sn) / 5   # (the run's own wait first)
     r = e.run("tblbgate-drop", 6500, SMPL + [(5000, "turn", "4:+8", 3, 100)], snap=sn, answer=True,
               sends=[(300, w48b(5, 5)), (350, ANN)], extra=["--usb-host-gone", f"{base + 1000 / 5:g}M:{base + 1600 / 5:g}M"])
     w = e.kword(r["snap"][0], 0, P_TBLB)
@@ -1492,7 +1504,7 @@ MS_NOLOCK = 248                # ms_emu.py's MS_OFF
 
 
 def t_srcside(e):
-    """0.5.2 rc4 (owner, rc3 on hardware): SAMPLER's SRC view drawn by the host, armed, PAGE + T15 held (side A). Knob A
+    """0.5.2 rc4 (rc3 on hardware): SAMPLER's SRC view drawn by the host, armed, PAGE + T15 held (side A). Knob A
     (SMP, the source) opens no list (no 4A), moves nothing (the word as before) and is NOT LOCKABLE (ms.nolock), no
     2D 01 12 for it; knob B: a 2D 01 12 0 0 <w> (side A, BD, a P word, not SMP's 19) and the host's readout (5A 01 08)
     drawn over the view: the header's field (rows 0..8, columns 0..69) is not the host's frame, the rest is. Without the

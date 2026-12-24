@@ -43,6 +43,16 @@ class Overlaps(unittest.TestCase):
         errs = layout.validate(reg([patch("a", 0x1002)], [detour("b", 0x1000)]), None, {}, EXCL)
         self.assertEqual([e for e in errs if "overlaps detour" in e], [])
 
+    def test_a_patch_in_another_mods_cave(self):
+        r = dict(reg([patch("a", 0x1004)]), cave=[dict(owner="b", addr=0x1000, size=16, section=".b")])
+        errs = layout.validate(r, None, {}, {})
+        self.assertTrue(any("cave claim" in e for e in errs), errs)
+
+    def test_a_patch_in_its_own_or_an_exclusive_mods_cave(self):
+        for owner, excl in (("a", {}), ("b", EXCL)):
+            r = dict(reg([patch("a", 0x1004)]), cave=[dict(owner=owner, addr=0x1000, size=16, section=".b")])
+            self.assertEqual([e for e in layout.validate(r, None, {}, excl) if "cave claim" in e], [])
+
 
 class Guards(unittest.TestCase):
     """A guard (replace == expect, guard = true) is allowed, and another mod's patch over it is caught."""

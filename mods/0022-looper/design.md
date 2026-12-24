@@ -15,7 +15,8 @@ Loops play into Overbridge MAIN L/R, which joins after the Rytm's master FX.
     F0 7D 52 54 06 <slot> <down 1/0> F7   a pad, slot = page * 12 + pad
 
 and from the host, taken at the SysEx router's entry (0x40083d6c: data, len,
-interface; the MIDI task) before the stock router sees it:
+interface; the MIDI task) before the stock router sees it (since the core-ar2 port
+through core-ar2's `ev_sysex_in`, below):
 
     F0 7D 52 54 07 <slot> <state> F7      0 empty, 1 queued, 2 recording,
                                           3 playing, 4 stopped (has a clip)
@@ -71,7 +72,15 @@ the selected-track colour showing through.
 
 - 0x400019e4: jmp.l looper_uart (the panel link filter).
 - 0x40287a10: the selector callback -> looper_sel.
-- 0x40083d6c: jmp.l looper_router (host SysEx).
+- Host SysEx: until the core-ar2 port, 0x40083d6c: jmp.l looper_router. Since the core-ar2 port core-ar2's
+  own site there (core_sysex_site) calls `looper_sysex(data, len, iface)` through
+  `ev_sysex_in` (mod.toml [elek], order 10): the same moment (the MIDI task, before
+  stock), the same messages taken (F0 7D 52 54 ..., nonzero = taken); core does not
+  pass the universal F0 7E ones, which 0022 never took. So 0022 needs the area
+  (0027-elekloader; build.py refuses it outside).
+  Stack: at looper_sysex's entry a7 is 36 B lower than at looper_router's on
+  the round-1 base (rui_emu.py frame, the MIDI task: 0x418fcbfc vs 0x418fcc20),
+  core's dispatch frame; looper_sysex itself is unchanged.
 
 - 0x400a47ce: the call's target -> looper_key, which passes on what looper mode
   does not take.

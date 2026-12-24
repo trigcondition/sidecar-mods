@@ -193,7 +193,7 @@ Then the correction overshot: having found real DSP on the ColdFire, this note
 implied the compressor was part of it. It is not. The machine has a **split** path,
 and the manual's block diagram says so in one picture.
 
-The lesson across both: the owner's manual documented this the whole time. Two rounds
+The lesson across both: the user manual documented this the whole time. Two rounds
 of inference from firmware internals produced two wrong answers to a question the
 vendor had already published a diagram for. Check the documentation before deducing
 the architecture.

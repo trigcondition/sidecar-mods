@@ -1,0 +1,188 @@
+Sidecar patch on elekloader's core-ar2 0.23 (a3b106f): page_info's site moves from its entry to its out-of-range
+branch, so a stock page id never leaves the OS. Drop this file (and its entry in re/os/1.74.toml core_patches) to go
+back to upstream's entry site.
+
+pages.s / mod.json: stock asks page_info (0x400ff5e0) for every knob it draws, and with trigs held on the TRIG page
+for each held step's six pages hundreds of times a second; core's jmp at the entry sent every one of them into the
+area and back. Measured in the timing emulator (tools/emu/skips_emu.py heldtrig's scenario, 4 held trigs, stopped):
+their extra cycles 33.9 -> 32.7 M, the idle UI 465.5 -> 464.8 M. The site is now 0x400ff5fe, stock's answer for
+an id above 11 (`move.l #0x401ec820,%d0`, six bytes, reached only from the range compare's bcs), and core_page_info_hi there asks
+core_page_fns and core_pages as before and answers stock's empty page otherwise. Exact: for an id above 11 the same
+walk and the same fallback; for an id 0..11 stock's table, which is core's answer too while neither table has an
+entry for a page 0..11. core_page_info_guard (store.s, after ev_boot_drive, when both tables are final) checks that
+and, when one does (smpl-machines' pages 4 and 5, say), writes the entry's jmp to core_page_info back, so such a
+bundle behaves as upstream. It writes the site as drive-loader-ar2's dl_apply_site / dl_flush do from the same boot
+hook: interrupts masked from the first store to the last push, the data-cache lines over the six bytes pushed (set
+from An[12:4], all 4 ways), then CACR 0xA40CE100 to invalidate the instruction and branch caches.
+
+--- a/mods/core-ar2/mod.json
++++ b/mods/core-ar2/mod.json
+@@ -45,6 +45,8 @@
+   "AT_ROUTE_RET": "0x40033926",
+   "SOUND_CHANGED": "0x401cb88c",
+   "PAGE_INFO_RET": "0x400ff5e6",
++  "PAGE_INFO_ENTRY": "0x400ff5e0",
++  "PAGE_INFO_NONE": "0x401ec820",
+   "GET_RET": "0x4003846a",
+   "DELTA_RET": "0x400378ae",
+   "TEXT_RET": "0x400a8654",
+@@ -131,7 +133,7 @@
+   {"addr": "0x400c51b4", "stock": "3191080043ee0013", "op": "jmp", "target": "st_vel_route"},
+   {"addr": "0x4003391e", "stock": "3191080043ee0013", "op": "jmp", "target": "st_at_route"},
+   {"addr": "0x400c542c", "stock": "4eb94001224e", "op": "keep2", "target": "st_vel_defaults"},
+-  {"addr": "0x400ff5e0", "stock": "720b202f0004", "op": "jmp", "target": "core_page_info"},
++  {"addr": "0x400ff5fe", "stock": "203c401ec820", "op": "jmp", "target": "core_page_info_hi"},
+   {"addr": "0x4009eac0", "stock": "722925440020b2846556", "op": "jmp", "target": "core_lfo_apply"},
+   {"addr": "0x40006ea8", "stock": "222f00040c81000001d5", "op": "jmp", "target": "core_id_slot"},
+   {"addr": "0x400aa31e", "stock": "200a4cd77c00", "op": "jmp", "target": "core_dst_list_end"},
+diff --git a/mods/core-ar2/pages.s b/mods/core-ar2/pages.s
+--- a/mods/core-ar2/pages.s
++++ b/mods/core-ar2/pages.s
+@@ -1,6 +1,7 @@
+ | SPDX-License-Identifier: GPL-2.0-or-later
+ | Copyright (C) 2026 irpina, Iced-Cream and the elekloader contributors.
+ | Part of elekloader, https://github.com/elekloader/elekloader (see NOTICE).
++| modified by trigcondition, 2026-12-03: page_info's site moved to its out-of-range branch
+ | core-ar2 0.4: parameter pages and parameter overrides for mods.
+ |
+ | A parameter page goes through four stock routines: page_info(page), its
+@@ -37,6 +38,7 @@
+ | addresses come from mod.json's defsym (OS 1.74).
+         .text
+         .globl  core_page_info, core_param_get, core_param_delta, core_param_text
++        .globl  core_page_info_hi, core_page_info_guard
+         .align  2
+ 
+         .equ    P_FIRST, 0
+@@ -77,6 +79,112 @@
+         rts
+ 9:      moveq   #11,%d1
+         jmp     PAGE_INFO_RET
++
++| (Sidecar patch, page-info-low) The site is page_info's out-of-range branch
++| (0x400ff5fe: `move.l #PAGE_INFO_NONE,%d0`, then `rts`), not its entry: a
++| page id 0..11 (unsigned) is answered by stock's table without leaving the
++| OS. Stock asks page_info for every knob it draws, and with trigs held on the
++| TRIG page for each held step's pages hundreds of times a second; each visit
++| to the area cost more than the lookup. The same answers as at the entry
++| while no core_page_fns or core_pages entry is for a page 0..11:
++| core_page_info_guard, after ev_boot_drive, puts the entry's jmp back when
++| one is (both tables are final then). Here: %d0 = the page, as at the entry.
++core_page_info_hi:
++        lea     core_page_fns,%a1
++1:      move.l  4(%sp),%d0
++        move.l  (%a1)+,%d1
++        beq.s   3f
++        move.l  %d1,%a0
++        cmp.l   (%a0),%d0
++        bne.s   1b
++        move.l  %a1,-(%sp)                      | the cursor
++        move.l  %d0,-(%sp)
++        move.l  4(%a0),%a0
++        jsr     (%a0)
++        addq.l  #4,%sp
++        move.l  (%sp)+,%a1
++        tst.l   %d0
++        beq.s   1b
++        addq.l  #4,%d0
++        rts
++3:      lea     core_pages,%a1
++1:      move.l  (%a1)+,%d1
++        beq.s   9f
++        move.l  %d1,%a0
++        cmp.l   (%a0),%d0
++        bne.s   1b
++        addq.l  #4,%d1
++        move.l  %d1,%d0
++        rts
++9:      move.l  #PAGE_INFO_NONE,%d0             | stock's answer there
++        rts
++
++| core_page_info_guard(): from core_boot_drive_site, once, after ev_boot_drive.
++| An entry for a page 0..11 in either table: page_info's entry gets the jmp
++| to core_page_info back (upstream's site). As drive-loader-ar2's flush.s
++| (dl_apply_site, dl_flush), which writes its sites from the same boot hook:
++| interrupts masked (SR 0x2700) from the first store to the last push, the
++| data cache's lines over the six bytes pushed both ways (by set and way: the
++| set from An[12:4], all 4 ways, as dl_apply_site counts them; and by the
++| line's address, as CACR[SPA], set in MAIN's value, has CPUSHL read it),
++| then CACR 0xA40CE100 (MAIN's own 0xA50CE100 without DCINVA, as dl_flush)
++| invalidates the instruction and branch caches. The entry is long-aligned:
++| the opcode and the address's high half are one long store, its low half a
++| word store, and nothing runs between them with interrupts masked.
++core_page_info_guard:
++        lea     core_page_fns,%a1
++        bsr.s   low_page
++        bne.s   1f
++        lea     core_pages,%a1
++        bsr.s   low_page
++        beq.s   9f
++1:      move.l  %d2,-(%sp)
++        move.w  %sr,%d2
++        move.w  #0x2700,%sr
++        lea     PAGE_INFO_ENTRY,%a0
++        move.l  #core_page_info,%d0
++        move.l  %d0,%d1
++        swap    %d1
++        andi.l  #0xffff,%d1
++        ori.l   #0x4ef90000,%d1                 | jmp (abs.l), the address's high half
++        move.l  %d1,(%a0)
++        move.w  %d0,4(%a0)                      | its low half
++        move.l  %a0,%d1
++        andi.l  #-16,%d1                        | the entry's first line
++        lea     6(%a0),%a1                      | the end
++2:      move.l  %d1,%d0
++        andi.l  #0x1FF0,%d0                     | its set, way 0
++        move.l  %d0,%a0
++        cpushl  %dc,(%a0)
++        addq.l  #1,%a0
++        cpushl  %dc,(%a0)
++        addq.l  #1,%a0
++        cpushl  %dc,(%a0)
++        addq.l  #1,%a0
++        cpushl  %dc,(%a0)
++        move.l  %d1,%a0                         | and by the line's address (CACR[SPA] set: the manual's
++        cpushl  %dc,(%a0)                       | reading; either way one of the two pushes it)
++        addi.l  #16,%d1
++        cmpa.l  %d1,%a1
++        bhi.s   2b                              | a line left below the end
++        nop                                     | the pushes are done
++        move.l  #0xA40CE100,%d0
++        movec   %d0,%cacr                       | the I- and branch caches invalidated
++        nop
++        move.w  %d2,%sr
++        move.l  (%sp)+,%d2
++9:      rts
++
++| low_page(%a1 = a table): Z clear when an entry is for a page 0..11
++low_page:
++1:      move.l  (%a1)+,%d0
++        beq.s   9f                              | the end: Z set
++        move.l  %d0,%a0
++        moveq   #11,%d1
++        cmp.l   (%a0),%d1
++        bcs.s   1b                              | above 11 (unsigned)
++        moveq   #1,%d0                          | Z clear
++9:      rts
+ 
+ | param_next(d0 = id, a1 = cursor in core_params) -> a0 = the next entry whose
+ | range holds the id, a1 past it; Z set when there is none. Clobbers d1.
+diff --git a/mods/core-ar2/store.s b/mods/core-ar2/store.s
+--- a/mods/core-ar2/store.s
++++ b/mods/core-ar2/store.s
+@@ -1,6 +1,7 @@
+ | SPDX-License-Identifier: GPL-2.0-or-later
+ | Copyright (C) 2026 irpina, Iced-Cream and the elekloader contributors.
+ | Part of elekloader, https://github.com/elekloader/elekloader (see NOTICE).
++| modified by trigcondition, 2026-12-03: a guard for page_info's moved site
+ | core-ar2 0.2, mod storage (store.c): each hooked routine's first
+ | instructions (the bytes its jmp site replaces), then a jump to the next.
+ | Called like the stock routine. The same in OS 1.73 (core 0.2) and 1.74.
+@@ -87,6 +88,7 @@
+         jsr     0x4009da0e
+         move.l  %d0, -(%sp)
+         jsr     core_boot_drive
++        jsr     core_page_info_guard            | (Sidecar patch, page-info-low)
+         move.l  (%sp)+, %d0
+         move.l  boot_drive_ret, -(%sp)
+         rts

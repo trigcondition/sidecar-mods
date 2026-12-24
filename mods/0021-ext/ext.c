@@ -30,13 +30,14 @@
  * The sender itself returns at once when no host has configured the port.
  */
 #include <stdint.h>
+#include <analog-rytm-mk2/pages.h>   /* core-ar2's SDK (build.sh: -I the pinned elekloader's sdk/include) */
 
 #define SENDER_MUTEX  (*(volatile uint32_t *)0x42f67a28u)
 #define SYSEX_STATE   (*(volatile uint32_t *)0x413db244u)
 #define RING_FILL     (*(volatile uint32_t *)0x413db258u)
 #define STATE0(v)     (*(volatile int32_t *)(0x8000fef8u + 32u * (v)))
 #define OWNER(v)      (((const uint8_t *)0x40290dd8u)[v])
-#define US_ARP_KIT(k, t) ((const volatile uint8_t *)(0x4125597au + 2531u * (k) + 152u * (t)))   /* 7ae: kit k, track t: +0x6d, then +0x6e */
+#define US_ARP_KIT(k, t) ((const volatile uint8_t *)(0x4125597au + 2531u * (k) + 152u * (t)))   /* kit k, track t: sound +0x6d (sc_arp lives at +0x71/+0x74) */
 #define VELOCITY(t)   (((const uint8_t *)0x800067c4u)[2u * (t)])
 
 #define TEXT __attribute__((section(".text")))
@@ -146,13 +147,17 @@ struct ext_voice {
 __attribute__((section(".exts"))) struct ext_voice ext_state[8];
 #define SGAIN(v) ((volatile int32_t *)(0x80007000u + 8u * (v)))
 #if EXT_SLOTS
+/* core-ar2 0.23's sample-layer mute (its SDK's analog-rytm-mk2/voice.h): 1 stored in a block, in the audio interrupt
+   before the sample player, keeps that voice slot's sample layer silent in that block; core clears the byte.
+   A plain byte store only: never 0, never a read-modify-write. */
+extern volatile uint8_t core_sample_mute[8];
 /* The per-block hooks' gate line (design.md "Per-block gates"): 16 bytes on a 16-byte boundary (one cache line of the
-   V4e), every byte "this hook has work this block"; 0 = the hook's stub runs the stock code only. Byte 0 is ext_smute
-   (the voices whose sample layer (S) ext_mix_det zeroes before this block's mix); bytes 1..4 are 0026's (its stubs
-   read 1..3: PMO, RIN, PIN; 4 is its panel-message byte); 5, 6 and 8..15 are 0025's dirty gate (the kit last seen,
-   sfx_missed, the marks, the sweep's count); 7 is free. In .usr: zero at every boot. */
+   V4e), every byte "this hook has work this block"; 0 = the hook's stub runs the stock code only. Byte 0 is free on
+   this line (it was ext_smute, the voices whose sample layer ext_mix_det zeroed; core-ar2 0.23's core_sample_mute does
+   that now); bytes 1..4 are 0026's (its stubs read 1..3: PMO, RIN, PIN; 4 is its panel-message byte); 5, 6 and 8..15
+   are 0025's dirty gate (the kit last seen, sfx_missed, the marks, the sweep's count); 7 is free. In .usr: zero at
+   every boot. */
 extern volatile uint8_t hook_gate[16];
-#define ext_smute hook_gate[0]
 #endif
 
 static void ext_project(void);
@@ -317,7 +322,8 @@ EXT2 void ext_descriptors(void) {
  * on SRC: pressing SRC again opens the machine list, on every machine [measured:
  * a page list {0, 4} for the SRC view, constructor 0x400cae98, never cycled].
  * Three lookups answer EXT's page-2 records on machine 44 and stock's otherwise
- * (each replaced whole):
+ * (each replaced whole; with slots=1 the first only for page ids 4 / 5, its body
+ * rewritten in place to test the id: design.md, "Page records: the gate"):
  *   0x4003795a  a parameter page's record of knob k
  *   0x4003793c  a parameter page's title
  *   0x40007028  sound_param_record(index, machine): the sample words 17..24 on
@@ -357,12 +363,36 @@ int32_t us_page_title(int32_t m);
 int32_t us_param_record(uint32_t index, uint32_t machine);
 
 #if EXT_SLOTS
-EXT4 int32_t ext_page_record(const int32_t *view, uint32_t k) {
-  int32_t id = VCALL(view, 0x68), r;
-  if (k > 7) return 0;
-  if ((id == 4 || id == 5) && (r = us_page_record(ext_view_machine(view), k)) != 0) return r < 0 ? 0 : r;   /* -1: unused */
-  return PAGE_INFO(id)[1 + k];
+/* Page ids 4 / 5 from the gate in the page-record lookup (0x4003794c, design.md "Page records: the gate"), which has
+   checked k <= 7 and fetched the id already: the stack holds {id, return, view, k}. ext_page_record_id passes the
+   id on, so the view is not asked again, and the stock answer comes from page_info's own table (0x4028843c, 36 B a
+   page, its answer for ids 0..11) without the call. That is page_info's answer only while its entry is still stock's
+   code: core-ar2 (patch page-info-low) jumps to core_page_info from there when a core_page_fns or core_pages entry is
+   for a page 0..11 (core_page_info_guard at boot, after ev_boot_drive: a +Drive mod's page, say), and core's answer
+   for page 4 or 5 is then its own. So the entry's first word is read on every call: stock's (moveq #11,%d1) -> the
+   table; anything else -> page_info itself (design.md "Page records: the gate"; us_emu.py heldp2 and heldcore). */
+#define PAGE_INFO_STOCK 0x720b                    /* page_info's first word in stock: moveq #11,%d1 */
+EXT4 int32_t ext_page_record_k(const int32_t *view, int32_t id, uint32_t k) {
+  const uint8_t *pages = (const uint8_t *)0x4028843c;
+  const volatile uint16_t *entry = (const volatile uint16_t *)0x400ff574;
+  int32_t r = us_page_record(ext_view_machine(view), k);
+  if (r != 0) return r < 0 ? 0 : r;   /* -1: unused */
+  __asm__("" : "+a"(pages), "+a"(entry));   /* keep both addresses whole in the code: the port translates them */
+  if (*entry != PAGE_INFO_STOCK) return PAGE_INFO(id)[1 + k];
+  return ((const int32_t *)(pages + 36 * id))[1 + k];
 }
+__asm__(
+  "	.section .ext4,\"ax\",@progbits\n"
+  "	.globl	ext_page_record_id\n"
+  "	.align	2\n"
+  "ext_page_record_id:\n"           /* (sp) id, 4 return, 8 view, 12 k */
+  "	move.l	12(%sp),-(%sp)\n"       /* k */
+  "	move.l	4(%sp),-(%sp)\n"        /* id */
+  "	move.l	16(%sp),-(%sp)\n"       /* view */
+  "	jsr	ext_page_record_k\n"
+  "	lea	16(%sp),%sp\n"              /* the three arguments and the gate's id */
+  "	rts\n"
+  "	.text\n");
 
 EXT4 int32_t ext_page_title(const int32_t *view) {
   int32_t id = VCALL(view, 0x68), t;
@@ -411,14 +441,18 @@ EXT4 int32_t ext_param_record(uint32_t index, uint32_t machine) {
   return ((const int32_t *)0x413db554u)[index];
 }
 
-__asm__(
-    "  .section .ext2,\"ax\"\n"
-    "  .globl ext_pvt\n"
-    "ext_pvt:\n"
-    "  jsr ext_ui_tick\n"
-    "  lea %sp@(-20),%sp\n"
-    "  moveml %d2-%d4/%a2-%a3,%sp@\n"
-    "  jmp 0x400a85e8\n");
+/* Every value text (param_value_text, UI task) runs ext_ui_tick first. Since the core-ar2 port that is core-ar2's
+   core_param_text asking core_params (mod.toml [elek] contribute, order 0: before every other mod's entry), where it
+   was ext_pvt, a jmp.l at the routine's entry, which core's own site now holds. The entry takes every id below core's
+   lockable parameters' 469 (the linker refuses 469..554; stock's records are 0..468, and no Sidecar page uses an id of
+   its own) and always passes: the text stays core's, the other mods' and stock's. */
+void ext_ui_tick(void);
+EXT2 static int ext_pvt_text(struct core_text *t) {
+  (void)t;
+  ext_ui_tick();
+  return 0;
+}
+const struct core_param ext_pvt_param = {INT32_MIN, 468, 0, 0, ext_pvt_text};
 
 __attribute__((noinline)) void ext_render_body(int32_t voice, uint8_t *frame, const int16_t *params, int32_t pitch) {
   /* A trig: the firmware zeroes word 0 of the voice's state block (0x8000fef8 +
@@ -465,11 +499,12 @@ __attribute__((noinline)) void ext_render_body(int32_t voice, uint8_t *frame, co
     SGAIN(voice & 7)[0] = 0;
     SGAIN(voice & 7)[1] = 0;
 #if EXT_SLOTS
-    /* SGAIN scales B only: the sample layer S is zeroed at the mix (and the player skips the voice). Only while the
+    /* SGAIN scales B only: the sample layer S is muted in core's sample player (core_sample_mute: the voice stops,
+       its filter state is cleared, its S is zeros, no resampler or filter work). Only while the
        owner runs a Sidecar machine: a voice shared by two tracks keeps the engine of the last SYN trig, so a stock
        track's sample-only trig runs ext_render with the stock track as the owner, and its sample must play (0.5.2;
        35 = US_FIRST (U1, defined further down), 18u = the 18 machines 35..52 ext_render plays, us_flag_tab's) */
-    if ((uint32_t)(MACHINE_OF(OWNER(voice)) - 35) < 18u) ext_smute |= (uint8_t)(1u << (voice & 7));
+    if ((uint32_t)(MACHINE_OF(OWNER(voice)) - 35) < 18u) core_sample_mute[voice & 7] = 1;
 #endif
   }
   for (i = 0; i < NP; ++i) {
@@ -509,7 +544,7 @@ __attribute__((noinline)) void ext_render_body(int32_t voice, uint8_t *frame, co
     uint32_t t = OWNER(voice);
     if (t < 12) {
       const volatile uint8_t *w = US_ARP_KIT(*(const volatile uint8_t *)(0x42ade134u + 56u * t) & 127u, t);
-      uint32_t c = (uint32_t)(w[1] >> 6) << 8 | w[0];
+      uint32_t c = (uint32_t)(w[4] & 3u) << 8 | w[7];   /* core field sc_arp @30: +0x71 low 2 bits (code 9..8), +0x74 (7..0) */
       if (c != us_ar[t]) {
         uint8_t a[10] = {0xf0, 0x7d, 0x52, 0x54, 0x45, 0x01, (uint8_t)t, (uint8_t)(c & 0x7f), (uint8_t)(c >> 7), 0xf7};
         if (!ext_try_send(a, 10)) return;   /* (it and the trig together, the next block) */
@@ -531,9 +566,9 @@ __attribute__((noinline)) void ext_render_body(int32_t voice, uint8_t *frame, co
     m[n++] = (uint8_t)x->pend_p[i] & 0x7f;
   }
 #if EXT_SLOTS
-  {   /* the sound tag: the owner track's, as the trig copied its sound (us_tag; a sound lock's own) */
-    extern volatile uint16_t us_tag[13];
-    uint16_t tag = sa ? SAMPLER_TAG : us_tag[OWNER(voice)];   /* 0.5.0: SAMPLER's fixed tag tells it from DSP SAMPLE (0x20) */
+  {   /* the sound tag: of the sound core filed for the owner track (a sound lock's pool sound: its own) */
+    uint16_t us_track_tag(uint32_t t);
+    uint16_t tag = sa ? SAMPLER_TAG : us_track_tag(OWNER(voice));   /* 0.5.0: SAMPLER's fixed tag tells it from DSP SAMPLE (0x20) */
     m[n++] = (uint8_t)(tag >> 7) & 0x7f;
     m[n++] = (uint8_t)tag & 0x7f;
   }
@@ -1424,10 +1459,10 @@ __attribute__((section(".extw"), noinline)) int32_t ext_vflag(int32_t m) {   /* 
   return (uint32_t)(m - US_FIRST) < 18u ? us_flag_tab[m - US_FIRST] : 0; }
 /* The voice's sample layer plays: a user slot whose page 2 is the sample (READY), and machine 42 unless the sound is MD
    (MD-BUILTIN.md: MD has none; an old DIGIDRUM sound's sample plays under the drum, as in 0.3.0). */
-extern volatile uint16_t us_tag[13];
+uint16_t us_track_tag(uint32_t t);
 US1 int32_t ext_layer_kept(int32_t vb, int32_t voice) {
   int32_t m = vb & 0x78;
-  if (m == 0x40) return us_tag[OWNER(voice)] != MD_TAG;
+  if (m == 0x40) return us_track_tag(OWNER(voice)) != MD_TAG;
   if (m >= 0x50 && m <= 0x70) return us.layer[(m - 0x50) >> 3];
   return 0;
 }
@@ -1435,265 +1470,16 @@ US1 int32_t ext_layer_kept(int32_t vb, int32_t voice) {
 /* P2: the Rytm's sample layer under a Sidecar voice. The stock sample player (sample_render 0x4011c64c, called at
    0x40121218, after the engine loop that runs ext_render) writes S = 0x800067f8 + 128 v (32 longs) for every voice from
    the owner track's words 17..24, which are the machines' page 2; the mixer (voice_output_mix 0x4010ea2c) adds S at a
-   fixed weight, so SGAIN = 0 never muted it. The mixer's call (0x4012122e, `jsr 0x4010ea2c`, its one argument pushed)
-   is detoured here: S of every voice ext_render marked this block is zeroed, then the mixer runs and the interrupt
-   resumes after the call. The marks are this block's: a voice that leaves a Sidecar machine is not marked again. */
-USR volatile uint8_t hook_gate[16] __attribute__((aligned(16)));   /* [0] = ext_smute; [1..4] 0026's; [5], [6], [8..15]
+   fixed weight, so SGAIN = 0 never muted it. ext_render marks the voice in core_sample_mute each block (above); core's
+   sample player (its two sites in sample_render's voice loop) then stops the voice's sample (+40, +41 = 0), clears its
+   filter state (+44, 48 bytes), leaves out its resampler and filter and writes S as zeros. The marks are this block's:
+   a voice that leaves a Sidecar machine is not marked again and plays from its next trig. Until core-ar2 0.23 this
+   mod had its own three sites for it (the mixer's call and two in the voice loop). */
+USR volatile uint8_t hook_gate[16] __attribute__((aligned(16)));   /* [0..4] 0026's ([0] its LFO 2); [5], [6], [8..15]
                                                                       0025's dirty gate (its design.md) */
-US1 void ext_smute_apply(void) {
-  uint32_t m = ext_smute, v, i;
-  ext_smute = 0;
-  for (v = 0; m; ++v, m >>= 1)
-    if (m & 1u)
-      for (i = 0; i < 32u; ++i) ((volatile int32_t *)(0x800067f8u + 128u * v))[i] = 0;
-}
-__asm__(
-    "  .section .us1,\"ax\"\n"
-    "  .globl ext_mix_det\n"
-    "ext_mix_det:\n"            /* reached by a jmp: (sp) = the mixer's argument */
-    "  tst.b hook_gate\n"       /* the gate: no voice marked this block (ext_smute 0): the mixer alone */
-    "  beq.s 1f\n"
-    "  jsr ext_smute_apply\n"   /* d0/d1/a0/a1 only, which the mixer's call clobbers anyway */
-    "1:jsr 0x4010ea2c\n"        /* the displaced call, its argument still on the stack */
-    "  jmp 0x40121234\n");
-
-/* 0.5.2 sample skip: the stock sample player does no work for those voices. sample_render (0x4011c64c) runs every voice
-   every block, playing or not (an idle voice resamples a silence buffer), at about 1.7 M instructions a second a voice;
-   the voices ext_render marked this block (ext_smute: the same exceptions) skip its resampler and its filter and
-   output: two detours in its voice loop (voice = 88(sp), record a3 = 0x80005b30 + 92 v), the DMA bookkeeping between
-   them still runs (it feeds the next voice). A skipped voice's sample is stopped (+40 = 0, as the stock stop) and its
-   filter state (+44, 48 bytes, what a stock start clears) zeroed, and it rejoins at the voice's two movclrl (ACC0 / ACC1
-   cleared, as after every stock voice); its S is not written, ext_smute_apply zeroes it.
-
-   The idle skip (design.md "The idle sample skip"): the same two detours also skip the loops for a stock voice that
-   plays nothing, without changing what stock would compute. A voice is skipped in a block when, at the resampler site,
-   - it is a candidate: nothing plays (+40 = 0: stock feeds it its silence buffer) or it plays the OFF sample (+0 = the
-     data pointer of sample table entry 0, 0x41329e70: 248 frames of zero, what a trig with the slot OFF starts);
-   - its filter state (+44, 12 longs) is all zero;
-   - both held in each of the IDLE_K blocks before (ext_idle[v] counts them; any other block resets it).
-   Then, instead of the resampler's 64 steps: its state as the steps leave it. They add the 64-bit (rate asr 28 : rate
-   << 4) 64 times into (advance : fraction) from (0 : +28), which is (rate asr 22 : rate << 10) added once: +28, +32
-   stored, +4 += advance, and on to the DMA bookkeeping. Instead of the filter and the output stage: the gain target
-   exactly as 0x4011cdf2..0x4011ce4c sets +16 (the owner's level word squared, twice; 0 while its bit is set in the next block's start mask; a
-   quarter of the old one while the ending flag +41 is set and the kit's byte is 0), then the two movclrl. S is not
-   written: it holds the zeros of the last stock block (the filter state was zero and the input zero for IDLE_K
-   blocks), or the zeros ext_smute_apply wrote. A start is set up in the voice before's pass (+40 = 1, +0 = the new
-   sample), ahead of this site, so the block of a trig runs stock's loops again.
-   ext_idle (one 16-byte line, zero at boot): [0..7] the count per voice, [8] the voices skipped this block (the filter
-   site reads it), [9] not 0: the idle skip is off (tests: --poke; the loops run as on 0.5.2), [12..15] a long: the
-   voice-blocks skipped since boot (a meter build reports its step a window).
-   Build param idleaudit=1 (tests only, never a release): nothing is skipped; where the skip would be taken the stock
-   block runs and its results are compared with what the skip would have left: S all zero (ext_aud_bad bit 0), +16 (bit
-   1; not across a start), +28 / +32 / +4 (bit 2), the filter state still zero while the voice stays a candidate (bit
-   3). ext_aud_n counts the audited voice-blocks, ext_aud_bad_n the failed checks. */
-USR volatile uint8_t ext_idle[16] __attribute__((aligned(16)));
-__asm__(
-    "  .set IDLE_K, 4\n"
-    "  .ifne P_IDLEAUDIT\n"
-    "  .section .usr,\"aw\"\n"
-    "  .balign 4\n"
-    "  .globl ext_aud_n, ext_aud_bad_n, ext_aud_bad, ext_aud_p, ext_aud_pend\n"
-    "ext_aud_n: .zero 4\n"
-    "ext_aud_bad_n: .zero 4\n"
-    "ext_aud_bad: .zero 4\n"
-    "ext_aud_p: .zero 128\n"        /* per voice: the fraction, the advance, the position before, the gain: as the skip */
-    "ext_aud_pend: .zero 4\n"       /* (byte 0) the voices whose last block was audited */
-    "  .endif\n"
-    "  .section .us1,\"ax\"\n"
-    "  .globl ext_sr_mac, ext_sr_idle\n"
-    "ext_sr_mac:\n"                 /* 0x4011cbae, before the resampler; d0-d4 / a1 / a2 are free here (the loop's set-up
-                                       loads them), a0 is the loop's sample pointer */
-    "  movel %sp@(88),%d1\n"
-    "  mvzb hook_gate,%d0\n"
-    "  btst %d1,%d0\n"
-    "  bnew 19f\n"
-    "  lea ext_idle,%a1\n"
-    "  tstb %a3@(40)\n"             /* nothing plays, or the OFF sample does */
-    "  beqs 6f\n"
-    "  movel %a3@,%d0\n"
-    "  cmpl 0x41329e70,%d0\n"
-    "  bnes 8f\n"
-    "6:movel %a3@(44),%d0\n"        /* the filter state: 12 longs, all zero */
-    "  orl %a3@(48),%d0\n"
-    "  orl %a3@(52),%d0\n"
-    "  orl %a3@(56),%d0\n"
-    "  orl %a3@(60),%d0\n"
-    "  orl %a3@(64),%d0\n"
-    "  orl %a3@(68),%d0\n"
-    "  orl %a3@(72),%d0\n"
-    "  orl %a3@(76),%d0\n"
-    "  orl %a3@(80),%d0\n"
-    "  orl %a3@(84),%d0\n"
-    "  orl %a3@(88),%d0\n"
-    "  .ifne P_IDLEAUDIT\n"
-    "  bnes 13f\n"
-    "  .else\n"
-    "  bnes 8f\n"
-    "  .endif\n"
-    "  mvzb %a1@(0,%d1:l),%d0\n"    /* so for IDLE_K blocks before this one? */
-    "  moveq #IDLE_K,%d2\n"
-    "  cmpl %d2,%d0\n"
-    "  bccs 9f\n"
-    "  addql #1,%d0\n"
-    "  moveb %d0,%a1@(0,%d1:l)\n"
-    "  bras 5f\n"
-    "  .ifne P_IDLEAUDIT\n"
-    "13:mvzb ext_aud_pend,%d0\n"    /* audit: the state not zero in the block after an audited one */
-    "  btst %d1,%d0\n"
-    "  beqs 8f\n"
-    "  addql #1,ext_aud_bad_n\n"
-    "  moveq #8,%d0\n"
-    "  orl %d0,ext_aud_bad\n"
-    "  .endif\n"
-    "8:clrb %a1@(0,%d1:l)\n"
-    "5:bclr %d1,%a1@(8)\n"
-    "  .ifne P_IDLEAUDIT\n"
-    "  bclr %d1,ext_aud_pend\n"
-    "  .endif\n"
-    "7:movel %a3@(12),%d5\n"        /* the displaced pair */
-    "  movel %d5,%d2\n"
-    "  jmp 0x4011cbb4\n"
-    "9:\n"
-    "ext_sr_idle:\n"                /* the idle skip's block */
-    "  .ifne P_IDLEAUDIT\n"
-    "  lea ext_aud_p,%a2\n"         /* audit: the block before was audited: its S and its gain */
-    "  movel %d1,%d0\n"
-    "  lsll #4,%d0\n"
-    "  addal %d0,%a2\n"
-    "  mvzb ext_aud_pend,%d0\n"
-    "  btst %d1,%d0\n"
-    "  beqs 15f\n"
-    "  movel %d1,%d0\n"
-    "  lsll #7,%d0\n"
-    "  addil #0x800067f8,%d0\n"
-    "  moveal %d0,%a1\n"
-    "  moveq #31,%d2\n"
-    "  clrl %d0\n"
-    "16:orl %a1@+,%d0\n"
-    "  subql #1,%d2\n"
-    "  bpls 16b\n"
-    "  tstl %d0\n"
-    "  beqs 17f\n"
-    "  addql #1,ext_aud_bad_n\n"
-    "  moveq #1,%d0\n"
-    "  orl %d0,ext_aud_bad\n"
-    "17:movel 0x80005868,%d0\n"     /* (a start this block: stock's gain is the start's) */
-    "  btst %d1,%d0\n"
-    "  bnes 15f\n"
-    "  movel %a3@(16),%d0\n"
-    "  cmpl %a2@(12),%d0\n"
-    "  beqs 15f\n"
-    "  addql #1,ext_aud_bad_n\n"
-    "  moveq #2,%d0\n"
-    "  orl %d0,ext_aud_bad\n"
-    "15:lea ext_idle,%a1\n"
-    "  .else\n"
-    "  tstb %a1@(9)\n"              /* (tests: the idle skip off) */
-    "  bnes 5b\n"
-    "  addql #1,%a1@(12)\n"         /* the skipped voice-blocks */
-    "  .endif\n"
-    "  bset %d1,%a1@(8)\n"
-    "  movel %a3@(12),%d5\n"        /* the resampler's state step in one: (advance : fraction) += rate << 10 */
-    "  movel %d5,%d2\n"
-    "  moveq #22,%d0\n"
-    "  asrl %d0,%d2\n"
-    "  moveq #10,%d0\n"
-    "  lsll %d0,%d5\n"
-    "  movel %a3@(28),%d3\n"
-    "  moveq #0,%d4\n"
-    "  addl %d5,%d3\n"
-    "  addxl %d2,%d4\n"
-    "  .ifne P_IDLEAUDIT\n"
-    "  movel %d3,%a2@\n"            /* audit: kept for the filter site, stock's loops run */
-    "  movel %d4,%a2@(4)\n"
-    "  movel %a3@(4),%a2@(8)\n"
-    "  braw 7b\n"
-    "  .else\n"
-    "  movel %d3,%a3@(28)\n"
-    "  movel %d4,%a3@(32)\n"
-    "  addl %d4,%a3@(4)\n"
-    "  .endif\n"
-    "1:jmp 0x4011cc56\n"            /* past the resampler, to the DMA bookkeeping */
-    "19:lea ext_idle,%a1\n"         /* a Sidecar voice: its idle count starts again when it is a stock voice (review:
-                                       the count kept its 4 from before; equal to stock either way, now as documented) */
-    "  clrb %a1@(0,%d1:l)\n"
-    "  bras 1b\n"
-    "  .globl ext_sr_filt\n"
-    "ext_sr_filt:\n"                /* 0x4011ccda, before the filter; every data register and a0 / a1 / a2 are free here
-                                       (the filter and the output stage load them) */
-    "  movel %sp@(88),%d1\n"
-    "  mvzb hook_gate,%d0\n"
-    "  btst %d1,%d0\n"
-    "  bnew 2f\n"
-    "  mvzb ext_idle+8,%d0\n"
-    "  btst %d1,%d0\n"
-    "  bnes 10f\n"
-    "18:lea %a3@(44),%a0\n"         /* the displaced pair */
-    "  movel %a0,%sp@-\n"
-    "  jmp 0x4011cce0\n"
-    "10:\n"
-    "  .ifne P_IDLEAUDIT\n"
-    "  lea ext_aud_p,%a2\n"         /* audit: the resampler's state as stock left it against the one-step form */
-    "  movel %d1,%d0\n"
-    "  lsll #4,%d0\n"
-    "  addal %d0,%a2\n"
-    "  movel %a3@(28),%d0\n"
-    "  cmpl %a2@,%d0\n"
-    "  bnes 19f\n"
-    "  movel %a3@(32),%d0\n"
-    "  cmpl %a2@(4),%d0\n"
-    "  bnes 19f\n"
-    "  addl %a2@(8),%d0\n"
-    "  cmpl %a3@(4),%d0\n"
-    "  beqs 20f\n"
-    "19:addql #1,ext_aud_bad_n\n"
-    "  moveq #4,%d0\n"
-    "  orl %d0,ext_aud_bad\n"
-    "20:\n"
-    "  .endif\n"
-    "  lea 0x40290dd8,%a0\n"        /* the output stage's gain target, as 0x4011cdf2..0x4011ce4c: the voice's owner */
-    "  mvzb %a0@(0,%d1:l),%d0\n"
-    "  addql #1,%d0\n"
-    "  moveq #84,%d2\n"
-    "  mulsl %d2,%d0\n"
-    "  moveal %d0,%a1\n"
-    "  addal #0x8000f776,%a1\n"     /* its effective words */
-    "  movel %a3@(16),%d7\n"
-    "  mvsw %a1@(14),%d5\n"         /* the level */
-    "  tstb %a3@(40)\n"
-    "  beqs 11f\n"
-    "  movel 0x8000586c,%d0\n"      /* playing: 0 while the voice's bit is set here: the next block's start mask (stock
-                                       ramps to 0 in the block before a retrigger; review: not a mute mask) */
-    "  btst %d1,%d0\n"
-    "  seq %d0\n"
-    "  mvsb %d0,%d0\n"
-    "  andl %d0,%d5\n"
-    "11:mulsl %d5,%d5\n"
-    "  addl %d5,%d5\n"
-    "  tstb %a3@(41)\n"             /* ending: a quarter of the old gain a block */
-    "  beqs 12f\n"
-    "  tstb %a1@(12)\n"
-    "  bnes 12f\n"
-    "  movel %d7,%d5\n"
-    "  asrl #2,%d5\n"
-    "12:\n"
-    "  .ifne P_IDLEAUDIT\n"
-    "  movel %d5,%a2@(12)\n"        /* audit: the gain kept for the next block's check, stock's filter and output run */
-    "  bset %d1,ext_aud_pend\n"
-    "  addql #1,ext_aud_n\n"
-    "  braw 18b\n"
-    "  .else\n"
-    "  movel %d5,%a3@(16)\n"
-    "  jmp 0x4011ceee\n"
-    "  .endif\n"
-    "2:clrb %a3@(40)\n"             /* the sample stops */
-    "  lea %a3@(44),%a0\n"
-    "  moveq #11,%d0\n"
-    "3:clrl %a0@+\n"                /* the filter state, 12 longs */
-    "  subql #1,%d0\n"
-    "  bpls 3b\n"
-    "  jmp 0x4011ceee\n");          /* the loop's movclrl of ACC0/ACC1 (the resampler, the filter and the mixer
-                                      start from them cleared), then its step to the next voice */
+/* 0.5.3's idle sample skip (0021's own, in its sites at 0x4011cbae / 0x4011ccda) is not in this line: those bytes are
+   inside core-ar2 0.23's sample-player sites, and core's idle sample skip (core_sample_skip_want, set at boot by 0027)
+   covers the same voices (design.md "The idle sample skip", the core-ar2 port note). */
 
 /* us_copy, us_zero, us_text_in: out of .us1 since rui1031 (.us1 holds 6-OP FM's / MULTISAMPLE's page 2), in the free
    tails of the caves of .exte, .ext6 and .extm (.extx .extz .exty) */
@@ -1886,7 +1672,7 @@ US1 static int32_t us_params(int32_t s) {   /* slot s's page 2 is knobs (P9..P16
   struct us_cache *c = us.c[s];
   return c && c->h.gen && c->h.state == 1 && (c->h.flags & 1);
 }
-/* Page 2's lookups (ext_page_record, ext_page_title, ext_param_record in .ext4 call these): PLAITS,
+/* Page 2's lookups (ext_page_record_k (slots=0: ext_page_record), ext_page_title, ext_param_record in .ext4 call these): PLAITS,
    DAISYSP and DSP SAMPLE as before, and a user slot whose page 2 is knobs - the eight shared records,
    set up for the slot when its page draws. 0: stock's. */
 /* rui1031: 6-OP FM's chord knobs (SMPL E..H: CHD INV SPR VOI, sample words 21..24) and MULTISAMPLE's page 2 (TUNE FINE
@@ -1925,7 +1711,7 @@ US1 int32_t us_page_record(int32_t m, uint32_t k) {
     us.p2_gen = c->h.gen;
   }
   if (s == MD_S && !c->h.gen) return k < 3 ? us_p2rec[k] : -1;   /* no Sidecar yet: ENGINE, TYPE, LEV as P9..P11 */
-  return c->k[8 + k].p && c->k[8 + k].lng[0] ? us_p2rec[k] : -1;   /* -1: unused (ext_page_record: record 0) */
+  return c->k[8 + k].p && c->k[8 + k].lng[0] ? us_p2rec[k] : -1;   /* -1: unused (ext_page_record_k: record 0) */
 }
 US1 int32_t us_page_title(int32_t m) {
   int32_t s = m - US_FIRST;
@@ -2278,94 +2064,72 @@ US2 void us_tick(void) {
    knobs there) [measured]. No knob, load, 1A or 1C writes it. */
 #define US_TAG_KIT(k, t) ((volatile uint8_t *)(0x41255921u + 2531u * (k) + 152u * (t)))
 /* Since 2026-10-16 (rytm-teensy 2026-10-16-sidecar-send-fx-storage.md, "the sound tag out of sound index 0"): sound
-   index 0 is the Sidecar's SEND FX 1/2 on every track; the tag lives in the sound's spare bytes +0x6e/+0x6f (live, 0x5a
-   past word 0: US_TAG_OFF) and in stored slot 47 (+0x7a/+0x7b, the project copy's US_TAG_PROJ). sound_load /
-   sound_save carry it (us_tag_load / us_tag_save, 0013's two detour sites; 0021 excludes 0013), only for machines
-   35..39 (0 otherwise: the spare bytes are heap garbage on other sounds), and migrate a sound tagged the old way (slot
-   47 zero, slot 41 set, a U machine): the tag from slot 41, slot 41 cleared in the record before stock loads it. The
-   trig's copy of a sound (0x4011f558, kit or sound lock) puts its tag into us_tag[t] (us_tag_copy), which ext_render
-   reports. Stock ignores slot 47 and zeroes it at its next save: the sound comes back untagged (plays). */
-#define US_TAG_OFF 0x5a
-#define US_TAG_PROJ(t)   ((volatile uint8_t *)(0x4076598du + 162u * (t)))
-USR volatile uint16_t us_tag[13];   /* track t: the tag of the sound its last trig copied (us_tag_copy) */
+   index 0 is the Sidecar's SEND FX 1/2 on every track. Since the core storage step (core-ar2 0.20+ mod storage) the tag and 7ae's
+   arpeggiator code are core storage fields, pinned to the bits 0.5.x kept them in (mod.toml [elek] storage): sc_tag, 14
+   bits at offset 42 (stored slot 47, +0x7a/+0x7b; live +0x77 low 6 bits and +0x7a), and sc_arp, 10 bits at offset 30
+   (stored slot 46, +0x78/+0x79; live +0x71 low 2 bits and +0x74). Core loads, saves, clears and copies them; the UI task
+   reads and writes them with core_store_get / core_store_set (which write through to the stored copy), the two audio
+   interrupt reads (us_track_tag, ext_render's arp) go to the live bytes directly. Since the core-ar2 port ext_render
+   reports the tag of the sound core filed for the track (core_track_sound: the item 0x4011f558's push last took, a
+   kit's sound or a sound lock's pool sound), read live; until then us_tag_copy copied it into us_tag[t]. Stock ignores
+   slot 47 and zeroes it at its next save: the sound comes back untagged (plays). */
+#define STORE_SOUND 1   /* elekloader's analog-rytm-mk2/store.h: a field symbol's value is its descriptor */
+extern char sc_tag[], sc_arp[];
+unsigned core_store_get(unsigned field, void *item, int index);
+void core_store_set(unsigned field, void *item, int index, unsigned value);
+#define US_SND(w) ((void *)((uintptr_t)(w) - 0x14u))   /* the live sound of US_TAG_KIT's w (its word 0) */
+#define US_TAG_GET(w) core_store_get((unsigned)(uintptr_t)sc_tag, US_SND(w), 0)
+#define US_TAG_SET(w, v) core_store_set((unsigned)(uintptr_t)sc_tag, US_SND(w), 0, (v))
 USR volatile uint16_t us_ar[12];    /* 7ae: track t: the arpeggiator code ext_render last said before a trig */
-/* sound_load (a2 live, a3 the stored record; after its memset, before the 42 slots are read) */
-UST void us_tag_load_c(volatile uint8_t *live, volatile uint8_t *st) {
-  uint32_t tag = (uint32_t)st[0x7a] << 8 | st[0x7b];
-  if (st[0x7c] == DD_MACHINE) {   /* MD: only its own tag; anything else is an old DIGIDRUM sound, converted at the next tick */
+/* ev_store_adopt (core-ar2 0.20): a sound loaded with no layout ID (id 0: saved by 0.5.x, or by stock since) carries
+   0.5.x's bytes on the fields' own stored bits; core has zeroed the fields. The rules of 0.5.x's sound_load detour:
+   the arp code for every machine (> 0x3ff: none); the tag only for machines 35..39 (U1..U5) and 42 (MD, only its own
+   tag); a U sound tagged the old way (slot 47 zero, slot 41 set) takes slot 41's tag, and its live word 0 (SEND FX 1/2,
+   stock loaded slot 41 there) and the record's slot 41 are cleared, as 0.5.x cleared the record before stock read it.
+   (2026-12-13) A sound of this line's older layouts (0x57dfa60b, 0.6.0-rc1's, and 0xd105507c) comes here too since
+   0029's SFX1 / SFX2 fields bumped the sound generation (1 -> 2): its arp code and tag sit on the same bits, so they are
+   taken as at id 0, without the old-way tag (those layouts never kept one in slot 41: slot 41 is SEND FX 1/2 there).
+   Another layout's sound is left alone. The same bytes give the same result at every load until the next save writes
+   this build's ID. */
+#define US_OLD_IDS(id) ((id) == 0x57dfa60bu || (id) == 0xd105507cu)
+UST void us_adopt(unsigned scope, void *live, const unsigned char *src, unsigned id) {
+  uint32_t tag, ar;
+  if (scope != STORE_SOUND || (id && !US_OLD_IDS(id))) return;
+  ar = (uint32_t)src[0x78] << 8 | src[0x79];
+  if (ar && ar <= 0x3ff) core_store_set((unsigned)(uintptr_t)sc_arp, live, 0, ar);
+  tag = (uint32_t)src[0x7a] << 8 | src[0x7b];
+  if (src[0x7c] == DD_MACHINE) {   /* MD: only its own tag; anything else is an old DIGIDRUM sound, converted at the next tick */
     if (tag != MD_TAG) tag = 0;
-  } else if ((uint32_t)st[0x7c] - US_FIRST >= US_SLOTS)
+  } else if ((uint32_t)src[0x7c] - US_FIRST >= US_SLOTS)
     tag = 0;
-  else if (!tag && (st[0x6e] | st[0x6f])) {   /* tagged the old way (index 0): migrate */
-    tag = ((uint32_t)st[0x6e] << 8 | st[0x6f]) & 0x3fff;
-    st[0x6e] = 0;
-    st[0x6f] = 0;
-    st[0x7a] = (uint8_t)(tag >> 8);
-    st[0x7b] = (uint8_t)tag;
+  else if (!tag && !id && (src[0x6e] | src[0x6f])) {   /* tagged the old way (index 0): migrate */
+    tag = ((uint32_t)src[0x6e] << 8 | src[0x6f]) & 0x3fff;
+    ((volatile uint8_t *)live)[0x14] = 0;
+    ((volatile uint8_t *)live)[0x15] = 0;
+    /* and in the record, as 0.5.x did: the one write to src. A later write-through (any core_store_set on
+       the sound or its kit) gives the record this layout's ID, so it loads with no adopt and stock would bring slot 41
+       back as SEND FX 1/2. src is the RAM record the sound was loaded from (project copy, kit, pool, library or SysEx
+       buffer); core reads nothing of it after the handlers (st_sound_load: core_routes_load reads live). Slot 47 gets
+       the tag too (0.5.x's st[0x7a..0x7b]: sc_tag's stored bits), so a reload of the record before any save adopts the
+       same tag from there. */
+    ((volatile uint8_t *)(uintptr_t)src)[0x6e] = 0;
+    ((volatile uint8_t *)(uintptr_t)src)[0x6f] = 0;
+    ((volatile uint8_t *)(uintptr_t)src)[0x7a] = (uint8_t)(tag >> 8);
+    ((volatile uint8_t *)(uintptr_t)src)[0x7b] = (uint8_t)tag;
   }
-  if (tag > 0x3fff) tag = 0;
-  /* 7ae: the arpeggiator's code (rytm-teensy core/arp/arp.h), 10 bits, opaque here: every sound, whatever its machine. Stored slot 46
-     (+0x78/+0x79), live +0x6d and the two bits above the tag (the last spare bits of a live sound). An old sound's slot is 0, OFF;
-     stock zeroes it at its next save. */
-  {
-    uint32_t ar = (uint32_t)st[0x78] << 8 | st[0x79];
-    if (ar > 0x3ff) ar = 0;
-    live[0x6d] = (uint8_t)ar;
-    live[0x6e] = (uint8_t)(tag >> 8 | ar >> 8 << 6);
-  }
-  live[0x6f] = (uint8_t)tag;
+  if (tag && tag <= 0x3fff) core_store_set((unsigned)(uintptr_t)sc_tag, live, 0, tag);
 }
-/* sound_save (a2 the stored record, a3 live; after its memset of slots 0..47) */
-UST void us_tag_save_c(volatile uint8_t *st, const volatile uint8_t *live) {
-  st[0x78] = live[0x6e] >> 6;   /* 7ae: us_tag_load_c */
-  st[0x79] = live[0x6d];
-  if ((uint32_t)live[0x68] - US_FIRST < US_SLOTS || live[0x68] == DD_MACHINE) {
-    st[0x7a] = live[0x6e] & 0x3f;
-    st[0x7b] = live[0x6f];
-  }
+/* The tag ext_render reports for track t (audio interrupt): the sc_tag field of the sound core-ar2 filed for t at its
+   push (core_track_sound, sound.s: one aligned long written by core_trig_sound, so never half a pointer; the items are
+   the kits' and the pool's fixed RAM sounds, never freed), for machines 35..39 and MD (42), else 0. The two bytes are
+   written by the UI task with the interrupts masked (US_TAG_SET in us_defaults / us_untag / md_tag_store) or by core's
+   load: a read during a load of that very sound may see half the old tag for one block, as stock sees half a sound. */
+void *core_track_sound(int32_t track);
+UST uint16_t us_track_tag(uint32_t t) {
+  const volatile uint8_t *snd = core_track_sound((int32_t)t);
+  if (!snd) return 0;
+  return (uint32_t)snd[0x68] - US_FIRST < US_SLOTS || snd[0x68] == DD_MACHINE ? (uint16_t)((snd[0x77] & 0x3f) << 8 | snd[0x7a]) : 0;
 }
-/* 0x4011f558 copies sound a2 into track d2's live array (the trig loop: kit sound or sound lock; kit loads) */
-UST void us_tag_copy_c(const volatile uint8_t *snd, uint32_t t) {
-  if (t < 13)
-    us_tag[t] = (uint32_t)snd[0x68] - US_FIRST < US_SLOTS || snd[0x68] == DD_MACHINE ? (uint16_t)((snd[0x6e] << 8 | snd[0x6f]) & 0x3fff) : 0;
-}
-/* The three detours' stubs: the displaced instructions re-emitted verbatim after the call. */
-__asm__(
-"	.pushsection	.ust,\"ax\",@progbits\n"
-"	.align	2\n"
-"	.globl	us_tag_load\n"
-"us_tag_load:\n"                          /* 0x4000826a: lea 0x401c5a74,%a0 */
-"	move.l	%a3,-(%sp)\n"
-"	move.l	%a2,-(%sp)\n"
-"	jsr	us_tag_load_c\n"
-"	addq.l	#8,%sp\n"
-"	lea	0x401c5a74,%a0\n"
-"	jmp	0x40008270\n"
-"	.globl	us_tag_save\n"
-"us_tag_save:\n"                          /* 0x40008492: lea 0x401c59cc,%a0 */
-"	move.l	%a3,-(%sp)\n"
-"	move.l	%a2,-(%sp)\n"
-"	jsr	us_tag_save_c\n"
-"	addq.l	#8,%sp\n"
-"	lea	0x401c59cc,%a0\n"
-"	jmp	0x40008498\n"
-"	.globl	us_tag_copy\n"
-"us_tag_copy:\n"                          /* 0x4011f58a: move.l %d2,-(%sp); pea 20(%a2) */
-"	move.l	%d2,-(%sp)\n"
-"	move.l	%a2,-(%sp)\n"
-"	jsr	us_tag_copy_c\n"
-"	addq.l	#8,%sp\n"
-"	move.l	%d2,-(%sp)\n"
-"	pea	20(%a2)\n"
-"	jmp	0x4011f590\n"
-"	.globl	us_snd_init\n"
-"us_snd_init:\n"                          /* 0x400122e6 in sound_init_defaults (a2 the sound): lea 0x40007028,%a4 */
-"	clr.b	109(%a2)\n"                  /* 7ae: a fresh sound's spare bytes are the allocator's: no code, no tag */
-"	clr.b	110(%a2)\n"
-"	clr.b	111(%a2)\n"
-"	lea	0x40007028,%a4\n"
-"	jmp	0x400122ec\n"
-"	.popsection\n");
 /* IPL 7 on (sr: the old SR) and back: ColdFire has no ori to SR, so through a register */
 #define US_MASK(sr) \
   __asm__ volatile("move.w %%sr,%0\n\tmove.l %0,%%d1\n\tori.l #0x0700,%%d1\n\tmove.w %%d1,%%sr" : "=d"(sr) : : "d1", "memory")
@@ -2394,11 +2158,7 @@ US8 static void us_untag(int32_t t, int32_t s) {
   volatile uint8_t *w;
   US_MASK(sr);
   if ((w = us_kit_sound(t, s, us.lgen)) != 0) {
-    w[US_TAG_OFF] &= 0xc0;            /* (7ae: the two bits above the tag are the arpeggiator's) */
-    w[US_TAG_OFF + 1] = 0;
-    us_tag[t] = 0;
-    US_TAG_PROJ(t)[0] = 0;
-    US_TAG_PROJ(t)[1] = 0;
+    US_TAG_SET(w, 0);                 /* (core writes the project copy too; ext_render reads it from the sound) */
   }
   US_UNMASK(sr);
 }
@@ -2457,11 +2217,7 @@ US6 static void us_defaults(int32_t t, int32_t s, uint8_t g) {
      copy. */
   US_MASK(sr);
   if ((w = us_kit_sound(t, s, g)) != 0) {
-    w[US_TAG_OFF] = (uint8_t)((w[US_TAG_OFF] & 0xc0) | fp >> 8);
-    w[US_TAG_OFF + 1] = (uint8_t)fp;
-    us_tag[t] = fp;
-    US_TAG_PROJ(t)[0] = (uint8_t)(fp >> 8);
-    US_TAG_PROJ(t)[1] = (uint8_t)fp;
+    US_TAG_SET(w, fp);
   }
   US_UNMASK(sr);
 }
@@ -2561,7 +2317,7 @@ US6 void us_tick3(void) {
     /* 14 bits, as the Teensy reads the reported tag (two 7-bit bytes): an older word (0004's LFO RND, >= 0x4000)
        compares by its low 14 bits there and here */
     volatile uint8_t *w = US_TAG_KIT(US_KIT(), t);   /* the active kit's, as us_defaults writes it */
-    uint16_t w0 = (uint16_t)(w[US_TAG_OFF] << 8 | w[US_TAG_OFF + 1]) & 0x3fff;
+    uint16_t w0 = (uint16_t)US_TAG_GET(w);
     if (w0 && w0 != c->h.fp) m = (uint8_t)(s + 1);
   }
   if (m != u->mm) {
@@ -2921,7 +2677,7 @@ __attribute__((section(".ext4"), noinline)) static void us_live_ask(struct us_ra
 /* ---- 25 SLOT PRINTS (slot-resolve, 2026-10-19; rytm-teensy sim/protocol.py slot_prints): which plugin
  * fingerprints the project's sounds carry on each user slot, so a Sidecar with no map for the project resolves its
  * slots before PLAY. Every sound of the 128 resident kits (kit k, track t at SP_KIT: the live sound format, machine
- * +0x68, tag +0x6e/+0x6f, as US_TAG_KIT + US_TAG_OFF; all kits resident [measured, sound-tag-research.md]) and of
+ * +0x68, tag sc_tag's live bytes +0x77 low 6 bits / +0x7a; all kits resident [measured, sound-tag-research.md]) and of
  * the project's sound pool (128 entries of the same 152-byte format at SP_POOL [measured, rytm-emu sfx1018:
  * names at +4 for entries 0..127 and zeros at 128; entry 0's tag 0x41313cb5 is the one us_emu's tagpool reads])
  * whose machine is 35..39 and whose tag & 0x3fff is nonzero; one entry per distinct (slot, fp), count capped at 127,
@@ -2947,7 +2703,7 @@ _Static_assert(__builtin_offsetof(struct us_ram, lgen) == 64 && __builtin_offset
  *   // as slot, then fp), then F7
  *   void sp_sounds(struct sp_msg *q, const volatile uint8_t *d, int32_t n) {   // n sounds of 152 B from d
  *     for (; n; --n, d += 152) {
- *       uint32_t s = d[0x68] - 35, lo = d[0x6f], hi6 = d[0x6e] & 0x3f, w, i, k = q->b[11];
+ *       uint32_t s = d[0x68] - 35, lo = d[0x7a], hi6 = d[0x77] & 0x3f, w, i, k = q->b[11];
  *       if (s > 4 || !(hi6 | lo)) continue;                        // not U1..U5, or untagged
  *       w = (((s + 1) << 8 | hi6 << 1 | lo >> 7) << 8 | (lo & 0x7f)) << 8;
  *       for (i = 0; i < k && q->e[i] < w; ++i) {}
@@ -2994,8 +2750,8 @@ __asm__(
 "	moveq	#4,%d1\n"
 "	cmp.l	%d1,%d0\n"
 "	bhi.s	9f\n"                     /* not U1..U5 */
-"	mvz.b	0x6f(%a1),%d2\n"          /* lo */
-"	mvz.b	0x6e(%a1),%d1\n"
+"	mvz.b	0x7a(%a1),%d2\n"          /* lo (sc_tag's live bytes: +0x77 low 6 bits, +0x7a) */
+"	mvz.b	0x77(%a1),%d1\n"
 "	moveq	#0x3f,%d3\n"
 "	and.l	%d3,%d1\n"                /* hi6 */
 "	move.l	%d1,%d3\n"
@@ -3181,13 +2937,13 @@ __asm__(
 "	.popsection\n");
 void sp_tick(void);
 /* ---------------------------------------------------------------------------
- * MD (backlog 7k; the Sidecar's docs/MD-BUILTIN.md): machine 42, the combined mdkit drum machine, built in on the host.
+ * MD (the Sidecar's docs/MD-BUILTIN.md): machine 42, the combined mdkit drum machine, built in on the host.
  * P1..P8 the TYPE's controls (SRC), P9 ENGINE, P10 TYPE, P11 LEV (SMPL; P12..P16 unused). The labels are the host's
  * (19 / 1A / 1B on slots 0x40 + ENGINE into the slots' cache code as "slot" MD_S), the defaults below compiled in, as a
  * set-up needs no Sidecar.
- * The tag word (sound slot 47 / live +0x6e) is the marker: 0x224D = this sound is in MD's layout; the reports then carry
+ * The tag word (sound slot 47 / core field sc_tag) is the marker: 0x224D = this sound is in MD's layout; the reports then carry
  * it, else tag 0 and the host plays DIGIDRUM's layout through the same mapping as md_setup's.
- * A sound becomes MD only by the user's action (the owner's decision 2026-10-31: a pattern's p-locks stay on their knobs,
+ * A sound becomes MD only by the user's action (the decision 2026-10-31: a pattern's p-locks stay on their knobs,
  * so a conversion can change how a pattern sounds): a list's YES or the SOUND menu's step onto 42 from another machine sets
  * FM BD up fresh; YES with no cursor move on an old sound converts it. No load or scan converts: an untagged sound
  * keeps playing, and showing DIGIDRUM's page, as in 0.3.0.
@@ -3211,7 +2967,7 @@ static const uint8_t md_defaults[30][8] USD = {
 static const uint8_t md_map[DD_MODELS][4] USD = {
     {0, 0, 0, 7}, {1, 0, 16, 7}, {2, 0, 32, 7}, {3, 0, 48, 7}, {4, 0, 64, 7}, {5, 0, 80, 7}, {6, 0, 96, 7}, {7, 0, 112, 7},
     {21, 86, 40, 3}, {22, 86, 50, 3}, {27, 86, 99, 6}};
-#define US_TAG_READ(w) ((uint32_t)((w)[US_TAG_OFF] << 8 | (w)[US_TAG_OFF + 1]) & 0x3fff)
+#define US_TAG_READ(w) US_TAG_GET(w)
 #define MD_FR15 0x4d       /* the fraction bytes of P15, P16: "MD", a second marker beside the tag */
 #define MD_FR16 0x44
 #define MD_MARKED(w) ((w)[18 + 28] == 0 && (w)[19 + 28] == MD_FR15 && (w)[18 + 30] == 0 && (w)[19 + 30] == MD_FR16)
@@ -3220,11 +2976,8 @@ static int32_t md_old(void) {
   return US_TAG_READ(w) != MD_TAG;
 }
 /* The tag into track t's kit sound and project copy, with the mask on and w the kit sound */
-static void md_tag_store(volatile uint8_t *w, int32_t t) {
-  w[US_TAG_OFF] = (uint8_t)((w[US_TAG_OFF] & 0xc0) | MD_TAG >> 8);
-  w[US_TAG_OFF + 1] = MD_TAG & 0xff;
-  US_TAG_PROJ(t)[0] = MD_TAG >> 8;
-  US_TAG_PROJ(t)[1] = MD_TAG & 0xff;
+static void md_tag_store(volatile uint8_t *w) {
+  US_TAG_SET(w, MD_TAG);
 }
 /* Track t's sixteen words, the marker and the tag, as us_defaults: while no load moved the generation from g and the
    track, live and in the applied kit, plays MD. ext_render holds the track's reports until the live words and the
@@ -3240,15 +2993,12 @@ US6 static int32_t md_store(int32_t t, const uint8_t *v, uint8_t g) {
       w[18 + 2 * i] = v[i];
       w[19 + 2 * i] = i == 14 ? MD_FR15 : i == 15 ? MD_FR16 : 0;
     }
-    md_tag_store(w, t);
+    md_tag_store(w);
   }
   US_UNMASK(sr);
   if (w) {
     for (i = 0; i < 16; ++i)
       us_set(t, US_INDEX(i), i < 8 ? REC_DD + i : us_p2rec[i - 8], v[i] << 8 | (i == 14 ? MD_FR15 : i == 15 ? MD_FR16 : 0));
-    US_MASK(sr);
-    if ((w = us_kit_sound(t, MD_S, g)) != 0) us_tag[t] = MD_TAG;
-    US_UNMASK(sr);
   }
   md_wr = 0;
   return w != 0;
@@ -3297,10 +3047,7 @@ US6 static void md_tick(struct us_ram *u) {
     if (w[0x54] != DD_MACHINE || u->ch == t + 1) continue;
     if (US_TAG_READ(w) != MD_TAG && MD_MARKED(w)) {
       US_MASK(sr);
-      if ((w = us_kit_sound(t, MD_S, g)) != 0) {
-        md_tag_store(w, t);
-        us_tag[t] = MD_TAG;
-      }
+      if ((w = us_kit_sound(t, MD_S, g)) != 0) md_tag_store(w);
       US_UNMASK(sr);
       w = US_TAG_KIT(US_KIT(), t);
     }

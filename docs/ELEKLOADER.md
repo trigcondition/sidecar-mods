@@ -14,23 +14,23 @@ start, the recovery section included.
 | file | what | sha256 |
 |---|---|---|
 | `Analog-Rytm_MKII_OS1.74.syx` | the stock OS 1.74, in Elektron's `Analog-Rytm_MKII_OS1.74_dist.zip` | `cb0f99d620edde994fb860c0e79cc2464e427d06882828cfdfb00fc53700e123` |
-| `core-0.1-os1.74.elemod` | elekloader's core-ar2 0.1 for OS 1.74: the boot copier and hook bus every elekloader mod builds on | `89c00065e8f83ce839978c45a32200e09879682b8b95cbff0bdb71ca09dc3c8a` |
-| `rytm-sidecar-0.5.3-os1.74.elemod` | the Sidecar mods, all in one module, for OS 1.74 | `283261f853637d72621469d1331d03808e73595482a68602d1442649f7210537` |
+| `core-0.23.elemod` | elekloader's core-ar2 0.23 at `a3b106ff71632d03489a42c839b0e8076c93c663` with our patches, for OS 1.74: the boot copier and hook bus every elekloader mod builds on | `b779f4e8fe4b42e6ab63771b91ba6d92c6447be2d196462de4c5dc576839eeff` |
+| `rytm-sidecar-0.6.0-os1.74.elemod` | the Sidecar mods, all in one module, for OS 1.74 | `e8f569ca98fb5a5b43024a06aab964b7e6d3e9f38533315e86368fef09427e65` |
 
-The two `.elemod` files are published together, with `SHA256SUMS`, `LICENSE`, `NOTICE`, `TOOLCHAIN.txt` and the
-source of elekloader's parts (`elekloader-13fa795-core-ar2-src.tar.gz`, `elekloader-2bcafa1-src.tar.gz`). Check both
+The two `.elemod` files are published together, with the storage lockfile `analog-rytm-mk2.lock.json`, `SHA256SUMS`, `LICENSE`, `NOTICE`, `TOOLCHAIN.txt` and the
+source of elekloader's parts (`elekloader-a3b106f-core-ar2-src.tar.gz`, `elekloader-a3b106f-src.tar.gz`). Check both
 hashes before you use them.
 
 The bundle does not contain 0031-remote-keys (REMOTE KEYS, analoghealth's remote keys and diagnostics): it is a
-development and test feature only, left out of production builds since 2026-10-29, and its sources are not part
-of this public repository. The bundle does contain 0026's freeze probe: if the
+development and test feature only, left out of production builds; its sources are in this repository (README,
+"REMOTE KEYS"). The bundle does contain 0026's freeze probe: if the
 Rytm's UI task ever stops for over 2 s, the Sidecar's log shows `rui: FREEZE PROBE` with where it stopped.
 
 You also need, for flashing, Elektron Transfer (USB), or C6 / Transfer's legacy mode and a DIN MIDI interface (for the
 recovery route).
 
 The Sidecar module holds, built for one set: 0021 (the external machines), 0022 (the SysEx router), 0023 (the TEENSY
-drive), 0025 and 0029 (the send FX), 0026 (the remote UI) and 0030 (FX in). They come as one file because they only work together: their parameters are fixed at build time,
+drive), 0025 and 0029 (the send FX), 0026 (the remote UI), 0030 (FX in) and 0032 (a DIN MIDI OUT fix). They come as one file because they only work together: their parameters are fixed at build time,
 and they call each other at fixed addresses.
 
 ## Before the first time: back up, and prove recovery
@@ -45,7 +45,7 @@ and they call each other at fixed addresses.
 
 1. Open <https://irpina.github.io/elekloader/>.
 2. Choose your stock firmware: `Analog-Rytm_MKII_OS1.74.syx`. The page knows it by its hash.
-3. Add your own mods: `core-0.1-os1.74.elemod` and `rytm-sidecar-0.5.3-os1.74.elemod`. Use our core file, not
+3. Add your own mods: `core-0.23.elemod` and `rytm-sidecar-0.6.0-os1.74.elemod`. Use our core file, not
    one the page lists: the page's Rytm cores are newer ones (0.3 and up), which keep mod storage where the Sidecar keeps
    its settings, and are refused (below).
 4. Tick `rytm-sidecar`. Ticking it ticks the core it requires. The check should say there are no conflicts.
@@ -55,25 +55,41 @@ and they call each other at fixed addresses.
    VERSION CHECK (`docs/FLASHING.md`, "Downgrades"), so either route, USB or the STARTUP menu, may refuse it.
 6. Build, and download the `.syx`. Its sha256, as built from this branch, with version 1.74
 :
-   `13d04dfb1bdb460ea1bb29365e1cf13b9fe908219a9b33d1ae48e7dfdb23f4b7`.
+   `fc82626a0544a685c56b8742d8a3a5b4afde6ca77a91bc3cfda6d8f9ce9082da`.
 
    If yours differs, do not flash it: see the next section.
 
 ### If your file's sha256 differs
 
 The page builds with whatever elekloader commit it runs today. Our hash was made and checked with elekloader at
-`2bcafa1`; on 2026-10-27 the live
+`247d316` (and at `c150ac5` before it: for the 1.74 files the same bytes, measured with the builders 2bcafa1, 4e21a5d and 247d316; nothing is claimed for OS 1.73 at `247d316`); on 2026-10-27 the live
 page ran `b893c93`, which gives the same file (measured). A later packer or linker
 can give another file. To see the page's commit: the page's footer names it, and
 <https://irpina.github.io/elekloader/build.json> says it (`"commit"`). If the page has moved and your hash differs,
 build with the command line at the pinned commit instead:
 
-    git clone https://github.com/irpina/elekloader && cd elekloader
-    git checkout 2bcafa17c5ebd9a00f33b0e74d6993f37ab18266
-    python3 -m elekloader.patch --stock Analog-Rytm_MKII_OS1.74.syx --mod core-0.1-os1.74.elemod \
-        --mod rytm-sidecar-0.5.3-os1.74.elemod --out sidecar.syx --version 1.74
+    git clone https://github.com/elekloader/elekloader && cd elekloader
+    git checkout a3b106ff71632d03489a42c839b0e8076c93c663
+    python3 -m elekloader.patch --stock Analog-Rytm_MKII_OS1.74.syx --mod core-0.23.elemod \
+        --mod rytm-sidecar-0.6.0-os1.74.elemod --lockfile analog-rytm-mk2.lock.json --out sidecar.syx --version 1.74
 
 and check that `sidecar.syx` has the sha256 above.
+
+### Releases that keep mod storage: link with the release's lockfile
+
+From the first release built on core-ar2 0.23 the Sidecar keeps its stored settings and its SEND FX locks in core's mod
+storage, and the release holds one more file: `analog-rytm-mk2.lock.json`, the storage lockfile our build was linked
+with. Link with a copy of it:
+
+    cp analog-rytm-mk2.lock.json my.lock.json
+    python3 -m elekloader.patch --stock Analog-Rytm_MKII_OS1.74.syx --mod core-<version>.elemod \
+        --mod rytm-sidecar-<version>-os1.74.elemod --out sidecar.syx --version 1.74 --lockfile my.lock.json
+
+Without it the linker places the fields and gives the lock codes afresh. The unit works, but its storage layout is
+not the one of a unit patched with our web patcher: projects saved on one do not keep their SEND FX locks and stored
+Sidecar settings on the other. A web page that cannot take a lockfile gives that other layout too, and another
+sha256; use the command line for these releases. (The patcher on our site needs none of this: it writes our build
+byte for byte.)
 
 Never share the `.syx` you built: it contains Elektron's firmware. Share the `.elemod` files instead.
 
@@ -155,27 +171,49 @@ builds since 2026-11-04 (0.4.0, then 0.4.4), and flashing back and forth between
 
 The mods are GPL-2.0-or-later (`LICENSE`, `NOTICE`). The source of this release is the tag `v0.5.3` of
 <https://github.com/trigcondition/sidecar-mods>: `make setup` then
-`make release OS=1.74` builds the 1.74 `.elemod` files from it (the tree no longer builds a 1.73 release), byte for byte with the toolchain in `TOOLCHAIN.txt` (GNU
+`make release OS=1.74` builds the 1.74 `.elemod` files from it (on this line OS 1.74 is the only OS built and `OS=1.73` is refused; 0.5.2 itself is also built for 1.73 on its own branch), byte for byte with the toolchain in `TOOLCHAIN.txt` (GNU
 binutils 2.47 `m68k-elf-as`, Python 3.14; another assembler version may give other bytes). `NOTICE` names the exact
 elekloader commits: the core is core-ar2 0.1 built unchanged from elekloader's `mods/core-ar2` at `8972d70` (for 1.74:
-its upstream port at `13fa795`), with elekloader's builder at `2bcafa1`; the source of both is in the release folder
+its upstream port at `13fa795`), with elekloader's builder at `247d316`; the source of both is in the release folder
 beside the files.
+
+### The core from the next release on: upstream a3b106f plus patches of ours
+
+Builds after 0.5.3 link with core-ar2 0.23 built here from elekloader's main at
+`a3b106ff71632d03489a42c839b0e8076c93c663` (<https://github.com/elekloader/elekloader>, the merge of #458), and the
+same commit is the builder. On that source we apply patches of our own before the build. The first,
+`mods/0027-elekloader/core-patches/core-ar2-0.23-fx-trim-lr.patch`: in `fx.s`, the FX send trim (the loop core-ar2
+runs instead of stock's when only a few voices send to the delay and reverb) multiplied gain L into the accumulator
+that is stored as the bus's R word and gain R into the L word, so those sends came out mirrored left/right. The patch
+swaps the two accumulator operands (two instruction words). The second,
+`mods/0027-elekloader/core-patches/core-ar2-0.23-lock-id-bits.patch`: in `lock.c`, a bit per parameter id lets the
+lookup stock makes for every knob drawn with a trig held answer at once for an id no mod parameter has, instead of
+searching them all (the UI's load with several trigs held). The third,
+`mods/0027-elekloader/core-patches/core-ar2-0.23-page-info-low.patch`: core's hook on stock's page lookup moves from
+its first instruction to the branch stock takes for a page above 11, so the lookups of stock's own pages (again many
+with trigs held) stay in the OS; a mod that adds a page 0..11 gets upstream's hook back at boot. The fourth,
+`mods/0027-elekloader/core-patches/core-ar2-0.23-lock-get-stock.patch`: core's lock-get hands a stock id that no mod
+parameter has straight to stock's lock-get from a few instructions, without its C path. The fifth,
+`mods/0027-elekloader/core-patches/core-ar2-0.23-uirec-stock.patch`: core's hook on stock's knob-look lookup answers
+a stock knob that no mod restyles with stock's own record at once. So our core file is not upstream's core-ar2 0.23 byte for
+byte: use the core file of the same release, not one built from upstream. The release's
+`elekloader-a3b106f-core-ar2-src.tar.gz` is the patched source (the patches themselves in `SIDECAR-PATCHES/`), and
+`TOOLCHAIN.txt` names the patches. We report them upstream; once upstream carries one, its patch is dropped
+(`re/os/1.74.toml` `core_patches`).
 
 ## For maintainers: the release
 
-    make release          # build/release/<VERSION>/: the two elemods, elekloader's source archives, TOOLCHAIN.txt, LICENSE, NOTICE, SHA256SUMS
+    make release          # OS 1.74 (the only OS built; OS=1.73 is refused): build/release/<VERSION>-os1.74/ (the port's tree: build/os/1.74):
+                          # the two elemods, elekloader's source archives, TOOLCHAIN.txt, LICENSE, NOTICE, SHA256SUMS
     make release-check    # those files only, through upstream's code
-    make release OS=1.74  # the same for OS 1.74: build/release/<VERSION>-os1.74/ (the port's tree: build/os/1.74)
-    make release-check OS=1.74
-    make release-all      # both, each checked (1.73 no longer builds: this stops there)
+    make release-all      # both, the release checked
     make release-assets   # the GitHub release's one folder: build/release/<VERSION>-assets/ (RELEASE_OSES, default 1.74)
 
 - One source tree, two OSes: the sources hold OS 1.73's addresses; `re/os/1.74.toml` maps them to 1.74's
   (segments with their shifts, the regions 1.74 really changed, which refuse any address, and 1.74's stock-byte
   hashes for every claim), and `tools/ostarget.py port 1.74` writes the translated tree that `make OS=1.74` builds.
   Maintainers with both stock files: `tools/ostarget.py derive` remakes the map, `check` compares every address the
-  tree uses in both images, and `crosscheck` compares one release built for both OSes (only translated addresses may
-  differ). A new mod's addresses need nothing extra, unless they fall in a changed region: the port then refuses.
+  tree uses in both images. (`crosscheck`, which compared one release built for both OSes, is retired: no 1.73 image is built.) A new mod's addresses need nothing extra, unless they fall in a changed region: the port then refuses.
 
 - The version is set in one place, `VERSION`. The set and its params are `RELEASE_MODS` / `RELEASE_ARGS` in the
   Makefile (the rui1051 set without 0028-elek-hello, a test counter). `tools/build.py --elek-bundle` writes one elemod for every enabled mod; without it,
@@ -199,7 +237,7 @@ beside the files.
   - the CLI's and the web page's 1.73 builds must be build.py's `.syx` (the one the suites run), the core its pinned
     sha256, and this guide's three hashes the release's;
   - the module must be refused without a core, and with core-ar2 0.2 (built from upstream's `92a99c9`; on 1.74
-    also 0.6, the pinned elekloader's own) at one of the guard's addresses.
+    also 0.6, the pinned elekloader's own): by an overlap, or as older than the core its storage fields ask for.
 - Then boot the image in rytm-emu and run the suites: `tools/emu/us_base.sh <tag>`, then
   `build/suites/run.sh -j 4 <tag>` (with `RYTM_EMU` and `RYTM_TEENSY` set); for 1.74 the same in `build/os/1.74`.
   The image the web page builds with the OS's version is the same file as

@@ -1,0 +1,34 @@
+Sidecar patch on elekloader's core-ar2 0.23 (a3b106f), the core trim: the silent-voice skip's site and its boot
+snapshot are not installed. Drop this file (and its entry in re/os/1.74.toml core_patches) to put them back.
+
+The silent-voice skip (idle.s / idle.c, SKIPS.md) changes the sound, so no Sidecar mod turns it on
+(core_voice_skip_want stays 0). Off, its site at 0x40121208 (the render's slot loop, 8 calls a block) still ran: stock's
+`movea.l (0,%a5,%d4.l),%a1; tst.l %a1` in the area, plus clearing the slot's watch and testing core_voice_due, which
+only a skipped slot sets. And core_voice_boot (ev_render_in, every block) only returns after its first block's
+snapshot, which only a skipped slot's reset reads. Without the site the slot loop is stock's own two instructions, and
+nothing reads core_voice_state, core_voice_due or the snapshot. idle.c and idle.s stay in the build: sample.s reads
+core_voice_skip_hold, and the bytes keep their names for any mod that tests them. Nothing else in the core calls
+core_voice_site, core_voice_quiet, core_voice_off or core_voice_boot (grep). Exact: with the skip off the site's
+result was stock's %a1 and flags. Measured (tools/emu/skips_emu.py costvoice, timing emulator, idle base): the two
+2.85 / 2.94 us a block stopped / playing -> 0.
+
+diff --git a/mods/core-ar2/mod.json b/mods/core-ar2/mod.json
+index 0754d87..42cc7ce 100644
+--- a/mods/core-ar2/mod.json
++++ b/mods/core-ar2/mod.json
+@@ -7,7 +7,6 @@
+  "sources": ["../core/core.s", "../core/settings.s", "../core/render.s", "store.c", "store.s", "route.s", "pages.s", "load.s", "machines.c", "lock.c", "lock.s", "rows.c", "rows.s", "scenes.c", "scenes.s", "midi.c", "midi.s", "smooth.c", "routes.c", "routes.s", "finish.s", "restart.s", "steps.c", "steps.s", "moments.c", "moments.s", "seq.c", "seq.s", "payload.c", "scale.c", "screen.c", "looks.c", "looks.s", "drive.c", "drive.s", "sound.c", "sound.s", "pads.c", "voiceio.c", "view.c", "usbin.s", "idle.c", "idle.s", "sample.s", "cast.s", "fx.c", "fx.s", "submenu.s", "std.c", "stdui.s", "ui.c", "ui.s", "stdmidi.c", "stdmidi.s", "stdvoice.c", "stdvoice.s", "flags.c", "flags.s", "usbring.c", "usbring.s", "intake.c", "intake.s"],
+  "subscribe": [
+   {"event": "ev_render_in", "fn": "core_load_in", "order": 0},
+-  {"event": "ev_render_in", "fn": "core_voice_boot", "order": 1},
+   {"event": "ev_render_out", "fn": "core_load_out", "order": 100},
+   {"event": "ev_tick", "fn": "core_edit_tick", "order": 0},
+   {"event": "ev_tick", "fn": "core_steps_tick", "order": 1},
+@@ -73,7 +72,6 @@
+   {"addr": "0x400008c0", "stock": "4eb9400014cc", "op": "jsr", "target": "boot"},
+   {"addr": "0x401009e0", "stock": "4eb94009da0e", "op": "jsr", "target": "core_boot_drive_site"},
+   {"addr": "0x401b82f2", "stock": "4e56ffd848d7043c", "op": "jmp", "target": "core_cast_site"},
+-  {"addr": "0x40121208", "stock": "227548004a89", "op": "jsr", "target": "core_voice_site"},
+   {"addr": "0x4011cc08", "stock": "202b002441f00a00", "op": "jsr", "target": "core_sample_h1"},
+   {"addr": "0x4011cd46", "stock": "41eb002c2f08", "op": "jsr", "target": "core_sample_h2"},
+   {"addr": "0x40121134", "stock": "4eb94011c1e0", "op": "jsr", "target": "core_sample_intake_s"},

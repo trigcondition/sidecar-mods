@@ -1189,7 +1189,7 @@ def whole_chords(ev, want):
 
 
 def t_chord(a):
-    """A chord programmed on one step, the owner's case: one event with all its notes, one trig a step before this mod. Each note a 04, in order, every bar."""
+    """A chord programmed on one step, the case: one event with all its notes, one trig a step before this mod. Each note a 04, in order, every bar."""
     r = poly_kit(Run(a, "chord").overbridge().machine(1, 4), 1)        # FM6
     grid_chord(r, notes=("KB_C1", "KB_E1", "KB_G1", "KB_B1"))
     t0 = len(seq_trigs(r.go(tail=1)))
@@ -1245,7 +1245,7 @@ def t_mono(a):
 
 
 def t_mono_chord(a):
-    """The owner's case: no POLY CONFIG, a chord on a step: all of it reaches the Sidecar, each bar."""
+    """The case: no POLY CONFIG, a chord on a step: all of it reaches the Sidecar, each bar."""
     r, ev = step_chord(a, "mono_chord")
     bars, want = whole_chords(ev, (60, 64, 67, 71))
     check("mono_chord: four notes on a mono track's step: four 04s, in order, every bar, one voice and machine", len(bars) >= 2 and all(b == want for b in bars), str(ev[:10]))

@@ -10,7 +10,7 @@
 #   sections/us_<TAG>.json         {"clock": the snapshot's clock in M instructions}
 # and in this checkout build/emu/<TAG>/: the build's manifest and its 0021 / 0023 objects (us_emu.py's symbols).
 # RYTM_EMU: rytm-emu's checkout (default ../rytm-emu). US_BASE_DIRTY=1: the cold boot over junk in the DDR buffers
-# (see below).
+# (see below). US_BASE_TICK=1: the base at the UI tick, not at the fixed instruction count (see below).
 set -eo pipefail
 TAG=${1:?usage: us_base.sh TAG}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -70,18 +70,20 @@ done
 END=$((t+600+${US_BASE_SHIFT:-0}))   # US_BASE_SHIFT=N: N M instructions later (a test of the tick alignment below)
 dtboot "$FW" --load "$TMP/cold.snap" --card "$CARD" --instr $((END-4400))M --every 100000M --save "$TMP/end.snap" "${P[@]}"
 [ -f "$TMP/end.snap" ] || { echo "no snapshot after the settings"; exit 1; }
-# The base is taken at a fixed phase of the UI task: at the entry of its next tick (core-ar2's ev_tick site, the
-# stock UI loop's call; every 50 ms), then on to the next whole M instructions (under 5 ms: a tenth of a tick), so
-# the clock stays a whole number of M: the suites compare the emulator's status lines (at whole M) with it, and a
-# fractional clock broke those windows (rui frame). Until 2026-12-01 it was taken at a fixed instruction count, wherever the tick was: a build that changes
-# the boot's timing (the idle sample skip) moved the tick against every test's key and knob times, and tests with no
-# margin for that failed on one build's base and passed on the next (ms padword, pm morph_timeout, sfu ext, rui pass,
-# md's knob checks, us old16, sq fillqueue / mode, sp prints).
-# NOT THE DEFAULT (2026-12-01): on the 0.5.3 candidate the aligned base fixed seven of those nine and broke others
-# (us dspmod, us taglock, sfx dirtysnd, sfu enum / typelist: their own key and nudge timings; frz: its status rows
-# assume a base at a multiple of 100 M). Each build's own timing during a test matters as much as the base's phase,
-# so the suites stay on the fixed base at ${END}M, where the failing set is the known one. US_BASE_TICK=1: the
-# aligned base (tests with margin should pass on both).
+# The base is taken at a fixed instruction count, ${END}M, wherever the UI tick is. US_BASE_TICK=1 (opt-in): at a fixed
+# phase of the UI task instead: at the entry of its next tick (core-ar2's ev_tick site, the stock UI loop's call; every
+# 50 ms), then on to the next whole M instructions (under 5 ms: a tenth of a tick), so the clock stays a whole number of
+# M: the suites compare the emulator's status lines (at whole M) with it, and a fractional clock broke those windows (rui
+# frame). The fixed count lets a build that changes the boot's timing (the idle sample skip) move the tick against every
+# test's key and knob times, and tests with no margin for that failed on one build's base and passed on the next (ms
+# padword, pm morph_timeout, sfu ext, rui pass, md's knob checks, us old16, sq fillqueue / mode, sp prints; on 2026-12-12
+# the fxo, sw, fxin, fxg and pj tests of a build whose tick fell just after a request instead of just before). The aligned
+# base does not cure that: it was the default for one day (2026-12-13) and on dsp2 it is one tick (10 M) later than the
+# fixed base at the same UI-tick phase (both 0.03 M after a tick entry), and md (6 checks), us old16 / smpoff, sfu xpages,
+# cu fm, fxg and fxo knob failed on it and pass on the fixed one: what those tests hit is stock's slower cadences (the
+# panel's knob accumulator, the live kit's commit), which the UI tick does not pin (notes: dsp-phase). Such a test is
+# made phase-independent (measure from the event it is about, as fxo knob), not the base. US_BASE_FIXED=1 is still
+# accepted (the default; it wins over US_BASE_TICK).
 clock_of() { python3 - "$TMP/log" <<'PY'
 import re, sys
 t = open(sys.argv[1]).read()
@@ -89,7 +91,7 @@ c = int(re.search(r"restored .* at clock (\d+)", t).group(1)) + int(re.search(r"
 print(c)
 PY
 }
-if [ -z "$US_BASE_TICK" ]; then
+if [ -z "$US_BASE_TICK" ] || [ -n "$US_BASE_FIXED" ]; then
   cp "$TMP/end.snap" "$SNAP"
   echo "{\"clock\": $END}" > sections/us_$TAG.json
   echo "base: $EMU/$SNAP at ${END}M"

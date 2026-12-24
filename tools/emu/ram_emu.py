@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Emulator tests of the big UI-task buffers in the bundle's DDR region (mods/0026-remote-ui/design.md and
-0029-sendfx-ui/design.md, "big-ram"): 0026's frame, text and name buffers and 0029's sfu_x sit in claims of the
-registry's `sidecar_buffers` pool (0x47C00000-0x47F00000, outside elekloader's 128 KB area), and the mods zero them in
-their first tick, before anything publishes them.
+"""Emulator tests of the big UI-task buffers (mods/0026-remote-ui/design.md and 0029-sendfx-ui/design.md, "big-ram"):
+0026's frame, text and name buffers and 0029's sfu_x / sfu_p. Since core-ar2 0.23 they are plain .bss of the linked RAM
+(until then claims of the registry's `sidecar_buffers` pool, 0x47C00000-0x47F00000, which now lies inside the core's
+area); nothing of the bundle may sit in that block any more. The mods still zero them in their first tick, before
+anything publishes them. Below, a "claim" is a buffer's span: its symbol and its size (SIZES).
+In .bss the boot copier zeroes the buffers before the mods do, so `dirty`, `dirtyui` and `first` now show that no junk
+survives a cold boot there and that the first access to each buffer is a zeroing write; they no longer single out the
+mods' own zeroing (that mattered while the block was not zeroed at boot).
 
     .venv/bin/python tools/emu/ram_emu.py TAG TEST [TEST ...]|all     exit 0 when every check passes
 
@@ -26,6 +30,7 @@ import json
 import os
 import re
 import sys
+import snapclean  # noqa: F401  (a named run deletes its end snapshots unless a test failed)
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -41,7 +46,12 @@ def check(what, ok, detail=""):
 
 EMU = R.EMU
 REGION = (0x47C00000, 0x47F00000)
-AREA = (0x47BE0000, 0x47C00000)
+def linked(e):
+    """(.run start, .bss start, .bss end) of what elekloader linked into its area in this build (the manifest's layout):
+    with core-ar2 0.21 and newer the area also holds the bundle's region, so the area's bounds say nothing here."""
+    lay = manifest(e)["elek"]["layout"]
+    return lay["ddr"][0], lay["bss"][0], lay["bss"][1]
+
 # the buffers: claim name -> (mod, symbol). The symbol is the absolute label the suites already peek.
 BUFFERS = {"rui_shadow": ("0026-remote-ui", "shadow"), "rui_staging": ("0026-remote-ui", "staging"),
            "rui_comp": ("0026-remote-ui", "comp"), "rui_comp_in": ("0026-remote-ui", "comp_in"),
@@ -58,9 +68,24 @@ def manifest(e):
     return json.load(open(os.path.join(e.out, "manifest.json")))
 
 
+# each buffer's size in bytes (rui.c / sfu.c: the arrays' and structs' sizes; sfu.c asserts sfu_p's ovl at 4704)
+SIZES = {"rui_shadow": 0x400, "rui_staging": 0x400, "rui_comp": 0x400, "rui_comp_in": 0x400, "rui_txt_st": 0xb00,
+         "rui_txt_sh": 0xb00, "rui_txt_tl": 0xb00, "rui_ux": 0xf80, "sfu_x": 7940, "sfu_p": 4736}
+
+
+def spans_of(syms):
+    """claim name -> (lo, hi) from the buffers' symbols (a map name -> address) and SIZES; a build without a symbol
+    has no such claim"""
+    out = {}
+    for claim, (mod, name) in BUFFERS.items():
+        a = syms.get(f"rytm-{mod}:{name}")
+        if a is not None:
+            out[claim] = (a, a + SIZES[claim])
+    return out
+
+
 def spans(e):
-    """claim name -> (lo, hi) from the manifest's elek.buffers"""
-    return {b["name"]: (b["lo"], b["hi"]) for b in manifest(e)["elek"]["buffers"]}
+    return spans_of(e.syms)
 
 
 def sym(e, mod, name):
@@ -81,7 +106,7 @@ def pokes_of(buffers):
 
 
 def pokes(e):
-    return pokes_of(manifest(e)["elek"]["buffers"])
+    return pokes_of([{"lo": lo, "hi": hi} for lo, hi in spans(e).values()])
 
 
 def card_copy(e, name):
@@ -96,25 +121,25 @@ def card_copy(e, name):
 
 def t_region(e):
     sp = spans(e)
-    check("region: the manifest lists a claim for each of the ten buffers", set(sp) == set(BUFFERS), sorted(sp))
-    for claim, (mod, name) in sorted(BUFFERS.items()):
-        a = sym(e, mod, name) if f"rytm-{mod}:{name}" in e.syms else None
-        lo, hi = sp.get(claim, (0, 0))
-        check(f"region: {name} lies in its claim {claim} (0x{lo:08x}-0x{hi:08x}), inside the bundle's region",
-              a is not None and lo <= a < hi and REGION[0] <= lo and hi <= REGION[1],
-              "no symbol" if a is None else f"0x{a:08x}")
-    check("region: the claims are 16-byte aligned, do not overlap, and none touches elekloader's area",
-          all(lo % 16 == 0 and hi % 16 == 0 for lo, hi in sp.values()) and
-          all(a[1] <= b[0] or b[1] <= a[0] for i, a in enumerate(sorted(sp.values())) for b in sorted(sp.values())[i + 1:]) and
-          all(hi <= AREA[0] or AREA[1] <= lo for lo, hi in sp.values()), sp)
+    run0, bss0, bss1 = linked(e)
+    check("region: the build has the ten buffers' symbols", set(sp) == set(BUFFERS), sorted(sp))
+    for claim, (lo, hi) in sorted(sp.items()):
+        check(f"region: {claim} (0x{lo:08x}-0x{hi:08x}) lies in the linked RAM's .bss, not in the old DDR block",
+              bss0 <= lo and hi <= bss1 and not (lo < REGION[1] and REGION[0] < hi),
+              f".bss 0x{bss0:08x}-0x{bss1:08x}")
+    check("region: the buffers do not overlap",
+          all(a[1] <= b[0] or b[1] <= a[0] for i, a in enumerate(sorted(sp.values())) for b in sorted(sp.values())[i + 1:]), sp)
+    stray = sorted(k for k, v in e.syms.items() if k.startswith("rytm-") and REGION[0] <= v < REGION[1])
+    check("region: no symbol of the bundle lies in the old DDR block 0x47C00000-0x47F00000", not stray, stray[:4])
     for mod, name in STAY:
         a = sym(e, mod, name)
         check(f"region: {name} (the audio interrupt's / the init flags') stays in elekloader's .bss",
-              AREA[0] <= a < AREA[1], f"0x{a:08x}")
+              bss0 <= a < bss1, f"0x{a:08x} (.bss 0x{bss0:08x}-0x{bss1:08x})")
     m = manifest(e)
-    check("region: the bundle declares the region", [(r["lo"], r["hi"]) for r in m["elek"]["regions"]
-                                                     if r["name"] == "sidecar buffers"] == [REGION],
+    check("region: the bundle declares no region of its own and claims no buffer (the manifest)",
+          not [r for r in m["elek"]["regions"] if r["name"] == "sidecar buffers"] and not m["elek"].get("buffers"),
           m["elek"]["regions"])
+    check("region: the linked RAM ends below the old block", bss1 <= REGION[0], f"0x{bss1:08x}")
 
 
 def readback(e, snap):
@@ -122,7 +147,7 @@ def readback(e, snap):
 
 
 def t_dirty(e):
-    if not check("dirty: the build has the ten claims (the manifest's elek.buffers)", set(spans(e)) == set(BUFFERS), sorted(spans(e))):
+    if not check("dirty: the build has the ten buffers' symbols", set(spans(e)) == set(BUFFERS), sorted(spans(e))):
         return
     c = card_copy(e, "ram-dirty.img")
     r = e.run("ram-dirty", 11500, [], cold=True, card=c, extra=pokes(e))
@@ -148,7 +173,7 @@ def t_dirty(e):
 
 
 def t_dirtyui(e):
-    if not check("dirtyui: the build has the ten claims (the manifest's elek.buffers)", set(spans(e)) == set(BUFFERS), sorted(spans(e))):
+    if not check("dirtyui: the build has the ten buffers' symbols", set(spans(e)) == set(BUFFERS), sorted(spans(e))):
         return
     c = card_copy(e, "ram-ui.img")
     host = [(1, "gone", 1000)]
@@ -190,10 +215,9 @@ def watched_boot(e, name, card, lo, n):
 def t_first(e):
     """check 2, direct: over junk, the first access to each claim is its zeroing write (a 4-byte write of 0, not a read
     of a junk word, which would show the junk), and so is the first access to each word of its last 24 bytes (the last
-    12 are what `dirty` skips); 0026's claims are exactly sized, so all six tail words are zeroed; sfu_x's claim is
-    rounded up by the registry (12 bytes beyond the struct), so its tail words 12..24 from the end are"""
+    12 are what `dirty` skips): every span is its buffer's own size, so all six tail words are zeroed"""
     sp = spans(e)
-    if not check("first: the build has the ten claims (the manifest's elek.buffers)", set(sp) == set(BUFFERS), sorted(sp)):
+    if not check("first: the build has the ten buffers' symbols", set(sp) == set(BUFFERS), sorted(sp)):
         return
     card = card_copy(e, "ram-first.img")
     jobs = [(n, kind) for n in sorted(sp) for kind in ("claim", "tail")]
@@ -222,7 +246,7 @@ def t_first(e):
         for _, a, sz, v in t:
             first.setdefault(a & ~3, (sz, v))
         words = [hi - TAIL + 4 * i for i in range(TAIL // 4)]
-        want = words[:3] if n == "sfu_x" else words   # (sfu_p's claim is its struct's size)
+        want = words   # (every span is its buffer's own size)
         check(f"first: {n}: the first access to each of its last {len(want)} tail words is a zeroing write",
               all(w in first and first[w] == (4, 0) for w in want) and all(f == (4, 0) for f in first.values()),
               {f"{w:08x}": first.get(w) for w in words})
@@ -234,7 +258,7 @@ TESTS = dict(region=t_region, dirty=t_dirty, dirtyui=t_dirtyui, first=t_first)
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--pokes":   # us_base.sh's dirty base: build/manifest_TAG.json's claims
         m = json.load(open(os.path.join(R.ROOT, "build", f"manifest_{sys.argv[2]}.json")))
-        print(" ".join(pokes_of(m["elek"]["buffers"])))
+        print(" ".join(pokes_of([{"lo": lo, "hi": hi} for lo, hi in spans_of(m["elek"]["symbols"]).values()])))
         return
     if len(sys.argv) < 3:
         sys.exit(__doc__)

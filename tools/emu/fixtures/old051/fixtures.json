@@ -1,0 +1,33 @@
+{
+ "arps": {
+  "build": "rel0-5-1-1",
+  "sha256": "31a443478d633debbd07becd8b0958e346ec1de471eb03998e2080d22e393df0",
+  "slot": 3,
+  "what": "arp codes (10 bits) on every track of kit 0, with a tag, in other kits and in the pool"
+ },
+ "fullpat": {
+  "build": "rel0-5-1-1",
+  "sha256": "09cec707e8563b012556e77fba141fed7e74c275667e745a0a1a7090aa450844",
+  "slot": 3,
+  "what": "A01 with all 72 rows (64 stock + the 8 FX rows), A02 with 72 stock rows"
+ },
+ "notes": "0.5.1.1 (v0.5.1.1, OS 1.74). An old-way tag (before 2026-10-16: sound index 0 / slot 41 set, slot 47 zero) cannot be made: 0021's sound load migrates it, so the saved slot holds it in slot 47.",
+ "sendfx": {
+  "build": "rel0-5-1-1",
+  "sha256": "be2d6e20e8ff49644cb7a3e9b2205a5e13e56648b0da56645d21be5a9673c476",
+  "slot": 3,
+  "what": "SEND FX words in kits, SFX in sounds, SFX locks, FX locks (hi-only, lo-only, both) in A01"
+ },
+ "stock": {
+  "build": "rel0-5-1-1",
+  "sha256": "461943ae18da5823ea6380fd1fd5fc982973a763ce86bd6ac4db32feb4372381",
+  "slot": 3,
+  "what": "the stock new project: no tag, arp, FX word or FX lock"
+ },
+ "tags": {
+  "build": "rel0-5-1-1",
+  "sha256": "71cfe0c334221711ce080fb303812d027a9ab309b2be79934d6885ffa2820a45",
+  "slot": 3,
+  "what": "tags: U1..U5, MD, SAMPLER and stock Sidecar machines in kit 0, other kits, pool entries"
+ }
+}

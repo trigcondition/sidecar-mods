@@ -22,19 +22,6 @@ looper_uart:
   lea %sp@(-12),%sp
   moveml %d2-%d4,%sp@
   jmp 0x400019ec
-  .globl looper_router
-looper_router:
-  movel %sp@(8),%sp@-
-  movel %sp@(8),%sp@-
-  jsr looper_sysex
-  addql #8,%sp
-  tstl %d0
-  jeq 2f
-  rts
-2:
-  lea %sp@(-16),%sp
-  moveml %d2-%d3/%a2-%a3,%sp@
-  jmp 0x40083d74
 
 	  .text
   .globl looper_pad
@@ -390,10 +377,10 @@ looper_sysex:
 	move.l %d1,%d2
 	lsr.l %d3,%d2
 	move.l %d2,%a0
+	move.l %a0,%d1
 	mvz.b looper+1,%d2
 	cmp.l %d2,%a0
 	jne .L56
-	move.w %a0,%d1
 	muls.w #12,%d1
 	sub.l %d1,%d0
 	mvz.b %d0,%d0
@@ -422,9 +409,10 @@ looper_sysex:
 	add.l #1180191024,%d0
 	move.l %d0,1075551844
 .L67:
-	move.w 1075551848,%d0
+	move.l #1075551848,%a0
+	move.w (%a0),%d0
 	addq.l #1,%d0
-	move.w %d0,1075551848
+	move.w %d0,(%a0)
 	jra .L56
 .L51:
 	move.b mutes_held,%d0
@@ -537,9 +525,10 @@ looper_key:
 	move.l %d2,-(%sp)
 	move.l 20(%sp),%a1
 	mov3q.l #1,%d1
-	move.l 16(%sp),8(%sp)
+	move.l 16(%sp),%d0
 	move.l 12(%a1),%a0
 	and.l 16(%a1),%d1
+	move.l %d0,8(%sp)
 	cmp.l #134,%a0
 	jne .L90
 	move.b %d1,looper+2
@@ -576,17 +565,19 @@ looper_key:
 	jne .L92
 	tst.l %d1
 	jeq .L93
+	move.l #looper,%d2
 	tst.b looper+2.l
 	jeq .L91
-	move.b looper,%d0
+	move.l %d2,%a0
 	mov3q.l #1,%d1
+	move.b (%a0),%d0
 	moveq #1,%d2
 	eor.l %d1,%d0
-	mvz.b looper+1,%d1
 	move.b %d2,looper+3
-	move.l %d1,-(%sp)
-	move.b %d0,looper
+	mvz.b looper+1,%d1
+	move.b %d0,(%a0)
 	mvz.b %d0,%d0
+	move.l %d1,-(%sp)
 	move.l %d0,-(%sp)
 .L112:
 	mov3q.l #5,-(%sp)
@@ -651,8 +642,9 @@ looper_key:
 	subq.l #1,%d1
 	jra .L110
 .L96:
+	move.l 8(%sp),%a0
 	move.l %a1,20(%sp)
-	move.l 8(%sp),16(%sp)
+	move.l %a0,16(%sp)
 	move.l (%sp)+,%d2
 	move.l (%sp)+,%d3
 	addq.l #4,%sp
@@ -718,19 +710,6 @@ looper_uart:
   lea %sp@(-12),%sp
   moveml %d2-%d4,%sp@
   jmp 0x400019ec
-  .globl looper_router
-looper_router:
-  movel %sp@(8),%sp@-
-  movel %sp@(8),%sp@-
-  jsr looper_sysex
-  addql #8,%sp
-  tstl %d0
-  jeq 2f
-  rts
-2:
-  lea %sp@(-16),%sp
-  moveml %d2-%d3/%a2-%a3,%sp@
-  jmp 0x40083d74
 
 	  .text
   .globl looper_pad
@@ -1217,9 +1196,10 @@ looper_key:
 	move.l %d2,-(%sp)
 	move.l 20(%sp),%a1
 	mov3q.l #1,%d1
-	move.l 16(%sp),8(%sp)
+	move.l 16(%sp),%d0
 	move.l 12(%a1),%a0
 	and.l 16(%a1),%d1
+	move.l %d0,8(%sp)
 	cmp.l #134,%a0
 	jne .L85
 	move.b %d1,looper+2
@@ -1256,17 +1236,19 @@ looper_key:
 	jne .L87
 	tst.l %d1
 	jeq .L88
+	move.l #looper,%d2
 	tst.b looper+2.l
 	jeq .L86
-	move.b looper,%d0
+	move.l %d2,%a0
 	mov3q.l #1,%d1
+	move.b (%a0),%d0
 	moveq #1,%d2
 	eor.l %d1,%d0
-	mvz.b looper+1,%d1
 	move.b %d2,looper+3
-	move.l %d1,-(%sp)
-	move.b %d0,looper
+	mvz.b looper+1,%d1
+	move.b %d0,(%a0)
 	mvz.b %d0,%d0
+	move.l %d1,-(%sp)
 	move.l %d0,-(%sp)
 .L107:
 	mov3q.l #5,-(%sp)
@@ -1331,8 +1313,9 @@ looper_key:
 	subq.l #1,%d1
 	jra .L105
 .L91:
+	move.l 8(%sp),%a0
 	move.l %a1,20(%sp)
-	move.l 8(%sp),16(%sp)
+	move.l %a0,16(%sp)
 	move.l (%sp)+,%d2
 	move.l (%sp)+,%d3
 	addq.l #4,%sp
@@ -1395,19 +1378,6 @@ looper_uart:
   lea %sp@(-12),%sp
   moveml %d2-%d4,%sp@
   jmp 0x400019ec
-  .globl looper_router
-looper_router:
-  movel %sp@(8),%sp@-
-  movel %sp@(8),%sp@-
-  jsr looper_sysex
-  addql #8,%sp
-  tstl %d0
-  jeq 2f
-  rts
-2:
-  lea %sp@(-16),%sp
-  moveml %d2-%d3/%a2-%a3,%sp@
-  jmp 0x40083d74
 
 	  .text
   .globl looper_pad
@@ -1760,10 +1730,10 @@ looper_sysex:
 	move.l %d1,%d2
 	lsr.l %d3,%d2
 	move.l %d2,%a0
+	move.l %a0,%d1
 	mvz.b looper+1,%d2
 	cmp.l %d2,%a0
 	jne .L56
-	move.w %a0,%d1
 	muls.w #12,%d1
 	sub.l %d1,%d0
 	mvz.b %d0,%d0
@@ -1863,9 +1833,10 @@ looper_key:
 	move.l %d2,-(%sp)
 	move.l 20(%sp),%a1
 	mov3q.l #1,%d1
-	move.l 16(%sp),8(%sp)
+	move.l 16(%sp),%d0
 	move.l 12(%a1),%a0
 	and.l 16(%a1),%d1
+	move.l %d0,8(%sp)
 	cmp.l #134,%a0
 	jne .L80
 	move.b %d1,looper+2
@@ -1902,17 +1873,19 @@ looper_key:
 	jne .L82
 	tst.l %d1
 	jeq .L83
+	move.l #looper,%d2
 	tst.b looper+2.l
 	jeq .L81
-	move.b looper,%d0
+	move.l %d2,%a0
 	mov3q.l #1,%d1
+	move.b (%a0),%d0
 	moveq #1,%d2
 	eor.l %d1,%d0
-	mvz.b looper+1,%d1
 	move.b %d2,looper+3
-	move.l %d1,-(%sp)
-	move.b %d0,looper
+	mvz.b looper+1,%d1
+	move.b %d0,(%a0)
 	mvz.b %d0,%d0
+	move.l %d1,-(%sp)
 	move.l %d0,-(%sp)
 .L102:
 	mov3q.l #5,-(%sp)
@@ -1977,8 +1950,9 @@ looper_key:
 	subq.l #1,%d1
 	jra .L100
 .L86:
+	move.l 8(%sp),%a0
 	move.l %a1,20(%sp)
-	move.l 8(%sp),16(%sp)
+	move.l %a0,16(%sp)
 	move.l (%sp)+,%d2
 	move.l (%sp)+,%d3
 	addq.l #4,%sp
@@ -2041,19 +2015,6 @@ looper_uart:
   lea %sp@(-12),%sp
   moveml %d2-%d4,%sp@
   jmp 0x400019ec
-  .globl looper_router
-looper_router:
-  movel %sp@(8),%sp@-
-  movel %sp@(8),%sp@-
-  jsr looper_sysex
-  addql #8,%sp
-  tstl %d0
-  jeq 2f
-  rts
-2:
-  lea %sp@(-16),%sp
-  moveml %d2-%d3/%a2-%a3,%sp@
-  jmp 0x40083d74
 
 	  .text
   .globl looper_pad
@@ -2449,10 +2410,10 @@ looper_sysex:
 	move.l %d1,%d2
 	lsr.l %d3,%d2
 	move.l %d2,%a0
+	move.l %a0,%d1
 	mvz.b looper+1,%d2
 	cmp.l %d2,%a0
 	jne .L43
-	move.w %a0,%d1
 	muls.w #12,%d1
 	sub.l %d1,%d0
 	mvz.b %d0,%d0
@@ -2478,9 +2439,10 @@ looper_key:
 	move.l %d2,-(%sp)
 	move.l 20(%sp),%a1
 	mov3q.l #1,%d1
-	move.l 16(%sp),8(%sp)
+	move.l 16(%sp),%d0
 	move.l 12(%a1),%a0
 	and.l 16(%a1),%d1
+	move.l %d0,8(%sp)
 	cmp.l #134,%a0
 	jne .L58
 	move.b %d1,looper+2
@@ -2517,17 +2479,19 @@ looper_key:
 	jne .L60
 	tst.l %d1
 	jeq .L61
+	move.l #looper,%d2
 	tst.b looper+2.l
 	jeq .L59
-	move.b looper,%d0
+	move.l %d2,%a0
 	mov3q.l #1,%d1
+	move.b (%a0),%d0
 	moveq #1,%d2
 	eor.l %d1,%d0
-	mvz.b looper+1,%d1
 	move.b %d2,looper+3
-	move.l %d1,-(%sp)
-	move.b %d0,looper
+	mvz.b looper+1,%d1
+	move.b %d0,(%a0)
 	mvz.b %d0,%d0
+	move.l %d1,-(%sp)
 	move.l %d0,-(%sp)
 .L80:
 	mov3q.l #5,-(%sp)
@@ -2592,8 +2556,9 @@ looper_key:
 	subq.l #1,%d1
 	jra .L78
 .L64:
+	move.l 8(%sp),%a0
 	move.l %a1,20(%sp)
-	move.l 8(%sp),16(%sp)
+	move.l %a0,16(%sp)
 	move.l (%sp)+,%d2
 	move.l (%sp)+,%d3
 	addq.l #4,%sp
@@ -2655,19 +2620,6 @@ looper_uart:
   lea %sp@(-12),%sp
   moveml %d2-%d4,%sp@
   jmp 0x400019ec
-  .globl looper_router
-looper_router:
-  movel %sp@(8),%sp@-
-  movel %sp@(8),%sp@-
-  jsr looper_sysex
-  addql #8,%sp
-  tstl %d0
-  jeq 2f
-  rts
-2:
-  lea %sp@(-16),%sp
-  moveml %d2-%d3/%a2-%a3,%sp@
-  jmp 0x40083d74
 
 	  .text
   .globl looper_pad
@@ -3063,10 +3015,10 @@ looper_sysex:
 	move.l %d1,%d2
 	lsr.l %d3,%d2
 	move.l %d2,%a0
+	move.l %a0,%d1
 	mvz.b looper+1,%d2
 	cmp.l %d2,%a0
 	jne .L43
-	move.w %a0,%d1
 	muls.w #12,%d1
 	sub.l %d1,%d0
 	mvz.b %d0,%d0
@@ -3092,9 +3044,10 @@ looper_key:
 	move.l %d2,-(%sp)
 	move.l 20(%sp),%a1
 	mov3q.l #1,%d1
-	move.l 16(%sp),8(%sp)
+	move.l 16(%sp),%d0
 	move.l 12(%a1),%a0
 	and.l 16(%a1),%d1
+	move.l %d0,8(%sp)
 	cmp.l #134,%a0
 	jne .L58
 	move.b %d1,looper+2
@@ -3131,17 +3084,19 @@ looper_key:
 	jne .L60
 	tst.l %d1
 	jeq .L61
+	move.l #looper,%d2
 	tst.b looper+2.l
 	jeq .L59
-	move.b looper,%d0
+	move.l %d2,%a0
 	mov3q.l #1,%d1
+	move.b (%a0),%d0
 	moveq #1,%d2
 	eor.l %d1,%d0
-	mvz.b looper+1,%d1
 	move.b %d2,looper+3
-	move.l %d1,-(%sp)
-	move.b %d0,looper
+	mvz.b looper+1,%d1
+	move.b %d0,(%a0)
 	mvz.b %d0,%d0
+	move.l %d1,-(%sp)
 	move.l %d0,-(%sp)
 .L80:
 	mov3q.l #5,-(%sp)
@@ -3206,8 +3161,9 @@ looper_key:
 	subq.l #1,%d1
 	jra .L78
 .L64:
+	move.l 8(%sp),%a0
 	move.l %a1,20(%sp)
-	move.l 8(%sp),16(%sp)
+	move.l %a0,16(%sp)
 	move.l (%sp)+,%d2
 	move.l (%sp)+,%d3
 	addq.l #4,%sp

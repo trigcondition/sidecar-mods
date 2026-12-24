@@ -1,0 +1,60 @@
+Sidecar patch on elekloader's core-ar2 0.23 (a3b106f), the core trim: core_lfo_apply's site is not installed. Drop this
+file (and its entry in re/os/1.74.toml core_patches) to put it back, as soon as a Sidecar field is an LFO destination.
+
+lock.s's core_lfo_apply (0x4009eac0, the LFO pass, once a track, 13 tracks a block) keeps, for an LFO whose
+destination slot is above 41, the slot as a code and the LFO's offset (core_lfo_code / core_lfo_value) for
+core_lfo_offset; for a stock slot it clears the code and goes on as stock. A slot above 41 is a code only when the
+destination list offered one, and core_dst_list_end offers only the lockable parameters declared "lfo": no Sidecar
+field is (0029's eight FX fields and 0021's fields declare none). Without the site the pass is stock's own
+`moveq #41,%d1; move.l %d4,32(%a2); cmp.l %d4,%d1; bcs.s` and core_lfo_code stays 0, so core_lfo_offset_code and
+smooth.c's LFO term answer 0, which is what they answered for every field we have. Nothing else in the core jumps to
+core_lfo_apply (grep); the FX LFO's code (core_fx_lfo_dst, store.c) is set through the destination list too. Exact
+for every stock slot. Measured (tools/emu/skips_emu.py costlfo, timing emulator, idle base): the LFO pass from the
+site to its return 13.66 / 13.91 us a block stopped / playing -> 12.38 / 12.64 (stock 1.74: 12.57 / 13.04).
+
+lock.c's make() no longer marks any code an LFO destination (lfo_ok stays 0),
+whatever core_lock_codes says: so core_dst_append offers no mod parameter in the LFO's or the FX LFO's destination
+list, core_lock_lfo / core_lock_fx_lfo answer 0 (store.c keeps no code in core_lfo_dst, smooth.c gives no I_LFO) and
+an NRPN 1:35 with a code shows ERR, as for a lockable-only field. Without the site such a destination would be offered
+and then do nothing; this covers a +Drive mod's "lfo" field too, which no build-time check sees. Exact for this build:
+no field of ours declares "lfo", so lfo_ok was 0 for every code already. tools/build.py refuses a storage field with
+"lfo": true while this file is in core_patches (check_core_trim); tools/emu/skips_emu.py nolfo pokes the flag in.
+
+Depends on core-ar2-0.23-page-info-low.patch: the mod.json hunk's context has the 0x400ff5fe site that patch adds, so
+apply it first (core_patches' order). If upstream takes page-info-low in another form, this patch stops applying
+(apply_core_patches refuses: -F0 -N) and has to be regenerated against it.
+
+diff --git a/mods/core-ar2/lock.c b/mods/core-ar2/lock.c
+--- a/mods/core-ar2/lock.c
++++ b/mods/core-ar2/lock.c
+@@ -3,6 +3,7 @@
+ /* Part of elekloader, https://github.com/elekloader/elekloader (see NOTICE). */
+ /* modified by trigcondition, 2026-12-03: an early out per id in core_lock_by_id_in */
+ /* modified by trigcondition, 2026-12-03: the sound set's lock-get hands a stock id to stock at once */
++/* modified by trigcondition, 2026-12-04: no mod parameter is an LFO destination */
+ /* core-ar2 0.8: lockable mod parameters, the first part of the lock service
+  * (README, "Lockable parameters"). Every address is OS 1.74's.
+  *
+@@ -132,7 +133,9 @@
+                     by_code[code] = *p;
+                     if ((uint32_t)(*p)->id < ID_BITS)
+                         id_bits[(*p)->id >> 3] |= 1 << ((*p)->id & 7);
+-                    lfo_ok[code] = !!(c[1] & LFO);
++                    /* Sidecar's core trim: core_lfo_apply's site is not
++                     * installed, so no parameter is an LFO destination */
++                    lfo_ok[code] = 0;
+                     route_ok[code] = !!(c[1] & ROUTE);
+                     kit_ok[code] = (*p)->field >> 28 == SC_KIT;
+                     cut(shorts[code - FIRST_CODE], (*p)->short_name, SHORT_MAX);
+diff --git a/mods/core-ar2/mod.json b/mods/core-ar2/mod.json
+index 42cc7ce..abf8b7e 100644
+--- a/mods/core-ar2/mod.json
++++ b/mods/core-ar2/mod.json
+@@ -132,7 +132,6 @@
+   {"addr": "0x4003391e", "stock": "3191080043ee0013", "op": "jmp", "target": "st_at_route"},
+   {"addr": "0x400c542c", "stock": "4eb94001224e", "op": "keep2", "target": "st_vel_defaults"},
+   {"addr": "0x400ff5fe", "stock": "203c401ec820", "op": "jmp", "target": "core_page_info_hi"},
+-  {"addr": "0x4009eac0", "stock": "722925440020b2846556", "op": "jmp", "target": "core_lfo_apply"},
+   {"addr": "0x40006ea8", "stock": "222f00040c81000001d5", "op": "jmp", "target": "core_id_slot"},
+   {"addr": "0x400aa31e", "stock": "200a4cd77c00", "op": "jmp", "target": "core_dst_list_end"},
+   {"addr": "0x4004a7e8", "stock": "0c83000001d5", "op": "jmp", "target": "core_dst_label"},

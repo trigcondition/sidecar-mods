@@ -22,6 +22,12 @@ key_dispatch. Emulator only (rytm-emu, 2026-10-08).
 [sources]
 stub = "stub.s"      # generated from looper.c by build.sh
 
+[elek]
+# the core-ar2 port: host SysEx through core-ar2's ev_sysex_in (MIDI task, before stock; nonzero takes it), from core's own
+# site at the router's entry (0x40083d6c), in place of 0022's patch there. Needs the area (build.py refuses 0022
+# outside it).
+subscribe = [{ event = "ev_sysex_in", fn = "looper_sysex", order = 10 }]
+
 [requires]
 shared = false
 symbols = []
