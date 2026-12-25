@@ -4,6 +4,8 @@ The source of the Analog Rytm MKII OS mods that Sidecar | Expander uses: the pat
 allocation registry and the build that turns your own stock OS 1.74 `.syx` into a modded one (the sources are written in OS 1.73's addresses and the build maps them to 1.74's; the tree no longer builds a 1.73 release). The Analog Four
 MKII's mod is here too, in `a4/`, with its own README and releases.
 
+**Questions, or want to show what you made? Join the community:** <https://trigcondition.github.io/sidecar-expander/about/community/>
+
 This repository holds the source of the **Rytm firmware 0.6.0**, released with **Sidecar 0.6.0** (Raspberry Pi 4B
 and Pi 5). It is built for **OS 1.74 only**: from 0.5.0 on there is no build for OS 1.73 (a Rytm on 1.73 takes
 Elektron's stock 1.74 first; the 0.4.4 release keeps both). It is 0.5.3 on a leaner base, plus the Rytm half of the 0.6.0
